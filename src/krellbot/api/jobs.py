@@ -2059,6 +2059,25 @@ class JobManager:
             bound = False
         return (series, None) if bound else (None, JOB_ERROR_EQUITY_UNREADABLE)
 
+    def window_evidence(self, job_id: str) -> tuple[dict, dict | None, dict | None] | None:
+        """A succeeded research.backtest's stored result, run record and coverage record (ADR 0718).
+
+        ``None`` for any other job, and ``None`` for a record the job never
+        kept. Nothing is copied: these records are replaced whole, never
+        changed in place, and the caller only reads them.
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if (
+                internal is None
+                or internal.kind != JOB_KIND_RESEARCH_BACKTEST
+                or internal.job.state != JOB_STATE_SUCCEEDED
+                or not isinstance(internal.result, dict)
+            ):
+                return None
+            return internal.result, internal.run, internal.coverage
+
     def revision_runs(self, job_id: str) -> tuple[dict | None, list[dict]]:
         """``job_id``'s run record and the research.backtest jobs that ran a saved revision of its strategy (V-09).
 

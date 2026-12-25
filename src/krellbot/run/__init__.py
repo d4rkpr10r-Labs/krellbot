@@ -6511,17 +6511,20 @@ def _keep_missing_copy(home: Path, armed: kb_config.ArmedPack) -> None:
 
 
 def reads_kept_copy(armed: kb_config.ArmedPack) -> bool:
-    """Whether a tick may follow the kept copy of ``armed``'s rules: a numbered paper arm, or a record naming it."""
-    return armed.mode == "paper" and (bool(armed.arm_id) or _names_its_copy(armed))
+    """Whether a tick may follow the kept copy of ``armed``'s rules: a numbered paper arm, or a record naming it.
+
+    A record that carries no arm number or digest at all reads its file, as an arm saved before either existed.
+    """
+    return armed.mode == "paper" and (bool(getattr(armed, "arm_id", None)) or _names_its_copy(armed))
 
 
 def _names_its_copy(armed: kb_config.ArmedPack) -> bool:
     """Whether ``armed`` names the kept copy of its rules (``config._pin_pack``) itself, as a stopped run does."""
+    digest = getattr(armed, "pack_sha256", "")
+    if not _is_digest(digest):
+        return False
     path = Path(armed.pack_path)
-    return _is_digest(armed.pack_sha256) and (path.parent.name, path.name) == (
-        "managed-exits",
-        f"{armed.pack_sha256}.json",
-    )
+    return (path.parent.name, path.name) == ("managed-exits", f"{digest}.json")
 
 
 def _is_digest(text: str) -> bool:

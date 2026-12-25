@@ -36,6 +36,7 @@ from krellbot import journal as kb_journal
 from krellbot import run as kb_run
 from krellbot.application import alerts
 from krellbot.application.paper import PaperService
+from krellbot.pack.model import Candle
 from tests.test_limit_schedule import edit_plan_file, fills, record, scheduled, timed
 from tests.test_recurring_spot_orders import MARKET, arm, fixture, plan
 from tests.test_scaled_spot_orders import ladder, trailing
@@ -369,7 +370,7 @@ class _Fetch:
 
     def __init__(self, *closes, **closes_by_pair):
         self.bars = {pair: [fixture._bar(i, c) for i, c in enumerate(cs)] for pair, cs in closes_by_pair.items()}
-        self.default = [fixture._bar(i, close) for i, close in enumerate(closes)]
+        self.default = [c if isinstance(c, Candle) else fixture._bar(i, c) for i, c in enumerate(closes)]
         self.calls = []
 
     def __call__(self, venue, pair, timeframe, transport, *, include_forming=False):
@@ -434,6 +435,52 @@ def test_an_online_check_reads_no_candles_for_a_run_without_rules_and_still_chec
     assert checked["detail"]["reason"] not in {"fetch_error", "check_incomplete"}
     raised = alerts.collect(home, now=fixture.NOW_S + 3600)
     assert ("intent_refused", UNAVAILABLE, "SUIUSD") in {(a.kind, a.code, a.pair) for a in raised}
+
+
+FOUR_HOURS_MS = 4 * fixture.HOUR_MS
+
+
+def four_hour_bar(index, close, *, low=None, opened_at=None) -> Candle:
+    """The fixture's 4h candle ``index``, closing at ``close``; its low and open are the close unless given."""
+    close, low, opened = Decimal(close), Decimal(low or close), Decimal(opened_at or close)
+    return Candle(fixture.T0_MS + index * FOUR_HOURS_MS, opened, max(opened, close), low, close, Decimal(100))
+
+
+@pytest.mark.parametrize("read", ["online", "offline"])
+@pytest.mark.parametrize("strategy_file", ["readable", "missing"])
+def test_a_run_following_its_copy_treats_a_forming_candle_as_a_run_with_its_file_does(
+    home, monkeypatch, read, strategy_file
+):
+    (path,) = armed_online(home, "SUIUSD", timeframe="4h")
+    settled = [four_hour_bar(0, "10"), four_hour_bar(1, "11")]
+
+    def check(bars, at_ms):
+        monkeypatch.setattr(kb_run, "_now_seconds", lambda: at_ms / 1000)
+        if read == "online":
+            assert cli.cmd_tick(["--venue", "kraken"], fetch=_Fetch(*bars), transport=_Transport()) == 0
+            return
+        rows = "".join(f"{b.ts_ms},{b.open},{b.high},{b.low},{b.close},{b.volume}\n" for b in bars)
+        candles = home / "candles.csv"
+        candles.write_text("ts_ms,open,high,low,close,volume\n" + rows, encoding="utf-8")
+        transport = fixture._FailingTransport()
+        assert cli._tick_one_venue(home, "kraken", offline=candles, fetch=fixture._fail, transport=transport) == 0
+
+    check(settled, fixture.T0_MS + 2 * FOUR_HOURS_MS + 60_000)
+    assert fills(home) == ["buy"] and resting_stop(home) == Decimal("10.45")
+    if strategy_file == "missing":
+        path.unlink()
+    # Halfway through the next 4h candle: no decision on it, and its low so far is above the stop.
+    check([*settled, four_hour_bar(2, "10.8", low="10.6")], fixture.T0_MS + 2 * FOUR_HOURS_MS + 2 * fixture.HOUR_MS)
+    assert fills(home) == ["buy"] and resting_stop(home) == Decimal("10.45")
+    # Closed, with a final low below the stop: the stop sells on it, and the closed candle is decided.
+    closed = four_hour_bar(2, "11", low="10", opened_at="10.8")
+    check([*settled, closed], fixture.T0_MS + 3 * FOUR_HOURS_MS + 60_000)
+    assert fills(home) == ["buy", "sell"] and fixture._wallet(home, "kraken")["open_orders"] == []
+    decided = latest(home, "SUIUSD")
+    assert (decided["bar_ts"], decided["detail"]["intent_refused"]) == (
+        closed.ts_ms,
+        KEPT if strategy_file == "missing" else None,
+    )
 
 
 def test_close_sends_nothing_for_a_run_without_rules_and_says_why(home, monkeypatch):

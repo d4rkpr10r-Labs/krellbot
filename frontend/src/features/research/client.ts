@@ -468,12 +468,29 @@ export class ResearchReadFailed extends Error {
   }
 }
 
+/** The server refused to export a result's exact window (ADR 0718); `message` is its fixed words, with a next step. */
+export class WindowExportRefused extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export type ResearchClient = {
   submitRun(request: RunRequest): Promise<ResearchJobSummary>;
   cancelJob(jobId: string): Promise<void>;
   getResult(jobId: string): Promise<StoredResult | null>;
   getJob(jobId: string): Promise<ResearchJobSnapshot | null>;
   getResultDownload(jobId: string): Promise<Response>;
+  /**
+   * A saved backtest's receipt with the exact window its run scored, as a
+   * download (ADR 0718); the canonical receipt is `getResultDownload`.
+   * Throws `WindowExportRefused` with the server's words when it refuses, and
+   * an `Error` for any other failure.
+   */
+  getWindowDownload?(jobId: string): Promise<Response>;
   /** Null when the run recorded no fills (404) or the body is malformed. */
   getFills?(jobId: string): Promise<ResearchFills | null>;
   /** `null` when the job has no cost side-car (404) or it is malformed. */
@@ -3788,6 +3805,33 @@ export function createHttpClient(): ResearchClient {
         },
       );
       if (!response.ok) {
+        throw new Error(`download failed: ${response.status}`);
+      }
+      return response;
+    },
+    async getWindowDownload(jobId: string): Promise<Response> {
+      // Unbounded, like the canonical download beside it.
+      const response = await fetch(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/result/window/download`,
+        {
+          method: "GET",
+          credentials: "include",
+          headers: {
+            "X-Krellbot-CSRF": getCsrf(),
+          },
+        },
+      );
+      if (!response.ok) {
+        // The route refuses in the house error shape, in fixed words; a session gate's answer is not one.
+        let refusal: unknown = null;
+        try {
+          refusal = await response.json();
+        } catch {
+          refusal = null;
+        }
+        if (isRecord(refusal) && typeof refusal.code === "string" && typeof refusal.message === "string") {
+          throw new WindowExportRefused(refusal.code, refusal.message);
+        }
         throw new Error(`download failed: ${response.status}`);
       }
       return response;

@@ -167,6 +167,28 @@ verified with SQLite 3.45.1, 3.46.1 and 3.53.1. A runtime without the JSON
 functions is untested and may fail to write. Keep a backup of the home
 before upgrading.
 
+### When a price read spans a candle close
+
+A scheduled check reads each market's recent candles. It uses the candle
+that is still forming only for prices, because its close can change until
+the exchange settles it. A candle can close while that read is under way.
+The strategy decides only on candles that had closed when the read began,
+going by the earlier of the computer clock's readings just before and just
+after the read. A candle that closed during the read is left to the next
+check, and the check prints
+`<venue> <pair>: skipped a candle that closed during the price read; the next check uses it unless a newer candle has closed by then`.
+Each check decides only on the newest closed candle. So the next check
+decides on the skipped candle's final close if it runs before the following
+candle closes; if it runs later, it decides on that newer candle and the
+skipped one is never decided.
+Nothing is refused: stops, exits and Close position work as usual. If the
+pack's timeframe cannot be read, the check records `fetch_error` with
+`UnknownCandleTimeframe` for that market, as for any failed read
+([ADR 0721](adr/0721-paper-candle-boundaries.md)). A paper run whose
+strategy file can't be read uses the timeframe of the copy kept when it
+started, and with no matching copy reads no candles at all (**Strategy
+file can't be read**, below).
+
 ## Stop, pause, Stop paper run and the kill switch
 
 This is what the engine does today.
@@ -212,7 +234,8 @@ This is what the engine does today.
   (`strategy_rules_unavailable`), every check records it, Operations raises
   it once while it lasts, the exchange's other runs are checked as usual,
   and **Close position** sends nothing and says why. Put the original file
-  back.
+  back at the path the run was started from: after a home move too, that
+  is the only way such a run recovers.
 - **Stop paper run** ends new buys. The default keeps managed exits.
   The run leaves the active list. With a position, its pinned strategy
   continues to check exits, repair its stop and raise it on paper ticks
@@ -261,6 +284,14 @@ includes the in-progress bar, `pricing_close` is that forming close (not
 only the last closed close); otherwise it is the latest closed close. A
 stop fill lands at `min(stop, open) * (1 - sell_slip)` before any signal
 fill on the same bar. Strategy evaluation still acts on closed bars only.
+
+Protective stops can act on a low seen while a candle is still forming. If
+a read spans a close, the wallet counts as fully checked only the candles
+that had closed when the read began and, for a stop just placed or
+repaired, when it became active. A later check, also after a restart, still
+compares that candle's final low with the stop. When a read returns lows
+from two candles, the wallet checks them in time order and fills a resting
+stop once.
 
 ### Reading a paper tick
 

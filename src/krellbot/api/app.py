@@ -83,7 +83,7 @@ from krellbot.api.security import (
 )
 from krellbot.api.tailnet import REMOTE_SCOPES, TailnetAccess, read_remote_scope, write_remote_scope
 from krellbot.application import alerts as alerts_app
-from krellbot.application import live_gate, live_guardrails
+from krellbot.application import live_gate, live_guardrails, research_window
 from krellbot.application import operations as operations_view_app
 from krellbot.application import packs as app_packs
 from krellbot.application import user_policy as user_policy_app
@@ -6031,7 +6031,10 @@ def create_app(
         (``comparison.refusals``), filtered by ``refusal_source``,
         ``refusal_signal`` and ``refusal_code`` from ``refusal_start``; a bad
         or repeated field, or one on an unpaged read, is a 400
-        (``invalid_refusal_filter``) before any evidence is read.
+        (``invalid_refusal_filter``) before any evidence is read. A
+        recurring-buy plan is not replayed (``scheduled_plan``): its paged read
+        lists the arm's own schedule receipts by bar (``scheduled``), filtered
+        by ``refusal_code`` alone, from ``start``.
         Labelled paper evidence and backtest:
         never live results or market performance. Read-only: never
         constructs a venue, writes, or reaches the network; the read runs in
@@ -8402,6 +8405,50 @@ def create_app(
                 "Content-Disposition": 'attachment; filename="research-result.json"',
                 "Cache-Control": "no-store",
             },
+        )
+
+    @app.get("/api/v1/jobs/{job_id}/result/window/download")
+    async def download_job_window(request: Request, job_id: str) -> Response:
+        """Return a saved backtest's receipt with its exact scored window as a download (ADR 0718).
+
+        The canonical download's session gate (``_gate_get``); read-only, and
+        it takes no query. The body is the stored receipt with
+        ``export_schema``, ``from_ms`` and ``to_ms`` added, from the job's own
+        records only when they agree (``research_window.exact_window``, in a
+        worker thread). A job with no backtest result is
+        ``result_unavailable``, as the canonical download answers it. Every
+        refusal has fixed words; every answer past the gate is ``no-store``.
+        Nothing is written.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        no_store = {"Cache-Control": "no-store"}
+
+        def refused(code: str) -> JSONResponse:
+            status, message = research_window.REFUSALS[code]
+            return JSONResponse({"code": code, "message": message}, status_code=status, headers=no_store)
+
+        if request.url.query:
+            return refused(research_window.CODE_INVALID_REQUEST)
+        if s.jobs.get(job_id) is None:
+            return refused(JOB_ERROR_NOT_FOUND)
+
+        def checked() -> tuple[bytes | None, str | None]:
+            evidence = s.jobs.window_evidence(job_id)
+            if evidence is None:
+                return None, JOB_ERROR_RESULT_UNAVAILABLE
+            return research_window.exact_window(s.home, *evidence)
+
+        body, code = await asyncio.to_thread(checked)
+        if body is None:
+            return refused(code or JOB_ERROR_RESULT_UNAVAILABLE)
+        return Response(
+            content=body,
+            media_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="research-window.json"', **no_store},
         )
 
     # ---- community packs list / index / install (M17.2) -----------------

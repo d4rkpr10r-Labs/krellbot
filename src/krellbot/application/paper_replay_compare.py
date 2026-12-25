@@ -58,6 +58,14 @@ scheduled public candle fetch both cover); any other arm reads 'venue not
 supported for replay'. ``MODEL_DIFFERENCES`` lists, from the code, every way
 the paper venue's model differs from the backtest fill model.
 
+A recurring-buy plan (spot execution plan 1.1 with a budget schedule, the
+only execution plan a paper arm runs) is never replayed: the single-entry
+replay cannot model its installments, and replaying the pack without them
+would compare another strategy. On any venue it reads ``scheduled_plan``,
+and a paged read adds ``scheduled``, the arm's own schedule receipts bar by
+bar (``scheduled_decisions.project``). A stop or bar-timing variant
+(``variant``) still refuses it as research does.
+
 Nothing is written: the config, journal, wallet, ``ops.sqlite``, datasets
 and research results are only read (files with plain reads; no SQLite store
 is opened). A live arm is never read: a market whose arm is live answers as
@@ -99,6 +107,7 @@ from krellbot.data import TF_MS
 from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha256_bytes
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
+from krellbot.pack.spot_plan import recurring_plan
 from krellbot.research.holdout_locks import HoldoutLockRefusal, check_holdout_lock
 
 # Read-only imports from risk paths: the coid the tick gives an intent, its journaled codes,
@@ -158,6 +167,7 @@ CODE_NO_TICKS = "no_ticks_since_arm"
 CODE_NO_COVERING_DATASET = "no_covering_dataset"
 CODE_REPLAY_REFUSED = "replay_refused"
 CODE_HOLDOUT_LOCKED = "holdout_locked"
+CODE_SCHEDULED = "scheduled_plan"
 UNAVAILABLE_MESSAGES: dict[str, str] = {
     CODE_VENUE_NOT_SUPPORTED: "venue not supported for replay",
     CODE_PACK_UNREADABLE: "The armed pack file cannot be read, so its bars cannot be replayed.",
@@ -173,6 +183,10 @@ UNAVAILABLE_MESSAGES: dict[str, str] = {
     CODE_HOLDOUT_LOCKED: (
         "This strategy's locked holdout covers bars this replay would trade, and replaying them would reveal it, "
         "so they are not compared."
+    ),
+    CODE_SCHEDULED: (
+        "A replay comparison is not available for a scheduled (recurring-buy) plan: the replay models one entry at "
+        "a time, and replaying this strategy without its schedule would compare a different one."
     ),
 }
 
@@ -526,27 +540,30 @@ class _PaperBar:
     fill: dict | None = None
 
 
+def _run_tick(record: dict, armed: kb_config.ArmedPack) -> bool:
+    """Whether a journal record is a tick of this run of a closed bar: it names the run's venue, pack, pair and
+    paper mode, and was journaled at or after the arm."""
+    detail = record.get("detail")
+    if record.get("kind") != "tick" or record.get("venue") != armed.venue or record.get("pack") != armed.pack_id:
+        return False
+    if not isinstance(detail, dict) or detail.get("pair") != armed.pair or _tick_mode(detail) != MODE:
+        return False
+    ts, bar_ts = record.get("ts"), record.get("bar_ts")
+    return _is_int(ts) and ts >= armed.armed_at_ts and _is_int(bar_ts) and bar_ts > 0
+
+
 def _evaluation_ticks(records: list[dict], armed: kb_config.ArmedPack) -> dict[int, list[dict]]:
     """The run's tick records that evaluated a bar since it was armed, by ``bar_ts``.
 
     A tick counts when it names the run's venue, pack, pair and paper mode, was
     journaled at or after the arm, and carries a closed bar and one of the four
-    decisions. Reconciled outcomes, operator closes and refusals are not
-    evaluations of a bar.
+    decisions (``_run_tick``). Reconciled outcomes, operator closes and refusals
+    are not evaluations of a bar.
     """
     out: dict[int, list[dict]] = {}
     for record in records:
-        detail = record.get("detail")
-        if record.get("kind") != "tick" or record.get("venue") != armed.venue or record.get("pack") != armed.pack_id:
-            continue
-        if not isinstance(detail, dict) or detail.get("pair") != armed.pair or _tick_mode(detail) != MODE:
-            continue
-        ts, bar_ts = record.get("ts"), record.get("bar_ts")
-        if not _is_int(ts) or ts < armed.armed_at_ts or not _is_int(bar_ts) or bar_ts <= 0:
-            continue
-        if detail.get("reason") not in _DECISIONS:
-            continue
-        out.setdefault(bar_ts, []).append(record)
+        if _run_tick(record, armed) and record["detail"].get("reason") in _DECISIONS:
+            out.setdefault(record["bar_ts"], []).append(record)
     return out
 
 
@@ -1422,6 +1439,33 @@ def _first_bar(armed: kb_config.ArmedPack, first_tick: int, tf_ms: int) -> int:
     return min(first_tick, forming_at_arm)
 
 
+def _armed_pack(armed: kb_config.ArmedPack) -> tuple[dict | None, str | None]:
+    """The armed pack, checked against the sha256 the arm recorded, or ``None`` and the code that says why not."""
+    try:
+        pack_bytes = Path(armed.pack_path).read_bytes()
+    except OSError:
+        return None, CODE_PACK_UNREADABLE
+    if hashlib.sha256(pack_bytes).hexdigest() != armed.pack_sha256:
+        return None, CODE_PACK_CHANGED
+    try:
+        pack = json.loads(pack_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        pack = None
+    return (pack, None) if isinstance(pack, dict) else (None, CODE_PACK_UNREADABLE)
+
+
+def _on_schedule(pack: dict, armed: kb_config.ArmedPack) -> bool:
+    """Whether the armed pack is a recurring plan for this market that passes the plan check, as the tick runs one.
+
+    ``recurring_plan`` first, as ``run.tick`` asks it: it claims nothing for a document it cannot read as a plan.
+    """
+    return (
+        recurring_plan(pack)
+        and not kb_pack_lint.check_document(pack)
+        and any(market.get("venue") == armed.venue and market.get("pair") == armed.pair for market in pack["markets"])
+    )
+
+
 def _pack_refusal(pack: dict, armed: kb_config.ArmedPack) -> str | None:
     """Why the backtest cannot run this pack, as research refuses it (``ResearchService.run``); ``None`` if it can."""
     if kb_pack_lint.is_legacy(pack):
@@ -1536,33 +1580,28 @@ def project_replay_compare(
     (``comparison_history.attach_history``), and one page of the decisions
     either side held across the whole interval that ``refusal_query``
     selects (``comparison_refusals.list_refusals``, every one when
-    ``None``). See the module docstring. Read-only.
+    ``None``). A recurring-buy plan reads ``scheduled_plan``; its paged
+    read lists the arm's schedule receipts instead, filtered by
+    ``refusal_query.code`` alone. See the module docstring. Read-only.
     """
     home = Path(home)
     armed = _paper_arm(home, venue, pair)
     if armed is None:
         return None
     body = _skeleton(armed)
-    if armed.venue not in REPLAY_VENUES:
+    pack, unreadable = _armed_pack(armed)
+    # A schedule's receipts need no replay, so on any venue it reads as one. A variant replays, so never.
+    scheduled = variant is None and pack is not None and _on_schedule(pack, armed)
+    if armed.venue not in REPLAY_VENUES and not scheduled:
         return _unavailable(body, CODE_VENUE_NOT_SUPPORTED)
-
-    try:
-        pack_bytes = Path(armed.pack_path).read_bytes()
-    except OSError:
-        return _unavailable(body, CODE_PACK_UNREADABLE)
-    if hashlib.sha256(pack_bytes).hexdigest() != armed.pack_sha256:
-        return _unavailable(body, CODE_PACK_CHANGED)
-    try:
-        pack = json.loads(pack_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        pack = None
-    if not isinstance(pack, dict):
-        return _unavailable(body, CODE_PACK_UNREADABLE)
+    if pack is None:
+        return _unavailable(body, unreadable)
     tf = pack.get("timeframe")
     body["timeframe"] = tf if isinstance(tf, str) else None
 
     skipped = kb_journal.Skipped()
-    ticks = _evaluation_ticks(kb_journal.read_records_lenient(home, skipped), armed)
+    records = kb_journal.read_records_lenient(home, skipped)
+    ticks = _evaluation_ticks(records, armed)
     if not ticks:
         return _unavailable(body, CODE_NO_TICKS)
     if not isinstance(tf, str) or tf not in TF_MS:
@@ -1571,6 +1610,16 @@ def project_replay_compare(
     tf_ms = TF_MS[tf]
     window = (_first_bar(armed, min(ticks), tf_ms), max(ticks))
     body["window"] = {"from_bar_ms": window[0], "to_bar_ms": window[1], "paper_ticks": _tick_count(ticks)}
+    if scheduled:
+        _unavailable(body, CODE_SCHEDULED)
+        if page is not None:
+            # Imported here: it reads this module's codes and their rules.
+            from krellbot.application.scheduled_decisions import project as project_schedule
+
+            code = refusal_query.code if refusal_query is not None else None
+            journal = unreadable_since(skipped, armed.armed_at_ts)
+            body["scheduled"] = project_schedule(ticks, armed, pack, page, code, journal, records)
+        return body
     refusal = _pack_refusal(pack, armed)
     if refusal is not None:
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code=refusal)
