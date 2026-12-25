@@ -389,6 +389,13 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
       next: "Stop paper runs you no longer need in Run to free their cash, then ask Krell again.",
     },
   ],
+  [
+    "venue_mode_conflict",
+    {
+      why: "Paper and live runs cannot share an exchange, even on different pairs.",
+      next: "Open Details to see what to check in your saved runs.",
+    },
+  ],
   ["already_armed", { why: "A strategy is already armed on that venue and pair.", next: "If it's a paper run, stop it in Run first, or ask Krell for another pair." }],
   [
     "minimum_not_met",

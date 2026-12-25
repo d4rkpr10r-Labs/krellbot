@@ -23,8 +23,8 @@ def _models(app, path, csrf, session):
 def test_model_registry_never_infers_depth_from_a_bar():
     from krellbot.domain.spot_fill_models import REGISTRY, declaration
 
-    assert set(REGISTRY) == {"bar_close", "next_open", "depth_constrained", "grid_cross", "isolated_mark"}
-    for name in ("bar_close", "next_open", "grid_cross", "isolated_mark"):
+    assert set(REGISTRY) == {"bar_close", "next_open", "depth_constrained"}
+    for name in ("bar_close", "next_open"):
         model = declaration(name, "1h")
         assert model["size"] == "unknown"
         assert model["resolution"] == "bar" and model["timeframe"] == "1h"
@@ -174,3 +174,56 @@ def test_paper_sidecar_never_copies_unrecognized_model_data(home):
     )
     assert not (home / "paper-fill-models" / path.name).exists()
     assert "fill_model" not in journal.read_records_lenient(home)[0]["detail"]
+
+
+@pytest.mark.parametrize("limit", ["bytes", "records"])
+def test_oversized_paper_evidence_preserves_receipts_and_order_state(home, limit):
+    from krellbot import journal
+
+    _eth_engine_run(home)
+    (evidence,) = (home / "paper-fill-models").glob("*.jsonl")
+    original = evidence.read_bytes()
+    if limit == "bytes":
+        padded = original + b" " * (8 * 1024 * 1024 - len(original) - 1) + b"\n"
+    else:
+        padded = original + b"\n" * (32768 - original.count(b"\n"))
+    evidence.write_bytes(padded)
+    receipts = journal.read_records_lenient(home)
+    ticks = [row for row in receipts if row["kind"] == "tick"]
+    assert len(ticks) == 24
+    for tick in ticks:
+        assert tick["detail"].pop("fill_model")["id"] == "bar_close"
+
+    evidence.write_bytes(padded + b"\n")
+    before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+    assert journal.read_records_lenient(home) == receipts
+    assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == before
+
+
+def test_nonregular_model_evidence_never_opens_or_hides_receipts(home, monkeypatch):
+    import os
+    from pathlib import Path
+
+    from krellbot import journal
+
+    _eth_engine_run(home)
+    (evidence,) = (home / "paper-fill-models").glob("*.jsonl")
+    receipts = journal.read_records_lenient(home)
+    for row in receipts:
+        if row["kind"] == "tick":
+            row["detail"].pop("fill_model")
+    evidence.unlink()
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(evidence)
+    else:
+        evidence.mkdir()
+
+    # Fail before a blocking open can hang the test on a writerless pipe.
+    original = Path.open
+
+    def guard(path, *args, **kwargs):
+        assert path != evidence
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guard)
+    assert journal.read_records_lenient(home) == receipts

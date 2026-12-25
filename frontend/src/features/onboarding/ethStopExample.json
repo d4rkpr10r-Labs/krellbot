@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "venue": "coinbase",
+  "pair": "ETH-USD",
+  "timeframe": "1h",
+  "bar_count": 24,
+  "starting_cash": "1000",
+  "fee_bps": 120,
+  "slippage_bps": 5,
+  "fill_model": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings.",
+  "stop_models": {
+    "static_v1": "Keep the entry signal\u2019s protective stop until the position closes.",
+    "ratcheted_v1": "After each continuing entry signal, raise the stop if higher. The new level applies from the next bar."
+  },
+  "bar": 10,
+  "candles": {
+    "9": {
+      "close": "3601.79"
+    },
+    "10": {
+      "open": "3061.52",
+      "low": "3009.57"
+    },
+    "11": {
+      "open": "2653.73"
+    }
+  },
+  "original_atr": 2,
+  "distances": [
+    {
+      "atr": 1,
+      "static_v1": {
+        "stop": "3005.437500000000105",
+        "position": "long",
+        "queued": "exit",
+        "first_stop": {
+          "index": 11,
+          "trigger": "3005.437500000000105",
+          "price": "2652.4031350"
+        }
+      },
+      "ratcheted_v1": {
+        "stop": "3502.45150634765634",
+        "position": "flat",
+        "queued": null,
+        "first_stop": {
+          "index": 10,
+          "trigger": "3502.45150634765634",
+          "price": "3059.9892400"
+        }
+      }
+    },
+    {
+      "atr": 2,
+      "static_v1": {
+        "stop": "2963.885000000000210",
+        "position": "long",
+        "queued": "exit",
+        "first_stop": {
+          "index": 11,
+          "trigger": "2963.885000000000210",
+          "price": "2652.4031350"
+        }
+      },
+      "ratcheted_v1": {
+        "stop": "3403.11301269531268",
+        "position": "flat",
+        "queued": null,
+        "first_stop": {
+          "index": 10,
+          "trigger": "3403.11301269531268",
+          "price": "3059.9892400"
+        }
+      }
+    },
+    {
+      "atr": 4,
+      "static_v1": {
+        "stop": "2880.780000000000420",
+        "position": "long",
+        "queued": "exit",
+        "first_stop": {
+          "index": 11,
+          "trigger": "2880.780000000000420",
+          "price": "2652.4031350"
+        }
+      },
+      "ratcheted_v1": {
+        "stop": "3204.43602539062536",
+        "position": "flat",
+        "queued": null,
+        "first_stop": {
+          "index": 10,
+          "trigger": "3204.43602539062536",
+          "price": "3059.9892400"
+        }
+      }
+    },
+    {
+      "atr": 7,
+      "static_v1": {
+        "stop": "2756.122500000000735",
+        "position": "long",
+        "queued": "exit",
+        "first_stop": {
+          "index": 11,
+          "trigger": "2756.122500000000735",
+          "price": "2652.4031350"
+        }
+      },
+      "ratcheted_v1": {
+        "stop": "2906.42054443359438",
+        "position": "long",
+        "queued": "exit",
+        "first_stop": {
+          "index": 11,
+          "trigger": "2906.42054443359438",
+          "price": "2652.4031350"
+        }
+      }
+    }
+  ]
+}

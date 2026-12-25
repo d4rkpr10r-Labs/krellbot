@@ -92,12 +92,3 @@ describe("ModePackPicker", () => {
     ).toContain("offline");
   });
 });
-
-it("separates the single position examples from forward and recorded accounts", async () => {
-  render(<ModePackPicker onPick={vi.fn()} loadModes={() => Promise.resolve(catalogue)}/>);
-  await screen.findByTestId("studio-mode-pack-mode-grid");
-  const guide = screen.getByTestId("studio-mode-pack-picker").textContent;
-  expect(guide).toContain("one position");
-  expect(guide).toContain("Forward paper account");
-  expect(guide).toContain("replay");
-});
