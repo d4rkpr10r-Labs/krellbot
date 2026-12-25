@@ -15,6 +15,7 @@ from copy import deepcopy
 import pytest
 from fastapi.responses import JSONResponse
 
+from krellbot import paths as kb_paths
 from krellbot.application import joint_paper, live_gate
 from krellbot.application.strategy import JOINT_ARM_REFUSAL, DraftNotRunnable, StrategyDraftService
 from krellbot.research.experiment_manifest import canonical, digest
@@ -35,8 +36,8 @@ REVISION = "779ba39d67dd0c2bc09ad233b07e5d7cd30f23d8b1b861554066552e58e26bc2"
 NOT_SAVED = "This revision is not saved. Save it as a draft again."
 DAMAGED = (
     "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. "
-    "If this answer stays the same a moment later, moving its file out of the drafts folder in the Krellbot home "
-    "lets it be saved again."
+    "If this answer stays the same a moment later, move <revision SHA-256>.json out of the drafts folder in the "
+    "Krellbot home, then save it again as a new draft."
 )
 UNAVAILABLE = "The local files for this experiment could not be read or written."
 INVALID_INPUTS = "invalid_joint_inputs"
@@ -198,6 +199,12 @@ def _forge(store, revision, raw):
     return forged
 
 
+def _directory(store, revision):
+    path = store.revision_path(revision)
+    path.unlink()
+    path.mkdir()
+
+
 def _remove(store, revision, *suffixes):
     path = store.revision_path(revision)
     for suffix in suffixes:
@@ -229,6 +236,7 @@ DAMAGED_CHANGES = {
     "details of another kind": lambda store, revision: _details(
         store, revision, json.dumps({"state": "deployed", "runnable": True})
     ),
+    "a directory in its place": _directory,
 }
 CHANGES = {
     **{name: (change, "joint_revision_not_saved", NOT_SAVED) for name, change in NOT_SAVED_CHANGES.items()},
@@ -254,7 +262,14 @@ def test_a_revision_that_is_not_saved_or_whose_saved_copy_is_damaged_is_never_re
 
 # The ways a saved revision can go that a save can mend, and those it cannot, each of the real revision.
 REMOVED = ("deleted", "only its details left")
-FILED = ("other bytes", "a trailing space", "no saved details", "damaged details", "details of another kind")
+FILED = (
+    "other bytes",
+    "a trailing space",
+    "no saved details",
+    "damaged details",
+    "details of another kind",
+    "a directory in its place",
+)
 
 
 @pytest.mark.parametrize("name", REMOVED)
@@ -277,6 +292,7 @@ def test_saving_again_cannot_replace_a_damaged_saved_copy_and_says_how_it_can(wo
     pack, inputs = example()
     store = StrategyDraftService(tmp_path)
     revision = saved(app, headers, pack)
+    assert store.validate(revision)["state"] == "validated"
     DAMAGED_CHANGES[name](store, revision)
     before = files(tmp_path)
     body = {"revision_id": revision, "pack": pack}
@@ -284,8 +300,15 @@ def test_saving_again_cannot_replace_a_damaged_saved_copy_and_says_how_it_can(wo
         assert refused(post(app, headers, "import", body), 409, "joint_revision_damaged") == DAMAGED
     # Nothing is repaired or overwritten.
     assert files(tmp_path) == before
-    # What the answer says works: with the revision's file moved out of the drafts folder, a save stores it again.
     path = store.revision_path(revision)
+    details = path.with_suffix(".meta.json")
+    if details.exists():
+        # The answer names <revision SHA-256>.json, because moving the details file beside it changes nothing.
+        details.rename(tmp_path / details.name)
+        assert refused(post(app, headers, "import", body), 409, "joint_revision_damaged") == DAMAGED
+        (tmp_path / details.name).rename(details)
+    # What the answer says works: with <revision SHA-256>.json moved out of the drafts folder, a save stores the
+    # revision again, as a new draft: the validated state does not carry over.
     path.rename(tmp_path / path.name)
     assert post(app, headers, "import", body)[0:3:2] == (
         200,
@@ -319,9 +342,40 @@ def test_a_saved_revision_the_system_cannot_read_is_unavailable_not_damaged(work
     assert replays == [] and files(tmp_path) == before
 
 
+def test_a_save_that_cannot_write_the_details_names_the_revision_file_it_left(workstation, tmp_path, monkeypatch):
+    app, headers = workstation
+    pack, inputs = example()
+    body = {"revision_id": REVISION, "pack": pack}
+    real_write = kb_paths.atomic_write
+
+    def full_disk(path, data, *args, **kwargs):
+        if str(path).endswith(".meta.json"):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
+        return real_write(path, data, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kb_paths, "atomic_write", full_disk)
+        assert refused(post(app, headers, "import", body), 409, "joint_revision_damaged") == DAMAGED
+    path = StrategyDraftService(tmp_path).revision_path(REVISION)
+    assert [item.name for item in path.parent.iterdir()] == [path.name]
+    # With space again, saving still cannot replace it, and what the answer says works.
+    assert refused(post(app, headers, "import", body), 409, "joint_revision_damaged") == DAMAGED
+    path.rename(tmp_path / path.name)
+    assert post(app, headers, "import", body)[0:3:2] == (
+        200,
+        {"status": "saved", "revision_id": REVISION, "state": "draft"},
+    )
+    assert post(app, headers, "replay", {"revision_id": REVISION, "inputs": inputs})[0] == 200
+
+
+@pytest.mark.parametrize(
+    "raised",
+    [FileNotFoundError, lambda name: OSError(errno.EIO, os.strerror(errno.EIO), name)],
+    ids=["create finds a file missing", "create fails with an I/O error"],
+)
 @pytest.mark.parametrize("finishes", [True, False], ids=["the other save finishes", "the other save never finishes"])
 def test_a_save_that_meets_another_save_between_its_two_files_reads_once_more_before_refusing(
-    workstation, tmp_path, monkeypatch, finishes
+    workstation, tmp_path, monkeypatch, finishes, raised
 ):
     app, headers = workstation
     pack, _ = example()
@@ -334,7 +388,7 @@ def test_a_save_that_meets_another_save_between_its_two_files_reads_once_more_be
         real_create(self, pack, **kwargs)
         details = self.revision_path(digest(pack)).with_suffix(".meta.json")
         details.rename(aside)
-        raise FileNotFoundError(str(details))
+        raise raised(str(details))
 
     def get(self, revision_id):
         reads.append(revision_id)
@@ -349,7 +403,13 @@ def test_a_save_that_meets_another_save_between_its_two_files_reads_once_more_be
     answer = post(app, headers, "import", {"revision_id": REVISION, "pack": pack})
     assert reads == [REVISION, REVISION]
     if finishes:
+        # Saved only because both files read back as this draft, whatever the store call raised.
         assert answer[0:3:2] == (200, {"status": "saved", "revision_id": REVISION, "state": "draft"})
+        path = StrategyDraftService(tmp_path).revision_path(REVISION)
+        assert (
+            path.read_bytes() == canonical(pack)
+            and json.loads(path.with_suffix(".meta.json").read_text())["state"] == "draft"
+        )
     else:
         assert refused(answer, 409, "joint_revision_damaged") == DAMAGED
 

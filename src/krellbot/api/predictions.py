@@ -125,8 +125,8 @@ _PUBLIC_MESSAGES = (
     "This revision is not saved. Save it as a draft again.",
     (
         "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. "
-        "If this answer stays the same a moment later, moving its file out of the drafts folder in the Krellbot home "
-        "lets it be saved again."
+        "If this answer stays the same a moment later, move <revision SHA-256>.json out of the drafts folder in the "
+        "Krellbot home, then save it again as a new draft."
     ),
     "Check the event recording and the spot history.",
     "Supply exactly one event recording and one spot history.",

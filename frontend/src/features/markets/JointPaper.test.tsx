@@ -18,7 +18,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const replay = (recorded: Recorded) => json(recorded.body, recorded.status);
 /** The workstation's own refusal texts. The panel uses its own words. */
 const SERVER_TEXT = ["Choose a joint pack of", "This pack is not the revision", "This revision is not saved",
-  "lets it be saved again", "Check the event",
+  "If this answer stays the same", "Check the event",
   "Supply exactly one", "The local holdout locks", "The submitted data is too large", "Check the market, strategy",
   "csrf required", "session required"];
 
@@ -285,8 +285,9 @@ it("asks for the file again when the browser can no longer read it", async () =>
   expect(calls).toEqual([]);
 });
 
-const SAVE_DAMAGED = "A copy of this revision already in your strategy drafts is damaged or incomplete, so nothing was saved, and saving again cannot replace it. If Save as draft still says this a moment later, move that copy's file, named after the revision SHA-256 above, out of the drafts folder in your Krellbot home, then save again.";
-const REPLAY_DAMAGED = "The saved copy of this revision in your strategy drafts is damaged or incomplete, so nothing was replayed, and saving again cannot replace it. Move its file, named after the revision SHA-256 above, out of the drafts folder in your Krellbot home, then save it as a draft again.";
+const SAVE_DAMAGED = "The copy of this revision in your strategy drafts is damaged or incomplete, and saving again cannot replace it. If Save as draft still says this a moment later, move <revision SHA-256>.json out of the drafts folder in your Krellbot home, then save it again as a new draft.";
+const REPLAY_UNAVAILABLE = "The workstation could not read its forecast records, holdout locks or draft files, so nothing was replayed. Try again shortly.";
+const REPLAY_DAMAGED = "The saved copy of this revision in your strategy drafts is damaged or incomplete, so nothing was replayed, and saving again cannot replace it. Move <revision SHA-256>.json out of the drafts folder in your Krellbot home, then save it again as a new draft.";
 
 const REFUSALS: [string, Route, Answer, string][] = [
   ["a pack over the limit", "inspect", () => json({ error: { code: "payload_too_large", message: "The submitted data is too large." } }, 413),
@@ -311,8 +312,13 @@ const REFUSALS: [string, Route, Answer, string][] = [
   ["a not-saved answer to Save", "import", () => replay(examples.not_saved), "The workstation could not finish this request. Try again."],
   ["inputs that do not fit the pack", "replay", () => replay(examples.invalid_inputs),
     "The workstation could not replay these inputs. The file must hold exactly one event recording and one spot history, both for the contract and spot feed this pack names."],
-  ["unreadable holdout locks", "replay", () => replay(examples.unavailable),
-    "The workstation could not read its forecast records, holdout locks or draft files, so nothing was replayed or saved. Try again shortly."],
+  ["unreadable holdout locks", "replay", () => replay(examples.unavailable), REPLAY_UNAVAILABLE],
+  ["unreadable draft files on Replay", "replay", () => replay(examples.files_unavailable), REPLAY_UNAVAILABLE],
+  // A file may be left, and Save reads no forecast records or holdout locks.
+  ["unreadable draft files on Save", "import", () => replay(examples.files_unavailable),
+    "The workstation could not read or write this revision's draft files, so it could not confirm the draft is saved. Try again shortly."],
+  // Inspect reads no files, so neither the words for Save nor those for Replay fit.
+  ["a 503 answer to Inspect", "inspect", () => replay(examples.files_unavailable), "The workstation could not finish this request. Try again."],
   ["inputs over the limit", "replay", () => json({ error: { code: "payload_too_large", message: "The submitted data is too large." } }, 413),
     "This file is larger than 2 MiB, the most the workstation reads of the inputs."],
   ["no answer", "replay", () => Promise.reject(new TypeError("Failed to fetch")),

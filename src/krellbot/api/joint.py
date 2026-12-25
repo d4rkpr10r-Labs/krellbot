@@ -8,7 +8,8 @@ file. Inspecting reads the request alone. Saving goes through the draft store, w
 already holds, and never validates, arms or deploys. A replay runs only a saved revision whose bytes, details and lint
 still check out. A revision with no saved file is not saved, and saving it again mends that. A saved copy that is
 damaged or incomplete is refused on both routes: the draft store never rewrites a revision file it finds, so saving
-again cannot replace it. `joint_paper.replay` writes nothing to the home and never touches a paper account or a run.
+again cannot replace it, and the refusal names that file. Whatever the draft store raises, a save answers with what
+the two files then hold. `joint_paper.replay` writes nothing to the home and never touches a paper account or a run.
 """
 
 from __future__ import annotations
@@ -50,8 +51,8 @@ _COPY_DAMAGED = (
     "joint_revision_damaged",
     (
         "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. "
-        "If this answer stays the same a moment later, moving its file out of the drafts folder in the Krellbot home "
-        "lets it be saved again."
+        "If this answer stays the same a moment later, move <revision SHA-256>.json out of the drafts folder in the "
+        "Krellbot home, then save it again as a new draft."
     ),
 )
 _INVALID_INPUTS = (400, "invalid_joint_inputs", "Check the event recording and the spot history.")
@@ -176,14 +177,10 @@ def _save(drafts: StrategyDraftService, body: dict) -> JSONResponse:
     if digest(pack) != revision:
         return _refused(*_PACK_CHANGED)
     try:
-        # A revision the store already holds is returned as it is, with its state. One whose file is there but whose
-        # details are missing or damaged raises here: the reads below name it.
+        # A revision the store already holds is returned as it is, with its state. Whatever this raises (a copy that
+        # is there but damaged, a disk that filled between the two files), the reads below say what the files hold.
         drafts.create(pack)
-    except FileNotFoundError:
-        pass
-    except OSError:
-        return _refused(*_UNAVAILABLE)
-    except _DAMAGED:
+    except (OSError, *_DAMAGED):
         pass
     try:
         try:
@@ -195,8 +192,9 @@ def _save(drafts: StrategyDraftService, body: dict) -> JSONResponse:
             time.sleep(_SETTLE_SECONDS)
             _, state = _saved(drafts, revision)
     except _Refusal as refusal:
-        # Just written, so a revision file that is not there could not be kept.
+        # No revision file after a save: it could not be written or kept.
         return _refused(*(_UNAVAILABLE if refusal.refusal is _NOT_SAVED else refusal.refusal))
+    # Both files read back as this draft, whatever the store call raised.
     return _answer({"status": "saved", "revision_id": revision, "state": state})
 
 

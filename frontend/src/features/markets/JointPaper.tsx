@@ -199,13 +199,18 @@ function failure(error: unknown, action: Action) {
       return "This revision is no longer saved in your strategy drafts, so nothing was replayed. Save it as a draft again, then replay.";
     // The draft store never rewrites a revision file it finds, so only moving that file lets a save store it again.
     // Another save of the same revision may still be writing its second file, so the words for Save allow a moment.
-    if (error.code === "joint_revision_damaged") return action === "replay"
-      ? "The saved copy of this revision in your strategy drafts is damaged or incomplete, so nothing was replayed, and saving again cannot replace it. Move its file, named after the revision SHA-256 above, out of the drafts folder in your Krellbot home, then save it as a draft again."
-      : "A copy of this revision already in your strategy drafts is damaged or incomplete, so nothing was saved, and saving again cannot replace it. If Save as draft still says this a moment later, move that copy's file, named after the revision SHA-256 above, out of the drafts folder in your Krellbot home, then save again.";
+    // Only <revision SHA-256>.json is in the way, not the .meta.json beside it, and the revision comes back as a new draft.
+    if (error.code === "joint_revision_damaged" && action === "replay")
+      return "The saved copy of this revision in your strategy drafts is damaged or incomplete, so nothing was replayed, and saving again cannot replace it. Move <revision SHA-256>.json out of the drafts folder in your Krellbot home, then save it again as a new draft.";
+    if (error.code === "joint_revision_damaged" && action === "save")
+      return "The copy of this revision in your strategy drafts is damaged or incomplete, and saving again cannot replace it. If Save as draft still says this a moment later, move <revision SHA-256>.json out of the drafts folder in your Krellbot home, then save it again as a new draft.";
     if (error.code === "invalid_joint_inputs")
       return "The workstation could not replay these inputs. The file must hold exactly one event recording and one spot history, both for the contract and spot feed this pack names.";
-    if (error.status === 503)
-      return "The workstation could not read its forecast records, holdout locks or draft files, so nothing was replayed or saved. Try again shortly.";
+    // A save that fails may leave a file, and it reads no forecast records or holdout locks.
+    if (error.status === 503 && action === "replay")
+      return "The workstation could not read its forecast records, holdout locks or draft files, so nothing was replayed. Try again shortly.";
+    if (error.status === 503 && action === "save")
+      return "The workstation could not read or write this revision's draft files, so it could not confirm the draft is saved. Try again shortly.";
     return "The workstation could not finish this request. Try again.";
   }
   if (error instanceof NoAnswer) return "The file could not be sent or the workstation did not answer. Try again.";

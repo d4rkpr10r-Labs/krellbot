@@ -33,10 +33,19 @@
     "body": {
       "error": {
         "code": "joint_revision_damaged",
-        "message": "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. If this answer stays the same a moment later, moving its file out of the drafts folder in the Krellbot home lets it be saved again."
+        "message": "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. If this answer stays the same a moment later, move <revision SHA-256>.json out of the drafts folder in the Krellbot home, then save it again as a new draft."
       }
     },
     "status": 409
+  },
+  "files_unavailable": {
+    "body": {
+      "error": {
+        "code": "joint_files_unavailable",
+        "message": "The local files for this experiment could not be read or written."
+      }
+    },
+    "status": 503
   },
   "inspect": {
     "as_of_ms": 1796256000100,

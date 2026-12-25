@@ -77,6 +77,12 @@ def answers(home):
     StrategyDraftService(home).revision_path(revision).with_suffix(".meta.json").write_text("{", encoding="utf-8")
     found["damaged"] = answer(post(app, headers, "import", {"revision_id": revision, "pack": pack}))
     assert replay(revision, inputs) == found["damaged"]
+    # A details file the system cannot read, here a directory in its place: both routes answer that files are unavailable.
+    details = StrategyDraftService(home).revision_path(revision).with_suffix(".meta.json")
+    details.unlink()
+    details.mkdir()
+    found["files_unavailable"] = answer(post(app, headers, "import", {"revision_id": revision, "pack": pack}))
+    assert replay(revision, inputs) == found["files_unavailable"]
     return found
 
 
@@ -107,13 +113,14 @@ def test_panel_examples_are_the_workstations_own_answers(tmp_path):
         {"effect": "too_late", "reason": "outcome_known"},
         {"effect": "blocked", "reason": "holdout_overlap"},
     ]
-    refusals = ("pack_changed", "not_saved", "damaged", "invalid_inputs", "unavailable")
+    refusals = ("pack_changed", "not_saved", "damaged", "invalid_inputs", "unavailable", "files_unavailable")
     assert [(found[key]["status"], found[key]["body"]["error"]["code"]) for key in refusals] == [
         (409, "joint_pack_changed"),
         (409, "joint_revision_not_saved"),
         (409, "joint_revision_damaged"),
         (400, "invalid_joint_inputs"),
         (503, "holdout_locks_unreadable"),
+        (503, "joint_files_unavailable"),
     ]
     kept = json.loads(EXAMPLES.read_text(encoding="utf-8"))
     assert _without_release(kept) == _without_release(found)
