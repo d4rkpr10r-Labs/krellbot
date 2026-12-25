@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import hmac
 import ipaddress
 import json
@@ -188,6 +189,9 @@ class _AppState:
     # True while one strategy-file review or commit of this app is in the
     # default thread pool (M31.4). Read and set only on the event loop.
     bundle_import_running: bool = False
+    # True while one ``live.preflight`` of this app runs on its own thread.
+    # Read and set only on the event loop.
+    live_preflight_running: bool = False
     # Set when the workstation starts to stop. An open Operations status
     # stream then ends, so the server can finish its requests and shut down.
     closing: threading.Event = field(default_factory=threading.Event)
@@ -1953,7 +1957,33 @@ def create_app(
                 or not isinstance(mode, str)
             ):
                 return JSONResponse({"detail": "invalid body"}, status_code=400)
+            # The check can wait on the exchange for minutes (Kraken's rate
+            # limit sleeps 300 s, then 600 s), so it runs on a thread of its
+            # own and this loop keeps answering, the freeze included. Not the
+            # default thread pool: ``asyncio.to_thread`` commands share it,
+            # and the process does not exit until its threads are done. A
+            # daemon thread is left behind at exit, like the server's own.
+            # One preflight of this app at a time: two would race on
+            # Kraken's nonce file, so another is refused at once, after the
+            # refusals above and before it reads the keyring or calls the
+            # exchange. A request that goes away keeps the place until its
+            # check is done, as ``_run_bundle_import`` does.
+            if s.live_preflight_running:
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "code": "preflight_in_progress",
+                        "ok": False,
+                        "effect": "refused",
+                        "message": "Another preflight is still running. Try again when it finishes.",
+                    },
+                    status_code=200,
+                )
             stored_mode = _stored_deployment_mode(s.home)
+            # Built here, on the loop: the keyring is read and the adapter
+            # takes its nonce file from the home now, never from a thread.
+            transport = _live_transport(s, venue=venue)
+            drafts = _draft_service(s)
 
             def preflight_pack(revision: str) -> dict | None:
                 from krellbot.application.live_preflight import PreflightBlockedError
@@ -1963,11 +1993,27 @@ def create_app(
                 if len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision):
                     return None
                 try:
-                    return _draft_service(s).pack_for_arm(revision)[1]
+                    return drafts.pack_for_arm(revision)[1]
                 except (RevisionNotFound, DraftNotRunnable):
                     raise PreflightBlockedError(
                         "Select a saved, validated strategy revision to check this order."
                     ) from None
+
+            # The revision is read here, on the loop, where ``paper.arm`` reads
+            # and marks drafts too, so the check's thread opens no draft file
+            # while it waits on the exchange. The check receives what reading
+            # it gave, or raised, when it asks for it, so its answers and
+            # their order stay the same.
+            try:
+                stored_revision: tuple = (preflight_pack(revision_id), None)
+            except Exception as exc:  # noqa: BLE001 - raised again where the check reads the revision
+                stored_revision = (None, exc)
+
+            def stored_pack(_revision: str) -> dict | None:
+                pack, failure = stored_revision
+                if failure is not None:
+                    raise failure
+                return pack
 
             def preflight_bars(exchange: str, pair: str, timeframe: str):
                 from krellbot.data.scheduled_venues import fetch_public_candles
@@ -1977,15 +2023,45 @@ def create_app(
                     exchange, pair, timeframe, public_transport_for(exchange), include_forming=False
                 )
 
-            result = live_preflight_evaluate(
-                read_pack=preflight_pack,
-                read_bars=preflight_bars,
-                account_id=account_id,
-                revision_id=revision_id,
-                mode=mode,
-                transport=_live_transport(s, venue=venue),
-                stored_mode=stored_mode,
-            )
+            loop = asyncio.get_running_loop()
+            job: asyncio.Future = loop.create_future()
+            context = contextvars.copy_context()
+
+            def deliver(outcome: tuple) -> None:
+                if not job.done():
+                    job.set_result(outcome)
+
+            def check() -> None:
+                try:
+                    outcome = (
+                        context.run(
+                            live_preflight_evaluate,
+                            read_pack=stored_pack,
+                            read_bars=preflight_bars,
+                            account_id=account_id,
+                            revision_id=revision_id,
+                            mode=mode,
+                            transport=transport,
+                            stored_mode=stored_mode,
+                        ),
+                        None,
+                    )
+                except BaseException as exc:  # noqa: BLE001 - raised again in the request, as asyncio.to_thread does
+                    outcome = (None, exc)
+                # A closed loop has no request left to answer.
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(deliver, outcome)
+
+            threading.Thread(target=check, name="krellbot-live-preflight", daemon=True).start()
+            s.live_preflight_running = True
+
+            def give_back(_job: asyncio.Future) -> None:
+                s.live_preflight_running = False
+
+            job.add_done_callback(give_back)
+            result, failure = await asyncio.shield(job)
+            if failure is not None:
+                raise failure
             return JSONResponse(result.to_dict(), status_code=200)
         if command == "live.promote":
             venue = inner.get("venue")
