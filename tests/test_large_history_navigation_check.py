@@ -2,13 +2,14 @@
 
 import hashlib
 import json
+import os
 import sys
 from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
 
-from bench import navigation
+from bench import large_replay, navigation
 from bench.navigation import report, validate
 from bench.runner import ROOT
 
@@ -117,6 +118,8 @@ def test_refuses_truncated_reordered_repeated_or_edited_selections(rows):
     [
         lambda source: source["runs"].pop(),
         lambda source: source["runs"][1].update(fills_sha256="0" * 64),
+        # Both runs agree with each other, but not with the recorded control.
+        lambda source: [run.update(fills_sha256="0" * 64) for run in source["runs"]],
         lambda source: source["runs"][0].update(detail_close="69.6490"),
         lambda source: source["summary"]["warm"].update(median_ms=1),
         lambda source: source["machine"].update(cpus=64),
@@ -152,11 +155,24 @@ def test_a_saved_report_is_rebuilt_from_its_own_selections_and_refused_when_they
         validate(saved)
 
 
-def run_command(monkeypatch, tmp_path, rows, output=None):
-    """Exercise the real command with the browser run replaced by its two raw files."""
+def fake_git(status=b""):
+    """Git's answers for a checkout of the smoke pair's commit, with `status` as what differs from it."""
+    answers = {
+        ("rev-parse", "HEAD"): smoke()["revision"].encode() + b"\n",
+        ("rev-parse", "--show-toplevel"): os.fsencode(ROOT) + b"\n",
+        ("status", "--porcelain", "--untracked-files=all"): status,
+        ("ls-files", "-v", "-z"): b"H bench/navigation.py\0",
+    }
+    return lambda *args: answers[args]
+
+
+def run_command(monkeypatch, tmp_path, rows, output=None, git=None, started=None):
+    """Exercise the real command with Git and the browser run replaced by their answers and two raw files."""
     output = output or tmp_path / "navigation.json"
 
     def run(cmd, *, check, cwd, env):
+        if started is not None:
+            started.append(cmd)
         assert check and cmd[1:] == ["-m", "bench.runner", cmd[3], "--smoke"]
         with open(cmd[3], "x", encoding="utf-8") as stream:
             json.dump(smoke(), stream)
@@ -164,6 +180,7 @@ def run_command(monkeypatch, tmp_path, rows, output=None):
             stream.write(rows)
 
     monkeypatch.setattr(sys, "argv", ["bench.navigation", str(output)])
+    monkeypatch.setattr(large_replay, "git", git or fake_git())
     monkeypatch.setattr(navigation, "subprocess", SimpleNamespace(run=run))
     navigation.main()
 
@@ -190,6 +207,17 @@ def test_command_writes_one_new_report_with_its_evidence_line_and_fails_at_250_m
     with pytest.raises(SystemExit):
         run_command(monkeypatch, tmp_path, lines(), tmp_path / "pass.json")
     assert (tmp_path / "pass.json").read_bytes() == saved
+
+
+@pytest.mark.parametrize("status", [b" M bench/navigation.py\n", b"?? navigation-report.json\n"])
+def test_command_refuses_a_checkout_that_differs_from_its_commit_before_the_browser_starts(
+    tmp_path, monkeypatch, capsys, status
+):
+    started = []
+    with pytest.raises(SystemExit):
+        run_command(monkeypatch, tmp_path, lines(), git=fake_git(status), started=started)
+    assert "clean Git checkout" in capsys.readouterr().err
+    assert started == [] and not (tmp_path / "navigation.json").exists()
 
 
 @pytest.mark.parametrize("rows", [lines()[:-20], "", lines().replace("\n", "\n\n", 1)])

@@ -121,6 +121,13 @@ def main():
     args = parser.parse_args()
     if args.output.exists() or args.output.is_symlink():
         parser.error("Choose an unused result path")
+    from bench.large_replay import revision
+
+    # The report names the commit the runner reads, so refuse anything Git sees as different before the browser starts.
+    try:
+        revision()
+    except ValueError as exc:
+        parser.error(f"{exc}. Commit or remove the changes, and write the report outside the checkout")
     with tempfile.TemporaryDirectory() as folder:
         source = Path(folder) / "source.json"
         rows = Path(folder) / "navigation.jsonl"

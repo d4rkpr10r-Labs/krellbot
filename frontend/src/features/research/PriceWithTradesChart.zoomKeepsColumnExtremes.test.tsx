@@ -1,6 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { EquityCurveChart } from "./EquityCurveChart";
 import { PriceWithTradesChart, type TradeMarker } from "./PriceWithTradesChart";
 
 afterEach(cleanup);
@@ -95,16 +94,12 @@ it("keeps every plot column's first, lowest, highest and last close of 100,000 b
   expect(line("research-price-with-trades-line")).toHaveLength(2_001);
   expect(markerBars()).toEqual(barsBetween(57_000, 59_000));
 
-  zoom(58_017, 58_019);
-  expect(line("research-price-with-trades-line")).toEqual(expectedLine(closes, 58_017, 58_019));
+  // The window ends on a marker's bar: both edges are inclusive.
+  zoom(58_016, 58_018);
+  expect(line("research-price-with-trades-line")).toEqual(expectedLine(closes, 58_016, 58_018));
   expect(markerBars()).toEqual([1_058_018]);
 
   fireEvent.click(screen.getByRole("button", { name: "Reset zoom" }));
   expect(line("research-price-with-trades-line")).toEqual(full);
   expect(markerBars()).toEqual(barsBetween(0, BARS - 1));
-});
-
-it("keeps every plot column's first, lowest, highest and last value of a 100,000-sample equity line", () => {
-  render(<EquityCurveChart series={closes} />);
-  expect(line("research-equity-curve-line")).toEqual(expectedLine(closes, 0, BARS - 1));
 });

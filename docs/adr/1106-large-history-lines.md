@@ -21,16 +21,18 @@ which the engine already reduces to at most 64 evenly spaced points, so
 the column rule only applies to a longer series.
 
 Repeated selection is a separate workload, `ns20-warm-100k-navigation-v1`.
-`python -m bench.navigation` runs one NS20 smoke pair with
-`KRELLBOT_HISTORY_PROBES` set. After the warm row is recorded, the browser
-selects 30 fixed bars in turn on the same warm result and writes one raw row
-per selection to its own file. The check refuses rows that are missing,
-extra, out of order or wrong in index, time, close, mounted rows or type. It
-also refuses a pair whose four simulation digests differ from the recorded
-control. It recomputes the nearest-rank p95 from the 30 rows, writes the
-report once with its evidence line ([ADR 1118](1118-benchmark-output.md))
-and exits with an error at 250 ms or more. A saved report is checked again
-by rebuilding it from its own rows and pair.
+`python -m bench.navigation` refuses to start unless Git sees nothing in
+the checkout that differs from its commit, which the report names. It then
+runs one NS20 smoke pair with `KRELLBOT_HISTORY_PROBES` set. After the
+warm row is recorded, the browser selects 30 fixed bars in turn on the same
+warm result and writes one raw row per selection to its own file. The
+check refuses rows that are missing, extra, out of order or wrong in index,
+time, close, mounted rows or type. It also refuses a pair whose four
+simulation digests differ from the recorded control. It recomputes the
+nearest-rank p95 from the 30 rows, writes the report once with its evidence
+line ([ADR 1118](1118-benchmark-output.md)) and exits with an error at
+250 ms or more. A saved report is checked again by rebuilding it from its
+own rows and pair.
 
 ## Consequences and reversal
 
@@ -43,5 +45,6 @@ not replace the matched 30-pair comparison on the fixed runner. A
 consistent edit to one timing is caught only by comparing the file with
 the artifact digest the run printed.
 
-To reverse, delete `bench/navigation.py` and the spec's probe block. The
-fixed-host driver accepts the spec with or without that block.
+To reverse, delete `bench/navigation.py`, and delete both the spec's probe
+block and its `formatPrice` import. Only then does the spec match the v2
+driver byte for byte. The fixed-host driver accepts either spec.

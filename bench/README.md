@@ -187,12 +187,15 @@ result route. The figures above describe only the revisions they name.
 
 ## Repeated navigation through 100,000 bars
 
-Run this separate check from the repository root with the browser
-prerequisites above and a fresh output filename. The command refuses to
-overwrite an existing result.
+Run this separate check from the root of a clean checkout with the browser
+prerequisites above. The report names the commit, so the command refuses to
+start while Git sees any change, untracked file, assume-unchanged or
+skip-worktree entry. Write the report outside the checkout under a fresh
+name: one left inside it is an untracked file that stops the next run. The
+command refuses to overwrite an existing result.
 
 ```sh
-uv run --no-sync python -m bench.navigation navigation-report.json
+uv run --no-sync python -m bench.navigation ../navigation-report.json
 ```
 
 It runs one unchanged NS20 smoke pair through `bench.runner --smoke`. After
@@ -222,7 +225,7 @@ import json
 from pathlib import Path
 from bench.navigation import validate
 
-print(validate(json.loads(Path("navigation-report.json").read_bytes())))
+print(validate(json.loads(Path("../navigation-report.json").read_bytes())))
 PYTHON
 ```
 
