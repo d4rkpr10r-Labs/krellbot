@@ -724,6 +724,10 @@ def register(app: FastAPI) -> None:
                 )
             )
 
+    from krellbot.api import watch_recording
+
+    watch_recording.register(app)
+
     @app.get("/api/v1/prediction-forecasts")
     def forecast_registry(request: Request):
         import sqlite3

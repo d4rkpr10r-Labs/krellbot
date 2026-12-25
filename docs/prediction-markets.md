@@ -262,6 +262,40 @@ From an authenticated workstation session, POST a JSON object such as `{"kalshi"
 
 GET the same route to see each contract’s latest sequence, capture time, gap, rule digest, close and next due time. An empty history is unknown. Among contracts due when a pass starts, it first takes those never attempted or at least a minute past due, oldest due time first. Next come those whose known close is still ahead, earliest close first, then the rest, oldest due time first. A contract is due again 15 seconds after its last observation or failed read. A capture that lands 15 seconds or more after its due time records a missed interval. The remaining count is due work beyond the budget. A damaged or empty archive is refused, never replaced by an empty history. After an interrupted capture, status reads can fail until the next capture pass recovers the archive. To start a new history, move `markets/observations-v1.sqlite3` and every file beside it whose name begins with that name out of the Krellbot home together. Capture is refused while its `-journal` or `-wal` file stays behind. A gap is a missing observation. Never treat it as evidence of a fill or an unchanged book. The home-local archive is separate from paper orders. Reopening the workstation resumes the same sequence.
 
+### Check a range for offline replay
+
+POST `provider` and `market_id` of a watched market to `/api/v1/prediction-watchlist/recording` with the session cookie and CSRF header. A request without them, or from another origin, gets 403 before its body is read. A read-only Tailscale session is refused, as for every other POST. The body can be up to 1 KiB, and the route takes no query parameters. This local review checks up to 100 recent consecutive observations ending at the latest sequence. It stops at a failed read, a missed interval, a gap of 30 seconds or more, or changed terms, and `boundary` names the reason: `capture_gap` or `terms_changed`. It also starts after the latest observation that replay refuses on its own, and then names `observation_refused`. A capture keeps what the provider published, so a stricter replay check can refuse an observation stored intact. Otherwise it is `archive_start`, or `recent_limit` when 100 observations were reached. A range whose earlier observations were deleted is a `capture_gap`, never the start of the archive. If the latest attempt failed, or replay refuses the latest observation, select an earlier range. Include both `first_sequence` and `last_sequence` for an exact inclusive range of up to 10,000 observations, which answers `selected`. Every observation in it must be archived, from one capture source and under the same terms.
+
+The answer gives the range, its `bytes` and `sha256`, and the counts and times a preview reports. Add the returned sequence endpoints and `sha256` to the request to download those exact bytes as a v1 recording. A preview or import of the file reports the same digest. Keep the digest separately. Two observations are required to replay. The JSON replay route reads at most 2 MiB, strategy included, so send a larger file to the streaming import, as the replay panel does for any file over 2 MiB less 64 KiB. An export never exceeds 256 MiB less 64 KiB, so it always fits that import with its options line. Public observations can carry redistribution restrictions. See [ADR 0910](adr/0910-watch-recording.md).
+
+The route reads only the local archive, calls no provider and saves nothing. Each read is a short statement of its own, so a capture pass waits for one read at most. One review or download runs at a time. A check stops at its next observation when its request ends or the workstation stops, and the next request can start once it has stopped. A download ends when its connection takes nothing for 60 seconds, or as soon as the workstation stops. The file then stays short of its length, so compare its size and SHA-256 with the review before using it. The operating system takes bytes in bursts of up to about a third of its send buffer, so a slow client must still read a few megabytes a minute. Past the session checks, every answer has `Cache-Control: no-store`, and each refusal has a fixed code and message. `invalid_request` has two messages: `Expected a JSON object with unique properties.` for a body that is not one, and `Choose a watched market and at most 10,000 consecutive observations.` for any other malformed request.
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_request` | The body or query is not a market and an optional range and digest |
+| 413 | `payload_too_large` | The body is over 1 KiB |
+| 404 | `watch_not_found` | The market is not on the watchlist |
+| 404 | `observations_not_found` | The archive holds no observation of the market |
+| 409 | `forecast_withheld` | The sealed forecast holdout withholds the market, groups an event that any archived observation of it names with a withheld forecast, or cannot read such an event |
+| 409 | `capture_gap` | The range holds a missing, failed, late or deleted observation, or ends after the latest |
+| 409 | `terms_changed` | The terms or the capture source change within the range |
+| 409 | `observation_unverifiable` | A stored observation is not exactly as a capture pass saves it, or a chosen range fails replay's checks between observations |
+| 409 | `observation_refused` | Replay refuses an observation of the chosen range on its own, or the latest observation without a range |
+| 409 | `private_content` | A stored observation holds text that looks like a credential or a local path |
+| 409 | `recording_changed` | The range no longer has the requested `sha256` |
+| 413 | `recording_too_large` | The range, or one observation, is larger than an import reads |
+| 409 | `export_busy` | Another review or download is still running |
+| 409 | `export_stopped` | The request ended before its check did |
+| 409 | `capture_busy` | Another connection holds the archive. Retry after the `Retry-After` header |
+| 409 | `capture_interrupted` | A crash left an archive write unfinished. The next capture pass clears it |
+| 409 | `watchlist_unreadable` | The saved watchlist cannot be read |
+| 503 | `capture_unavailable` | The archive cannot be read |
+| 503 | `forecasts_unavailable` | The forecast records, holdout or family links cannot be read while they could withhold the market |
+| 503 | `storage_error` | Temporary storage for the file is unavailable |
+| 503 | `workstation_stopping` | The workstation is stopping |
+
+While the holdout is sealed, the route refuses every market whose forecast the list withholds, and every market that any of its archived observations, in any range, places in an event the split joins to a withheld forecast, test or purged alike. This includes groups joined by a family link saved after the lock. Before anything else, it reads about half a kilobyte of every archived observation of the market and the full text of one observation per set of terms. Nothing prunes the archive, so this grows by about 1 GB of reads, about three seconds with a warm cache, for each year of 15-second captures. An observation whose event cannot be proven refuses the market until the holdout is revealed. Once the holdout is revealed, these markets export as any other.
+
 ### Run continuous observation
 
 Start `python -m krellbot.application.observation_scheduler --kalshi-reads 10 --polymarket-reads 10` in the intended workstation home. The worker uses the home named by `KRELLBOT_HOME`, or `~/.krellbot` when that is not set. Use `--once` for one pass or press Ctrl+C to stop the foreground worker. No automatic installation occurs. Only one worker runs in a home. A second one prints `observation_worker_active` and exits. Running the worker checks existing armed paper runs, including simulated entries if permitted. Freeze new entries to keep observing without new purchases. It also checks paused or stopped positions awaiting settlement. Offline mode makes no public reads.
