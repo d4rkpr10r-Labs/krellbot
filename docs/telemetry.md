@@ -105,8 +105,10 @@ nothing.
 ## AI providers
 
 AI traffic is not telemetry and does not depend on the telemetry flag. It
-starts only when you connect a model in Settings, and it goes from your
-computer straight to the provider you chose.
+goes from your computer straight to the provider you chose. Even before you
+connect, requesting free models through `GET /api/v1/ai/openrouter/free-models`
+reads OpenRouter's public list and provider details for up to three models.
+This sends no key or conversation.
 
 What is sent to the provider:
 
@@ -248,15 +250,16 @@ The tick can also contact:
 
 | What | Host | When |
 | --- | --- | --- |
-| Public spot order books | `api.exchange.coinbase.com` (Coinbase), `api.kraken.com` (Kraken) | When you enable book capture. The request includes the market and book depth or level, without account credentials. |
 | Prediction paper runs | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com` | Once you have armed a prediction paper run, each tick checks up to two of your prediction runs against the public markets. No key, no account, and no redirect is followed. |
 | Fill telemetry | `krellbot.dev` | Only while telemetry is on: one record for each paper order the tick sends that fills during that tick. |
 | Email alerts | the SMTP server you set | Only once you turn email alerts on. |
 
 A scheduler installed from the workstation also runs
 `krellbot service heartbeat` every 15 minutes, to check that the tick still
-runs. The heartbeat contacts only the SMTP server you set, to send an email
-alert, and only once you turn email alerts on.
+runs. The heartbeat can send email through your SMTP server if email alerts
+are on. Even with email off, it can send a failed or overdue check alert
+(`tick_failure` or `scheduler_stale`) to each Telegram, Discord or Slack
+destination you enabled for that event. See [Operations chat alerts](#operations-chat-alerts).
 
 A live run would send requests signed with its exchange key to
 `api.kraken.com` or `api.coinbase.com`. This release is paper-only: the tick
@@ -266,13 +269,14 @@ refuses a live run before it reads a key or contacts the exchange.
 
 | What you do | Host | What is sent |
 | --- | --- | --- |
+| Read a public spot order book or run the observation scheduler manually | `api.exchange.coinbase.com` (Coinbase), `api.kraken.com` (Kraken) | The market and book depth or level. No account credentials are sent and redirects are refused. |
 | Research → Fetch public candles | `api.kraken.com`, `api.coinbase.com` | See [Public candle history](#public-candle-history). |
 | Confirm Krell's card to load price data (`load_candles`) | `api.hollaex.com`, `api.hyperliquid.xyz`, and every candles host in the first table | The market, the interval and the range of bars wanted. No key, no account. |
 | Ask Krell about a Kalshi or Polymarket market (`prediction_markets`, `prediction_market`) | `external-api.kalshi.com`, `gamma-api.polymarket.com` | Requests for a page of public markets or for one market's details. Krell reads them without a card to confirm. No key, no account, and no redirect is followed. |
 | Close position on a paper run | that exchange's hosts in the first table | The public requests the tick sends for that run: its candles and, when the saved copy is missing or a day old, its instrument rules. No key, no account. |
 | Open the Exchange step (Settings → Exchange keys, or the Exchange step of the live-ready path) | `api.kraken.com`, `api.coinbase.com` | Each time it opens, if the keychain holds a key for that exchange: requests signed with that key for the account's balances, open orders and recent trades. The key is not checked first: see [SECURITY.md](../SECURITY.md#trade-only-and-withdraw-capable-keys-refused). |
 | Save a key in the Exchange step | `api.kraken.com`, `api.coinbase.com` | A request signed with the key you typed, asking what the key may do. The key is stored only if it can trade and cannot withdraw. |
-| Live preflight | `api.kraken.com`, `api.coinbase.com` | A request signed with the key Krellbot reads for that exchange (see [SECURITY.md](../SECURITY.md#where-a-key-is-read-from)), asking what the key may do, then, if it can trade and cannot withdraw, the account's balances, open orders and recent trades. It never sends an order. |
+| Live preflight | `api.kraken.com`, `api.coinbase.com` | A request signed with the key Krellbot reads for that exchange (see [SECURITY.md](../SECURITY.md#where-a-key-is-read-from)), asking what the key may do, then, if it can trade and cannot withdraw, the account's balances, open orders and recent trades. For a selected revision it can also POST a signed check of the proposed buy and stop to Kraken (`AddOrder` with `validate=true`) or a signed preview of the initial buy to Coinbase. Neither places an order. |
 | Markets | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com` | Requests for public market lists, prices, order books and history, and the reads a prediction paper run makes when you check it there. No key, no account, and no redirect is followed. Only production data is read: no demo host is contacted. |
 | Refresh a tracked Polymarket wallet | `data-api.polymarket.com` | A request for recent public trades sends the wallet address you chose, the page size and `takerOnly=false`. No private key or login is sent. |
 | Keep the workstation open: it reads its alert list every few seconds | the SMTP server you set | An email for each new alert, only once you turn email alerts on. |
@@ -283,8 +287,8 @@ refuses a live run before it reads a key or contacts the exchange.
 | Telemetry funnel events | `krellbot.dev` | Only while telemetry is on. |
 | Connect or use a model for Krell | the provider's host, in the next table | See [AI providers](#ai-providers). |
 
-Krell's model providers. Each is contacted only once you connect it in
-Settings, and a redirect is never followed:
+Krell contacts these providers directly and refuses redirects. Choosing
+OpenRouter's free models reads the public list even without a connection.
 
 | Provider | Host |
 | --- | --- |

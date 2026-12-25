@@ -12,7 +12,8 @@ The hosts are read from the code, never from a second list kept here:
   endpoints, the krellbot.dev endpoints, the community pack index and the
   command line's own hosts.
 
-A guard then reads the hosts written in ``src/krellbot`` (docstrings aside)
+A guard then reads the hosts written in ``src/krellbot`` (apart from docstrings
+and direct citation literals in the prediction fee model’s SOURCES tuple)
 and fails on one that none of those sources names, unless this file names it
 as never contacted (``_NAMED_BUT_NEVER_CONTACTED``) or as no host at all
 (``_SHAPED_LIKE_A_HOST``). It finds a host in three ways:
@@ -60,10 +61,7 @@ _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 # Addresses written in the code that no code path requests. Each is named
 # with the reason it is never contacted; everything else must be reachable.
 _NAMED_BUT_NEVER_CONTACTED = {
-    "pypi.org": "SDK source citation in predictions/fees.py",
     "json-schema.org": "schema dialect identifier in research/experiment_manifest.py",
-    "docs.kalshi.com": "fee-model sources cited as text in predictions/fees.py",
-    "kalshi.com": "a fee-model source cited as text in predictions/fees.py",
     "www.apple.com": "the DOCTYPE of the launchd plist that service/render.py writes",
     "schemas.microsoft.com": "the XML namespace of the Task Scheduler file that service/render.py writes",
 }
@@ -373,8 +371,25 @@ def _built_url_host(node: ast.AST, names: dict[str, str]) -> tuple[str, list[str
     return _HOST_END.split(text.split("://", 1)[1], maxsplit=1)[0], unread
 
 
+def _fee_citations(tree: ast.Module, relative: str) -> set[ast.Constant]:
+    """Only literal references in the fee bibliography. A request nested there still counts."""
+    if relative != "src/krellbot/predictions/fees.py":
+        return set()
+    return {
+        item
+        for statement in tree.body
+        if isinstance(statement, ast.Assign)
+        and len(statement.targets) == 1
+        and isinstance(statement.targets[0], ast.Name)
+        and statement.targets[0].id == "SOURCES"
+        and isinstance(statement.value, ast.Tuple)
+        for item in statement.value.elts
+        if isinstance(item, ast.Constant) and isinstance(item.value, str)
+    }
+
+
 def _hosts_in_source() -> tuple[dict[str, set[str]], dict[tuple[str, str], set[str]]]:
-    """Hosts written in the engine's source, docstrings aside, and where.
+    """Hosts written in the engine's source, apart from docstrings and fee citations, and where.
 
     Returns the hosts found (in an address, on their own, or built into a URL
     from literal text and module constants), and the URLs built around a host
@@ -388,6 +403,7 @@ def _hosts_in_source() -> tuple[dict[str, set[str]], dict[tuple[str, str], set[s
         tree = ast.parse(path.read_text(encoding="utf-8"))
         names = _module_strings(tree)
         relative = path.relative_to(REPO).as_posix()
+        citations = _fee_citations(tree, relative)
         docstrings = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
@@ -395,6 +411,8 @@ def _hosts_in_source() -> tuple[dict[str, set[str]], dict[tuple[str, str], set[s
                 if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
                     docstrings.add(id(first.value))
         for node in ast.walk(tree):
+            if node in citations:
+                continue
             where = f"{relative}:{getattr(node, 'lineno', 0)}"
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
                 for url in _URL.findall(node.value):
@@ -417,6 +435,20 @@ def _hosts_in_source() -> tuple[dict[str, set[str]], dict[tuple[str, str], set[s
             elif host:
                 found[host.lower()].add(where)
     return dict(found), dict(unread)
+
+
+def test_fee_citations_do_not_exempt_requests_to_the_same_host(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+    monkeypatch.setattr(sys.modules[__name__], "SOURCE", tmp_path / "src" / "krellbot")
+    fees = SOURCE / "predictions" / "fees.py"
+    fees.parent.mkdir(parents=True)
+    fees.write_text('SOURCES = ("An offline reference", "https://example.org/doc")', encoding="utf-8")
+    assert _hosts_in_source() == ({}, {})
+    fees.write_text(
+        'SOURCES = ("https://example.org/doc", read("https://other.org/data"))\nread("https://example.org/data")',
+        encoding="utf-8",
+    )
+    assert set(_hosts_in_source()[0]) == {"example.org", "other.org"}
 
 
 def test_every_host_the_code_can_contact_is_listed_in_the_telemetry_doc(reachable) -> None:

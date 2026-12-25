@@ -134,9 +134,10 @@ redirect, the Kraken key and that request's signature, or the Coinbase
 token, would be sent to the host the redirect names, even over plain
 `http://`. The secret and the private key would not. Only a request that
 sends a body stops instead at a redirect with status 307 or 308: every
-Kraken request that carries the key sends one, and on Coinbase only a
-request that places, changes or cancels an order does. Krellbot's requests
-to AI providers and to Kalshi and Polymarket refuse every redirect.
+Kraken request that carries the key sends one, and on Coinbase the
+order preview and requests that place, change or cancel orders send one.
+Krellbot's requests to AI providers and to Kalshi and Polymarket refuse
+every redirect.
 
 The loopback API never returns a key from the keychain: `POST
 /api/v1/keys/{venue}/export` always refuses.
@@ -147,7 +148,8 @@ Krellbot accepts only a key that can trade and cannot withdraw. It asks the
 exchange what the key may do:
 
 - Kraken (`GetApiKeyInfo`): the key must have `query-funds`,
-  `query-open-trades`, `modify-trades` and `close-trades`. It is refused if
+  `query-open-trades`, `query-closed-trades`, `modify-trades` and
+  `close-trades`. It is refused if
   it has `withdraw-funds`, `add-funds`, `earn-funds`, `add-withdraw-address`
   or `update-withdraw-address`, if it has any permission Krellbot does not
   know, if the answer is missing or malformed, or if Kraken will not say.
@@ -180,8 +182,16 @@ names; nothing in this build sends such a key anywhere.
 release sends no live order, whatever key, grant or setting you have. The
 live arm, the live tick and the close of a live position refuse before
 they read a key. The Exchange step, the live preflight and `krellbot keys
-check` still send the signed reads above, which never place an order. Only
-the owner changes that flag.
+check` still send the signed reads above. For a selected revision, preflight
+can also send a signed POST with the proposed order details. Kraken checks
+the buy and its stop through `AddOrder` with `validate=true`. Coinbase
+previews the initial market buy only. Neither check places an order.
+Only the owner changes that flag.
+
+The kill switch blocks new spot paper arms and buys. On Kalshi and
+Polymarket it blocks arming and resuming prediction paper runs and
+opening new paper positions. The synthetic paper rehearsal uses no
+market data and can still run.
 
 In a release that allows live trading:
 
@@ -190,12 +200,8 @@ In a release that allows live trading:
   kill switch released, and a key that passes the check above.
 - Each live tick needs that grant and `KRELLBOT_ENABLE_LIVE=1` again, and
   checks the key again, before it sends an order.
-- The kill switch refuses a new live or paper arm and the live preflight,
-  and it stops new buys in every run, except two kinds of paper run: a
-  prediction paper run on Kalshi or Polymarket, whose arm it does not
-  refuse and whose new positions it does not stop, and the synthetic paper
-  rehearsal, which uses no market data. It stops no other order: while it
-  is engaged, a live tick still sends the strategy's exits, places a
+- The kill switch refuses new live arms, live preflight and new buys.
+  While it is engaged, a live tick still sends the strategy's exits, places a
   missing protective stop again, raises stops and asks the exchange about
   orders whose outcome is unknown, and closing a live position still
   sells. The kill switch does not sell anything by itself and does not
@@ -241,8 +247,7 @@ and the Linux checksum policy are documented in
 Install evidence for outsiders (pinned digest, `ARTIFACTS_SIGNED`
 posture, how to reproduce a starter pack without market-performance
 claims): [docs/evidence.md](docs/evidence.md). The same contract is
-surfaced in the workstation under **Home → Advanced → About this
-build**.
+surfaced in the workstation under **Settings → About this build**.
 
 ## Unknown permissions are fail-closed
 
