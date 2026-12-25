@@ -5,7 +5,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ImportPredictionPack } from "../markets/PredictionPack";
-import { Editor, type StrategyClient } from "./Editor";
+import { Editor, type LoadedRevision, type StrategyClient } from "./Editor";
 
 afterEach(cleanup);
 
@@ -30,7 +30,7 @@ const once = JSON.stringify(pack, null, 2);
 const twice = once.replace('"max_account_pct": 25', '"max_account_pct": 5,\n    "max_account_pct": 25');
 const escaped = once.replace('"max_account_pct": 25', '"max_account_pct": 5,\n    "max_\\u0061ccount_pct": 25');
 
-function editor(): StrategyClient {
+function editor(initial?: LoadedRevision): StrategyClient {
   const client: StrategyClient = {
     create: vi.fn().mockImplementation(async (saved: Record<string, unknown>) => ({
       revision_id: "rev-created",
@@ -43,7 +43,7 @@ function editor(): StrategyClient {
     validate: vi.fn(),
     arm: vi.fn(),
   };
-  render(<Editor client={client} />);
+  render(<Editor client={client} initial={initial} />);
   return client;
 }
 
@@ -95,12 +95,31 @@ describe("the Strategies editor", () => {
     },
   );
 
-  it("never rewrites text with a repeated field from the Label field", () => {
+  it("never rewrites text with a repeated field from the Label field, and says why", () => {
     editor();
     typeJson(twice);
     fireEvent.change(screen.getByLabelText("Label"), { target: { value: "Renamed" } });
 
     expect(rawJson().value).toBe(twice);
+    expect(screen.getByTestId("editor-import-error").textContent).toBe(REPEATED);
+  });
+
+  const starter = { ...pack, author: "krellbot", origin: "Shipped starter example. Trend follow." };
+  it.each([
+    ["a new draft", undefined, once],
+    ["a draft from a shipped starter", { revision_id: "rev-starter", state: "draft", bytes: JSON.stringify(starter, null, 2) }, JSON.stringify(starter, null, 2)],
+  ] as const)("names the repeated field where the form would be in %s, not an unsupported pack", (_case, initial, text) => {
+    editor(initial);
+    const repeated = text.replace('"max_account_pct": 25', '"max_account_pct": 5,\n    "max_account_pct": 25');
+    typeJson(repeated);
+
+    expect(screen.getByTestId("owned-strategy-form-repeated-field").textContent).toBe(REPEATED);
+    expect(screen.queryByTestId("owned-strategy-form-unsupported")).toBeNull();
+    expect(screen.queryByTestId("owned-strategy-form-json-only")).toBeNull();
+    expect(rawJson().value).toBe(repeated);
+
+    typeJson(text);
+    expect(screen.queryByTestId("owned-strategy-form-repeated-field")).toBeNull();
   });
 
   it("still opens a pack file that names each field once", async () => {

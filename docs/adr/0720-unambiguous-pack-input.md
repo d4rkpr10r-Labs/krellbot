@@ -14,7 +14,7 @@ pack opened in Prediction markets and the draft create and edit routes did not.
 ## Decision
 
 Those paths refuse text that names a field twice in one object, at any depth,
-and keep every other answer they gave.
+and keep every other answer they gave, apart from the nesting margin below.
 
 - The browser reads with `JSON.parse`, then compares the number of fields in
   the objects it built with the number of colons outside strings in the text.
@@ -24,17 +24,23 @@ and keep every other answer they gave.
   `JSON.parse` refuses keeps its old refusal, and a number such as `1e800`
   reads as before.
 - Strategies says "The same field appears twice. Keep one value for each
-  field, then save." on Save or Import. The text stays as typed, the Label
-  field does not rewrite it, and typing is never blocked. A pack file that
-  repeats a field is refused before it replaces the draft. Prediction markets
-  refuses the file before any preview, so no paper run starts from it.
+  field, then save." on Save or Import, and in place of the form while the
+  text repeats a field. The text stays as typed, the Label field does not
+  rewrite it, and typing is never blocked. A pack file that repeats a field is
+  refused before it replaces the draft. Prediction markets refuses the file
+  before any preview, so no paper run starts from it.
 - The draft routes keep their request checks and their first read of the body.
   Once that read gives a body with a `pack` object, the same bytes are read
   again with the forecast pack routes' check for repeated keys. A repeat answers
   400 with a fixed detail that repeats nothing from the body. The session,
   CSRF, origin and host checks still answer first. A byte order mark, UTF-16,
-  UTF-32, `NaN`, deep nesting, invalid UTF-8 and lone surrogates get the
-  answers they got before.
+  UTF-32, `NaN`, invalid UTF-8, lone surrogates and nesting the first read
+  cannot take get the answers they got before. The check needs more depth than
+  the first read where an object sits deepest: two levels on Python 3.13 and
+  one on 3.10, measured on Linux. Text whose deepest object sits within that
+  margin of the first read's limit now answers 400 "This text is nested too
+  deeply to check" and is never saved, where before it reached the draft
+  service.
 
 ## Options
 
@@ -54,7 +60,8 @@ that names each field once opens as before. The browser check takes about
 
 Files in the packs folder, community installs, signed creator packs, the CLI,
 the MCP and agent draft tools, and the paper arm and tick still keep the last
-value. So does the explanation beside the Editor, until Save refuses the text.
+value. So does the explanation beside the Editor, even after Save refuses the
+text.
 
 ## Reversal
 

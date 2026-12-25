@@ -7934,7 +7934,8 @@ def create_app(
         ``payload`` was read from ``body``, keeping only the last value of a field
         that one object names twice. The same bytes are read again with the
         repeated-key check of the forecast pack routes, which refuses that
-        (ADR 0720).
+        (ADR 0720). The check needs a level or two more than the first read, so
+        text nested just short of that read's limit is refused unchecked.
         """
 
         if not isinstance(payload, dict):
@@ -7945,7 +7946,10 @@ def create_app(
         try:
             json.loads(body, object_pairs_hook=_predictions._unique_keys)
         except ValueError:
-            refusal = "The same field appears twice in this strategy. Keep one value for each field and save again."
+            refusal = "The same field appears twice. Keep one value for each field, then save."
+            return None, JSONResponse({"detail": refusal}, status_code=400)
+        except RecursionError:
+            refusal = "This text is nested too deeply to check. Use fewer nested levels, then save."
             return None, JSONResponse({"detail": refusal}, status_code=400)
         return raw, None
 

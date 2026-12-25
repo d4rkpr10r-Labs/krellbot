@@ -395,6 +395,8 @@ export function Editor({
     () => (rawJson.trim() === "" ? true : readOwnedStrategy(currentPack) !== null),
     [rawJson, currentPack],
   );
+  // The form can't show text that names a field twice: say so, not that the pack is unsupported.
+  const repeatedField = useMemo(() => currentPack === null && repeatsAField(rawJson), [currentPack, rawJson]);
   // Unreadable JSON mid-edit leaves a starter a starter.
   const starterDraft =
     starterId !== null && (currentPack === null || currentPack.id === starterId);
@@ -874,7 +876,12 @@ export function Editor({
                   onApply={(pack) => handleOwnedApply(pack)}
                 />
               ) : null}
-              {!formSupported && starterDraft ? (
+              {repeatedField ? (
+                <p className="kbot-strategy-editor__unsupported" data-testid="owned-strategy-form-repeated-field">
+                  {REPEATED_FIELD}
+                </p>
+              ) : null}
+              {!formSupported && starterDraft && !repeatedField ? (
                 <p
                   className="kbot-strategy-editor__json-only"
                   data-testid="owned-strategy-form-json-only"
@@ -882,7 +889,7 @@ export function Editor({
                   {JSON_ONLY_LINE}
                 </p>
               ) : null}
-              {!formSupported && !starterDraft ? (
+              {!formSupported && !starterDraft && !repeatedField ? (
                 <p
                   className="kbot-strategy-editor__unsupported"
                   data-testid="owned-strategy-form-unsupported"

@@ -10,17 +10,20 @@ first, as before, and every other body keeps the answer it had.
 from __future__ import annotations
 
 import json
+import traceback
 from pathlib import Path
 
 import pytest
 
+from krellbot.api import predictions
 from krellbot.application.strategy import StrategyDraftService
 from tests.test_ns06_api import TEST_PORT, asgi_call
 from tests.test_ns06_jobs import _bootstrap_session, _build_app
 
 ROOT = Path(__file__).resolve().parents[1]
 DRAFTS = "/api/v1/strategies/drafts"
-REPEATED = "The same field appears twice in this strategy. Keep one value for each field and save again."
+REPEATED = "The same field appears twice. Keep one value for each field, then save."
+TOO_DEEP = "This text is nested too deeply to check. Use fewer nested levels, then save."
 OWNER_TEXT = "OWNER-TEXT-91"
 
 
@@ -54,17 +57,8 @@ def _repeat(text: str, field: str, spelling: str | None = None) -> bytes:
     return text.replace(field, f'{first}: "{OWNER_TEXT}", {field}').encode("utf-8")
 
 
-def _send(home: Path, method: str, pack: dict, body: bytes, **change: str | None):
-    """Send ``body`` to the create route, or to the edit route of a revision of ``pack`` saved first.
-
-    Returns the status, the reply, and what the store held just before the request.
-    """
-
-    store = StrategyDraftService(home)
-    parent = store.create(pack)["revision_id"] if method == "PUT" else None
-    held = (store.list_owned_summaries(), parent, store.canonical_bytes(parent) if parent else None)
-    app = _build_app(home)
-    csrf, session = _bootstrap_session(app)
+def _call(app, auth: tuple[str, str], method: str, path: str, body: bytes, **change: str | None):
+    csrf, session = auth
     headers = {
         "Host": f"127.0.0.1:{TEST_PORT}",
         "Origin": f"http://127.0.0.1:{TEST_PORT}",
@@ -77,10 +71,25 @@ def _send(home: Path, method: str, pack: dict, body: bytes, **change: str | None
     status, _headers, reply, _cookies = asgi_call(
         app,
         method=method,
-        path=DRAFTS if parent is None else f"{DRAFTS}/{parent}",
+        path=path,
         body=body,
         headers=[(name, value) for name, value in headers.items() if value is not None],
     )
+    return status, reply
+
+
+def _send(home: Path, method: str, pack: dict, body: bytes, **change: str | None):
+    """Send ``body`` to the create route, or to the edit route of a revision of ``pack`` saved first.
+
+    Returns the status, the reply, and what the store held just before the request.
+    """
+
+    store = StrategyDraftService(home)
+    parent = store.create(pack)["revision_id"] if method == "PUT" else None
+    held = (store.list_owned_summaries(), parent, store.canonical_bytes(parent) if parent else None)
+    app = _build_app(home)
+    path = DRAFTS if parent is None else f"{DRAFTS}/{parent}"
+    status, reply = _call(app, _bootstrap_session(app), method, path, body, **change)
     return status, reply, held
 
 
@@ -120,6 +129,8 @@ SPELLINGS = {
     "in a list item": lambda text: _repeat(text, '"pair": "SUIUSD"'),
     # Two packs in one body.
     "the pack itself": lambda text: ('{"pack": {"id": "' + OWNER_TEXT + '"}, ' + text[1:]).encode("utf-8"),
+    # A field of the request beside the pack.
+    "beside the pack": lambda text: (text[:-1] + ', "note": {"a": "' + OWNER_TEXT + '", "a": 1}}').encode("utf-8"),
 }
 
 
@@ -203,3 +214,57 @@ def test_a_body_with_each_field_once_is_still_saved(home: Path, case: str) -> No
     assert status == 200, reply
     saved = StrategyDraftService(home).get(json.loads(reply)["revision_id"])
     assert saved is not None and saved["state"] == "draft"
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+def test_text_the_check_cannot_finish_is_refused_and_never_saved(home: Path, method: str, monkeypatch) -> None:
+    def too_deep(_pairs):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(predictions, "_unique_keys", too_deep)
+    pack = _spot()
+
+    status, reply, held = _send(home, method, pack, json.dumps({"pack": pack}).encode("utf-8"))
+
+    assert (status, json.loads(reply)) == (400, {"detail": TOO_DEEP})
+    assert _nothing_written(home, held)
+
+
+def _nested(depth: int) -> bytes:
+    """A pack without an id whose one object sits ``depth`` lists down."""
+
+    return b'{"pack": {"x": ' + b"[" * depth + b"{}" + b"]" * depth + b"}}"
+
+
+def test_nesting_just_short_of_the_first_reads_limit_is_refused_unchecked_and_never_saved(home: Path) -> None:
+    """Where an object sits deepest, the check needs a level or two more than the first read. Text the first read
+    still hands on but the check cannot finish is refused, never saved, and the check itself never fails."""
+
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    service = (400, "pack must have a non-empty id")
+
+    def answer(depth: int):
+        try:
+            status, reply = _call(app, auth, "POST", DRAFTS, _nested(depth))
+        except RecursionError as exc:
+            frames = {frame.name for frame in traceback.extract_tb(exc.__traceback__)}
+            return "the check failed" if "_resolve_pack_field" in frames else "the first read failed"
+        return status, json.loads(reply)["detail"]
+
+    # Every call runs from this frame: on Python 3.10 each frame of the caller moves the limit by one level.
+    shallow, deep = 0, 50_000
+    assert answer(shallow) == service and answer(deep) == "the first read failed"
+    while deep - shallow > 1:
+        middle = (shallow + deep) // 2
+        if answer(middle) == service:
+            shallow = middle
+        else:
+            deep = middle
+    answers = {}
+    for depth in range(deep - 2, deep + 3):
+        answers[depth] = answer(depth)
+
+    assert answers[deep] == (400, TOO_DEEP), answers
+    assert set(answers.values()) <= {service, (400, TOO_DEEP), "the first read failed"}, answers
+    assert StrategyDraftService(home).list_owned_summaries() == []
