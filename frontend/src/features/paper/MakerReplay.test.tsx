@@ -158,7 +158,7 @@ it("shows a partial fill, the bound on size ahead and the reserved cash in exact
   expect(fill.map((cell) => cell.className)).toEqual(
     [1, 1, 0, 1, 1, 1, 1, 1, 1].map((amount) => (amount ? "kbot-paper-runs__num" : "kbot-paper-runs__word")),
   );
-  expect(within(maker()).getByText(/The real place in line is unknown\. Ahead, at most/)).toBeTruthy();
+  expect(within(maker()).getByText(/^Your real place in line is unknown, so a replay can miss fills\./)).toBeTruthy();
   expect(within(maker()).getByText(/Nothing here is in your paper wallet, and no profit or loss is reported/)).toBeTruthy();
   expect(maker().textContent).not.toMatch(/P&L|profit of|equity/i);
 });
@@ -480,22 +480,20 @@ it("says sequences start at 1 when the settings are refused", async () => {
   );
 });
 
-it("says what it checked before showing the replay, and what it could not check", async () => {
+it("says in three short paragraphs before the first table what it checked and what is the engine's word", async () => {
+  const { body } = answers.partial_fill;
   await open("partial_fill", answer("partial_fill"));
   await waitFor(() => expect(status().textContent).not.toBe(""));
-  const text = maker().textContent ?? "";
-  expect(text).toContain(
-    "It sees only each book's best bid and ask, time and exchange sequence. It does not check sizes or deeper " +
-      "levels, whether a level a fill took was there, the size ahead when a quote joined, a fill that should have " +
-      "happened, each book's own digest, or the time and exchange sequence of a book outside the observations " +
-      "listed.",
-  );
-  expect(text).toContain(
-    "Before showing this, the panel checked that the answer is for this pair and these settings and that its five " +
-      "digests match. Its books run in time and exchange order, each under 30 seconds after the one before, and " +
-      "match the times and exchange sequences the recorder listed. From each book's best bid and ask, it checked " +
-      "where and when each quote was placed and ended, that each fill is at the quote's own price with no size " +
-      "counted ahead, and every fee, balance and reservation, exactly.",
-  );
-  expect(text).not.toMatch(/follows from the settings and the books|is the one replayed/);
+  const before: string[] = [];
+  for (let node = status().nextElementSibling; node && !node.querySelector("table"); node = node.nextElementSibling)
+    before.push(node.textContent ?? "");
+  expect(before).toEqual([
+    "Starting cash 1000 and units 1. After book #7: cash 995.24800000 and units 1.00000000. Nothing here is in " +
+      "your paper wallet, and no profit or loss is reported.",
+    `Each fill pays the venue's paper taker rate, 120 bps, exact. ${body.fill_model.assumptions}`,
+    "Your real place in line is unknown, so a replay can miss fills. This panel checked the answer against each " +
+      "book's best bid and ask, time and exchange sequence. The answer doesn't include the sizes each book showed, " +
+      "so the fills and the size ahead are the engine's word.",
+  ]);
+  expect(maker().textContent).not.toMatch(/follows from the settings and the books|is the one replayed/);
 });

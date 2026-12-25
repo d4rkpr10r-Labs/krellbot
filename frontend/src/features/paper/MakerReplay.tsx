@@ -549,21 +549,9 @@ function Result({ receipt: r, bytes }: { receipt: Receipt; bytes: string }) {
         Each fill pays the venue's paper taker rate, {r.fee_bps} bps, exact. {ASSUMPTIONS}
       </p>
       <p>
-        The real place in line is unknown. Ahead, at most, is the most recorded size that could still be ahead of a
-        quote. Hidden size and trades between books are never seen, so a replay can miss fills that happened.
-      </p>
-      <p>
-        Before showing this, the panel checked that the answer is for this pair and these settings and that its five
-        digests match. Its books run in time and exchange order, each under 30 seconds after the one before, and
-        match the times and exchange sequences the recorder listed. From each book's best bid and ask, it checked
-        where and when each quote was placed and ended, that each fill is at the quote's own price with no size
-        counted ahead, and every fee, balance and reservation, exactly.
-      </p>
-      <p>
-        It sees only each book's best bid and ask, time and exchange sequence. It does not check sizes or deeper
-        levels, whether a level a fill took was there, the size ahead when a quote joined, a fill that should have
-        happened, each book's own digest, or the time and exchange sequence of a book outside the observations
-        listed.
+        Your real place in line is unknown, so a replay can miss fills. This panel checked the answer against each
+        book's best bid and ask, time and exchange sequence. The answer doesn't include the sizes each book showed, so
+        the fills and the size ahead are the engine's word.
       </p>
       {r.events.length === 0 ? (
         <p>

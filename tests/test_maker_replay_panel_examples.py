@@ -9,11 +9,12 @@ import json
 import re
 from pathlib import Path
 
-from krellbot.application.capture import INTERVAL_MS
+import pytest
+
 from krellbot.domain.spot_fill_models import MAKER_MODELS, declaration
 from krellbot.venues.paper import _fee_bps_for
 from tests import test_maker_quote_lifecycle as lifecycle
-from tests.test_maker_quote_lifecycle import LIFECYCLE, PLAN, record
+from tests.test_maker_quote_lifecycle import LIFECYCLE, NOW, PLAN, record, rewrite, run
 
 maker = lifecycle.maker
 PAPER = Path(__file__).parents[1] / "frontend/src/features/paper"
@@ -65,12 +66,22 @@ def test_panel_examples_are_the_workstations_own_answers(home, monkeypatch, make
     assert json.loads(EXAMPLES.read_text(encoding="utf-8")) == found
 
 
-def test_panel_holds_answers_to_the_engines_spacing_rate_and_model_words():
-    """What the panel refuses without the books: books too far apart, another fee rate, other model words."""
-    # The panel refuses consecutive books this far apart or more, as the engine's window check does.
+def test_the_engine_replays_books_just_under_the_panels_spacing_and_refuses_them_at_it(home, monkeypatch):
+    """The panel refuses consecutive books BOOK_SPACING_MS or more apart, so the engine must never answer them."""
     panel = (PAPER / "MakerReplay.tsx").read_text(encoding="utf-8")
-    spacing = re.search(r"^const BOOK_SPACING_MS = ([0-9_]+);$", panel, re.MULTILINE)
-    assert spacing is not None and int(spacing[1].replace("_", "")) == 2 * INTERVAL_MS
+    found = re.search(r"^const BOOK_SPACING_MS = ([0-9_]+);$", panel, re.MULTILINE)
+    assert found is not None
+    spacing = int(found[1].replace("_", ""))
+    record(home, monkeypatch, LIFECYCLE[:2])
+    rewrite(home, 2, at=NOW + spacing - 1)
+    assert run(home, last=2)["books"][1]["observed_ms"] == NOW + spacing - 1
+    rewrite(home, 2, at=NOW + spacing)
+    with pytest.raises(ValueError, match="unbroken run"):
+        run(home, last=2)
+
+
+def test_panel_holds_answers_to_the_engines_fee_rate_and_model_words():
+    """What the panel refuses without the books: another fee rate, other model words."""
     # The panel's rate is the checked-in coverage's, which is the rate the engine charges each venue.
     rates = json.loads((PAPER / "paperCoverage.json").read_text(encoding="utf-8"))["spot"]
     words = declaration("maker_book", None, MAKER_MODELS)["assumptions"]
