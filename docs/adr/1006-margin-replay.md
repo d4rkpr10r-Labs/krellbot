@@ -1,24 +1,55 @@
 # 1006 · Isolated paper margin
 
-**Context** [ADR 0029](0029-shorts-and-perps.md) requires explicit funding,
-margin and liquidation. Available spot candles do not establish those terms.
+**Context** [ADR 0029](0029-shorts-and-perps.md) allows paper shorts and
+perpetuals only with funding, margin and liquidation, and missing
+instrument economics block the simulation. Spot candles carry none of
+them. A contract's terms, its mark prices and its funding or borrow rates
+are separate public records.
 
-**Options** Reuse spot holdings, use a separate simulation with supplied
-public economics, or couple to a derivative account.
+**Options** Let a short spend its sale proceeds as spot cash, couple to a
+derivative account, or replay one isolated position over recordings that
+supply the terms, marks and rates. Liquidate at the adverse mark extreme,
+or at the price where the collateral meets maintenance. Trigger stops on
+marks or on trades.
 
-**Decision** Replay one linear position with isolated quote collateral.
-Bind the underlying to the registry and require the operator's recorded
-contract terms, marks and complete rate calendar. A funding event changes
-collateral before testing maintenance. Keep short proceeds locked. Charge
-transaction costs on each execution and an additional liquidation fee on
-forced closure. Resolve ambiguous stop and liquidation touches against the
-position. A liquidation ends trading in that replay.
+**Decision** A 1.1 plan's `execution.margin` names a linear perpetual,
+long or short, or a spot margin short, with an integer leverage, isolated
+collateral and the model `isolated_mark`. It trades one market with one
+immediate-or-cancel market order, the account cap and a percentage stop,
+and no mode. A recording's terms must name the plan's venue, pair and
+product and the pair's quote currency. Its marks share the trade
+timestamps, and it holds one rate for each scheduled carry time. The
+closed bar's signal acts at the next trade open. An entry takes the most
+whole lots whose margin, the notional over the leverage rounded up to 12
+decimals, and fee fit the account cap. Each bar runs in time order. At the
+open, carry settles on the opening mark for a position held before it,
+positive funding from long to short and borrow interest from the short.
+Then an opening mark at or past the liquidation price liquidates there, a
+trade open at or past the stop closes there, and an exit signal closes at
+the trade open. A frozen bar, or an opening mark that would put a new
+position at or below maintenance, refuses the entry. During the bar, a
+mark extreme at or past the liquidation price liquidates at that price
+before a trade extreme at or past the stop closes at the stop. Stops
+follow trades, as in the grid and basket replays. A liquidation pays the
+trading fee and the liquidation fee. A loss beyond the collateral is
+reported as uncovered and never taken from cash. A liquidated strategy can
+enter again on a later signal.
 
-**Consequences** Pinned experiments explain sign, costs and cash flows.
-Mark extremes can overstate losses, especially across gaps. This model
-cannot infer exchange solvency, verify a recording's origin, model queue
-position or access a real margin account. No wallet or deployment state
-changes. New exposure is blocked on recorded freeze bars.
+**Consequences** The sign, timing and cost of carry, margin and
+liquidation are inspectable bar by bar, and cash rebuilds exactly from the
+fills. A fixed decimal context makes results independent of the caller,
+and a replay that needs more than 60 significant digits is refused. One
+constant maintenance rate stands for the venue's tiers. There are no price
+ticks, minimum sizes, slippage, partial liquidations, insurance fund or
+opening borrow charge. A venue that keeps the remaining collateral at
+liquidation or triggers stops on marks gives other results. Krellbot
+cannot verify where terms, marks and rates came from, or that a venue
+offers the product. Results describe recordings, not market performance.
+At most 100,000 frames and fills bound one call. The replay reads no
+wallet, arms nothing and sends nothing. Only the library function
+`replay_margin` runs it: no route, screen or command calls it yet. Every
+other engine refuses the plan as it refuses any 1.1 plan.
 
-**Reversal** Disable new margin runs at the command boundary while
-retaining plan validation, prior receipts and the deployment refusal.
+**Reversal** Remove the engine. Keep the schema field, the arming refusal
+and the model declaration, so prior results stay readable. Change future
+assumptions under a new model.
