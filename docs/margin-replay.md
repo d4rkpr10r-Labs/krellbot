@@ -240,8 +240,9 @@ most 1 MiB or paste it, then select **Replay margin plan**. A larger
 recording is refused. A mebibyte holds at most about 6,700 bars of trades
 and marks, and fewer with longer numbers or many carry rates. The largest
 answer measured, two fills on every bar, was about 5 MB and took about half
-a second. Each indicator adds work for every bar: ten 599-bar indicators
-took up to about three seconds.
+a second. Each indicator adds work for every bar, so more indicators take
+longer: ten 599-bar indicators took up to about three seconds, and fifty
+took about 20 seconds.
 
 The panel says what it cannot know: the contract terms, marks and funding
 or borrow rates are used exactly as you entered them, the collateral is
@@ -250,27 +251,28 @@ result is a simulation on your recording, not market performance or a
 forecast.
 
 The result says how many fills were simulated, how many times the position
-was liquidated and any uncovered loss. **Position at the last close** comes
-first: the product, side and leverage, then the quantity, entry price, stop
-and liquidation price. Right after it, in bold words, it says whether the
-position was liquidated and gives any uncovered loss: the loss beyond the
-isolated collateral, shown apart from cash and never taken from it. Then
-come the starting cash, cash, collateral, maintenance margin and equity,
-and the net funding received or paid, or the borrow interest paid. Each
-funding or interest payment shows its bar, rate, opening mark and the
-amount received or paid. Each bar from bar 1 shows its signal and outcome:
-**Warm-up**, **Flat signal**, **Exit signal**, or an **Entry signal** that
-**Opened**, **Held**, was **Frozen: the entry was refused** or
-**Refused** because the cap pays for less than one lot or the opening mark
-would put it at or below maintenance. A bar that closed the position reads
-**Closed on the exit signal**, **Stopped** or **Liquidated**. While a
-position is open, each bar also shows its collateral, maintenance and
+was liquidated and any uncovered loss. **Position at the last close**
+comes first: the product, side and leverage, then the quantity, entry
+price, stop and liquidation price. Right after it, a liquidation shows in
+bold, such as **Liquidated once**, and so does any uncovered loss: the
+loss beyond the isolated collateral, shown apart from cash and never taken
+from it. Without a liquidation, that line reads "No liquidation" in plain
+text. Then come the starting cash, cash, collateral, maintenance margin
+and equity, and the net funding received or paid, or the borrow interest
+paid. Each funding or interest payment shows its bar, rate, opening mark
+and the amount received or paid. Each bar from bar 1 shows its signal and
+outcome: **Warm-up**, **Flat signal**, **Exit signal**, or an **Entry
+signal** that **Opened**, **Held**, was **Frozen: the entry was refused**
+or **Refused** because the cap pays for less than one lot or the opening
+mark would put it at or below maintenance. A bar that closed the position
+reads **Closed on the exit signal**, **Stopped** or **Liquidated**. While
+a position is open, each bar also shows its collateral, maintenance and
 liquidation price at the close, then the cash and equity. Payments, bars
 and fills are listed 25 at a time, with bars counted from zero as in the
-downloaded result. Every number is the engine's exact decimal text.
-Expand **How this replay fills, pays and liquidates** to read the model's
-rules, and **SHA-256 digests** to check which plan and recording produced
-the result. Download it to keep a copy. The digests are computed as the
+downloaded result. Every number is the engine's exact decimal text. Expand
+**How this replay fills, pays and liquidates** to read the model's rules,
+and **SHA-256 digests** to check which plan and recording produced the
+result. Download it to keep a copy. The digests are computed as the
 [grid replay's](grid-replay.md#replay-in-the-workstation) are.
 
 A result is shown only once its revision and plan digest are the saved

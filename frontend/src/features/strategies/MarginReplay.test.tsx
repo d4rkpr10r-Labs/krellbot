@@ -206,6 +206,7 @@ it.each<[string, (body: Row) => void, boolean?]>([
   ["a stop on a flat bar", body => { body.result.decisions[0].stop = "150"; }],
   ["an entry on the wrong side", body => { body.result.fills[0].side = "buy"; }],
   ["a liquidation no fill shows", body => { body.result.liquidations = 1; }],
+  ["an empty quote currency", body => { body.result.quote = ""; }],
   ["no ordered decision digest", body => { delete body.result.sha256.decisions; }, false],
 ])("refuses an answer with %s and shows nothing", async (_, change, reseal = true) => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply("short", change, reseal)));
@@ -214,6 +215,51 @@ it.each<[string, (body: Row) => void, boolean?]>([
   expect((await screen.findByRole("alert")).textContent).toBe(unverified);
   expect(status()).toEqual([""]);
   expect(screen.queryByRole("heading", { name: "Simulated result" })).toBeNull();
+});
+
+it("refuses a consistent answer for a side the saved plan does not hold", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply("short")));
+  const saved = structuredClone(plan) as Row;
+  saved.execution.margin.side = "long";
+  panel("short", saved);
+  submit();
+  expect((await screen.findByRole("alert")).textContent).toBe(unverified);
+  expect(screen.queryByText(/simulated fill/i)).toBeNull();
+});
+
+it("verifies a pasted recording that starts with a byte order mark, as the route reads it", async () => {
+  const http = vi.fn().mockResolvedValue(reply("short"));
+  vi.stubGlobal("fetch", http);
+  panel();
+  const pasted = "\uFEFF" + JSON.stringify(answers.short.recording);
+  fireEvent.change(screen.getByLabelText("Recording JSON"), { target: { value: pasted } });
+  fireEvent.click(screen.getByRole("button", { name: "Replay margin plan" }));
+  expect(await screen.findByText("1 simulated fill · No liquidation")).toBeTruthy();
+  expect(http.mock.calls[0][1].body).toBe(pasted);
+});
+
+it("downloads the verified result as margin-replay.json, exactly as the route sent it", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply("gap")));
+  const made = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:margin-replay-test");
+  const revoked = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const saved: string[] = [];
+  const clicked = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    saved.push(this.download + " " + this.href);
+  });
+  try {
+    panel("gap");
+    submit("gap");
+    await screen.findByText("2 simulated fills · Liquidated once · Uncovered loss 95.400000 USDT");
+    fireEvent.click(screen.getByRole("button", { name: "Download margin result" }));
+    expect(saved).toEqual(["margin-replay.json blob:margin-replay-test"]);
+    const blob = made.mock.calls[0][0] as Blob;
+    expect(blob.type).toBe("application/json");
+    expect(JSON.parse(await blob.text())).toEqual(answers.gap.body.result);
+  } finally {
+    made.mockRestore();
+    revoked.mockRestore();
+    clicked.mockRestore();
+  }
 });
 
 it("refuses an answer for a recording other than the one sent", async () => {

@@ -206,16 +206,21 @@ def _orders(levels, signal, close, cash, fee):
     return orders
 
 
-def replay_grid(pack: dict, tape: dict) -> dict:
-    """Replay a validated 1.1 grid over one recording. Malformed input raises ValueError."""
+def replay_grid(pack: dict, tape: dict, *, frozen: frozenset = frozenset(), close_ms: int | None = None) -> dict:
+    """Replay a validated 1.1 grid over one recording. Malformed input raises ValueError.
+
+    Only a forward paper account (``application.forward``) passes the other two. ``frozen`` holds the opening times
+    of bars that place no new buy. From the first bar opening at or after ``close_ms`` nothing buys and each level
+    sells what it holds as a manual exit.
+    """
     try:
         with localcontext(CONTEXT):
-            return _replay(pack, tape)
+            return _replay(pack, tape, frozen, close_ms)
     except RecursionError:
         raise ValueError("plan or recording nests too deeply") from None
 
 
-def _replay(pack: dict, tape: dict) -> dict:
+def _replay(pack: dict, tape: dict, frozen: frozenset = frozenset(), close_ms: int | None = None) -> dict:
     """Signals come from the preceding closed bar. Never touch a forward paper account."""
     if pack_format(pack) != "spot_plan" or check_document(pack) or "grid" not in pack["execution"]:
         raise ValueError("expected a validated spot grid")
@@ -300,6 +305,7 @@ def _replay(pack: dict, tape: dict) -> dict:
         if not i:
             continue
         signal = targets[i - 1]
+        closing = close_ms is not None and candle.ts_ms >= close_ms
         decisions.append({"bar": i, "signal": signal.reason, "first_fill": len(events)})
         if depth:
             book = _book(tape["frames"][i]["book"], candle.ts_ms + period)
@@ -312,6 +318,8 @@ def _replay(pack: dict, tape: dict) -> dict:
         )
         orders = _orders(levels, signal, bars[i - 1].close, cash, fee_rate)
         for level in sellers:
+            if closing and not level.pending:
+                level.pending = "manual_exit"
             if signal.reason == "exit" and not level.pending:  # A triggered stop keeps its reason and cap.
                 level.pending = "signal_exit"
             if not depth:
@@ -328,7 +336,7 @@ def _replay(pack: dict, tape: dict) -> dict:
                 sell_into_bids(level, i)
             else:
                 rest(level, i, "sell", bids, level.held, level.sell)
-        if not signal.long or any(level.pending for level in levels):
+        if closing or candle.ts_ms in frozen or not signal.long or any(level.pending for level in levels):
             continue
         for index, wanted in orders.items():
             level = levels[index - 1]
@@ -356,11 +364,15 @@ def _replay(pack: dict, tape: dict) -> dict:
                     break  # No level buys while another still has stop or exit units to sell.
 
     ledger = {"cash": _text(cash), "levels": [level.status(bars[-1].close) for level in levels]}
-    orders = _orders(levels, targets[-1], bars[-1].close, cash, fee_rate)
+    # After a close request no buy rests, and a level exits once the next bar opens at or after the close.
+    exiting = close_ms is not None and bars[-1].ts_ms + period >= close_ms
+    orders = {} if close_ms is not None else _orders(levels, targets[-1], bars[-1].close, cash, fee_rate)
     for status, level in zip(ledger["levels"], levels, strict=True):
         status["resting"] = None
         if level.held:
-            if targets[-1].reason == "exit" and not level.pending:
+            if exiting and not level.pending:
+                status["pending_exit"] = "manual_exit"
+            elif targets[-1].reason == "exit" and not level.pending:
                 status["pending_exit"] = "signal_exit"
             if not status["pending_exit"]:
                 status["resting"] = {"side": "sell", "price": _text(level.sell), "qty": _text(level.held)}

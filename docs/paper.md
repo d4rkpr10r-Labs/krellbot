@@ -382,7 +382,9 @@ Open **Run → Advanced → Paper risk dashboard** to compare available
 cash and the cost of open holdings. Refresh pools after a check or settlement.
 A spot venue shares one wallet across runs. USD and USDT on that wallet have
 separate rows. Each prediction run has a separate allocation. Kalshi uses USD
-and Polymarket uses pUSD. Even two USD allocations remain separate.
+and Polymarket uses pUSD. Even two USD allocations remain separate. Each
+[forward paper account](forward-paper.md) is a separate pool too, valued at the
+close of the last bar sent to it.
 
 Open cost is the original cost of the remaining quantity before fees. A closed
 position contributes no open cost. An event order can reserve cash before a
@@ -390,7 +392,9 @@ fill. Its reservation reduces available cash only in the order's allocation.
 Unknown holdings stay unknown. A mismatch means recorded cash or holdings
 disagree with ledger evidence. Review the affected pool before relying on it.
 The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
-unavailable source independently and never converts between currencies. Each
+unavailable source independently and never converts between currencies. Its
+sources are `spot` and `events`, and `forward` once a forward paper account
+exists. Each
 open position carries its latest observed price and how long that price stays
 current. See [What a paper position is worth now](observed-paper-prices.md).
 

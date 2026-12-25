@@ -291,6 +291,25 @@ def test_a_margin_recording_of_exactly_one_mebibyte_replays_and_one_byte_more_is
     assert (status, json.loads(raw)["error"]["code"]) == (413, "recording_too_large")
 
 
+def test_a_margin_recording_that_starts_with_a_byte_order_mark_replays_as_one_without(home):
+    # The panel strips the mark before it checks the recording's digest, so the route must read it the same way.
+    _, revision = _validated(home, plan())
+    app, auth = _session(home)
+    status, _, raw = _send(app, _path(revision), b"\xef\xbb\xbf" + json.dumps(recording()).encode(), auth)
+    assert status == 200 and json.loads(raw)["result"] == run(plan(), recording())
+
+
+@pytest.mark.parametrize("document", [plan, basket], ids=["margin", "basket"])
+def test_a_validated_margin_or_basket_plan_cannot_open_a_forward_paper_account(home, document):
+    _, revision = _validated(home, document())
+    app, auth = _session(home)
+    before = _files(home)
+    command = json.dumps({"action": "start", "observation": recording()}).encode()
+    status, _, raw = _send(app, f"/api/v1/strategies/drafts/{revision}/forward-paper", command, auth)
+    assert (status, json.loads(raw)["error"]["code"]) == (409, "grid_not_validated")
+    assert _files(home) == before
+
+
 def test_the_largest_margin_answer_a_one_mebibyte_recording_holds_stays_under_six_megabytes(home):
     # The shortest frames a replay accepts, and a long whose tiny stop every bar's low reaches, so every bar after
     # the first opens a position and closes it again: two fills a bar. One carry time leaves one rate.
