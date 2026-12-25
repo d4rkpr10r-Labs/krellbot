@@ -22,6 +22,9 @@ from krellbot.tls import ssl_context
 _ALLOWED_HOSTS = {
     "kalshi": frozenset({"external-api.kalshi.com"}),
     "polymarket": frozenset({"gamma-api.polymarket.com", "clob.polymarket.com"}),
+    # Public wallet trades (ADR 0613). A separate entry, so market reads cannot reach this host
+    # and wallet reads cannot reach the market hosts.
+    "polymarket-trades": frozenset({"data-api.polymarket.com"}),
 }
 MAX_BODY = 4 * 1024 * 1024
 # The Markets screen's contract lists. A caching transport keeps the last good
