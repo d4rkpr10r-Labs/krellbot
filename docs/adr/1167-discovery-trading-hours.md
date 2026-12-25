@@ -1,30 +1,50 @@
-# 1167 · Check trading hours before using a recorded price
+# 1167 · Use only prices read while the market was open, in its own unit
 
-## Context and options
+## Context
 
-Checking only the current open status can admit a market update or book
-from before opening. Matching terms across snapshots can also repeat a
-wrong settlement unit. Discarding the whole archive would lose evidence
-about gaps and market transitions. Check each price at its point of use.
+Discovery checks the latest capture against the local clock and each
+earlier capture against its capture time. A wallet copy checks its
+capture time. Each check covers the closing time, because no read in a
+capture is later than the capture. None covers the opening time for the
+reads inside the capture. A market record or book read before opening
+could therefore supply a midpoint, a movement, a trial or a paper fill
+once the capture or the local clock passed the opening time. A copy
+decided before opening could fill at the first book after it. Discovery
+also never compared the settlement unit with the provider's.
+
+## Options
+
+Refusing every capture near the opening time would hide valid prices.
+New reason codes would need new screen text for a narrow case. Checking
+each read where a price is used keeps the archive and the current codes.
 
 ## Decision
 
-Discovery requires an open, unlabelled unit contract with USD on Kalshi
-or pUSD on Polymarket. The market update, quote and capture must each
-fall at or after opening and strictly before closing. Check the latest
-price and every earlier observation used for comparison. Stop at the
-first unusable observation. Preserve the current-time checks and the
-local forecast holdout on trials.
+A price counts only when the market record and the book were read at or
+after the opening time and the payoff uses the provider's own unit. That
+is USD on Kalshi and pUSD on Polymarket, from the table in
+`application/exposure.py`. The closing time stays exclusive, as before.
+A unit binary payoff already has a notional of 1.
 
-Wallet research applies the same checks to the first later observation
-that would supply a fill. The simulated intent after the chosen delay
-must also be within the session. Keep its skip receipt and never search
-for a better price. The earlier bracketing record establishes continuity
-only.
+In Discovery, a latest market record read before opening, or in another
+unit, reads `not_open`, like an unsupported payoff. A latest book read
+before opening reads `depth_unknown`. An earlier capture like either one
+ends the window. No trial is offered on that evidence.
 
-## Consequences and reversal
+A wallet copy must also decide at or after the opening time. Otherwise,
+or when the market record fails the check, it is skipped as
+`market_unavailable` before the paper ledger runs. Its book must already
+be later than the decision. Both timings use the same decision time.
 
-Invalid observations stay in the archive. They cannot justify a mover,
-trial or paper fill. Valid inputs keep their original evidence and fee
-calculation. A provider allowing pre-opening execution or a new settlement
-unit would require explicit versioned rules before admitting those prices.
+## Consequences
+
+A capture stays in the archive. A market can show a reason instead of
+prices until the first capture taken wholly after it opens. Captures
+from both adapters already name their own unit.
+
+## Reversal
+
+Remove the opening and unit checks to return to checking only the
+capture time and the local clock. A provider that trades before its
+stated opening time, or a new settlement unit, needs a versioned rule
+first.

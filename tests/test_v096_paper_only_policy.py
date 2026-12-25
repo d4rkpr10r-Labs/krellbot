@@ -353,6 +353,7 @@ def test_kraken_read_only_surfaces_still_work(home):
                 "query-open-trades",
                 "modify-trades",
                 "close-trades",
+                "query-closed-trades",
             ]
         }
     )

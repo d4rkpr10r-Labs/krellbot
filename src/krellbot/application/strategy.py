@@ -55,6 +55,7 @@ from krellbot.domain.event_contract import strategy_owner
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack import pack_format
 from krellbot.pack.formats import EVENT_ARM_REFUSAL, JOINT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL
+from krellbot.pack.spot_plan import recurring_plan
 
 SCHEMA_VERSION = "1"
 
@@ -77,6 +78,8 @@ NOT_A_SAVED_REVISION = "not a saved revision"
 MAX_REVISION_BYTES = 1024 * 1024
 
 _HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
+# A saved time as ``_now_iso`` writes it: UTC, to the second.
+_SAVED_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -467,7 +470,7 @@ class StrategyDraftService:
         state = (
             STATE_VALIDATED if not errors and kind in ("spot", "spot_plan", "event_contract", "joint") else STATE_DRAFT
         )
-        runnable = kind == "spot" and state == STATE_VALIDATED
+        runnable = (kind == "spot" or recurring_plan(pack)) and state == STATE_VALIDATED
 
         meta = self._read_meta(strategy_id, revision_id)
         meta["pack_format"] = kind
@@ -492,12 +495,13 @@ class StrategyDraftService:
         strategy_id = self._strategy_for_revision(revision_id)
         assert strategy_id is not None
         meta = self._read_meta(strategy_id, revision_id)
-        kind = pack_format(self._read_pack(strategy_id, revision_id))
+        pack = self._read_pack(strategy_id, revision_id)
+        kind = pack_format(pack)
         if kind == "joint":
             raise DraftNotRunnable(revision_id, reason=JOINT_ARM_REFUSAL)
-        if kind == "spot_plan":
+        if kind == "spot_plan" and not recurring_plan(pack):
             raise DraftNotRunnable(revision_id, reason=PLAN_ARM_REFUSAL)
-        if kind != "spot":
+        if kind not in {"spot", "spot_plan"}:
             raise DraftNotRunnable(
                 revision_id, reason=EVENT_ARM_REFUSAL if kind == "event_contract" else UNKNOWN_REFUSAL
             )
@@ -580,6 +584,45 @@ class StrategyDraftService:
         """Return the on-disk canonical bytes of ``revision_id``."""
 
         return self.revision_path(revision_id).read_bytes()
+
+    def saved_revision(self, revision_id: str) -> tuple[dict, str | None] | None:
+        """The pack ``revision_id`` stores and when it was saved, while its stored bytes still hash to that id.
+
+        Read as :meth:`running_revision_id` reads a revision: only a regular
+        file of at most :data:`MAX_REVISION_BYTES`, never a named pipe, a
+        device or a directory, and never a larger file whole. A revision that
+        is not stored, a file changed since it was saved and bytes that are
+        not a JSON object are ``None``; an id that is not a lowercase sha256
+        is never looked up. The saved time is its meta's ``created_at``, as
+        ``_now_iso`` wrote it, read the same way; nothing seals the meta, so
+        it is ``None`` when the meta is gone, damaged or holds anything else.
+        Reads only. The reads block on the disk, so an ``async`` caller runs
+        this off its event loop.
+        """
+
+        if not isinstance(revision_id, str) or _HEX_SHA256.fullmatch(revision_id) is None:
+            return None
+        try:
+            path = self.revision_path(revision_id)
+            stored = _read_regular_file(path, MAX_REVISION_BYTES)
+        except OSError:
+            # RevisionNotFound is a FileNotFoundError; a draft store that cannot be listed is an OSError.
+            return None
+        if stored is None or hashlib.sha256(stored).hexdigest() != revision_id:
+            return None
+        try:
+            pack = json.loads(stored)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(pack, dict):
+            return None
+        raw = _read_regular_file(path.with_name(f"{revision_id}.meta.json"), MAX_REVISION_BYTES)
+        try:
+            meta = json.loads(raw) if raw is not None else None
+        except (ValueError, RecursionError):
+            meta = None
+        created = meta.get("created_at") if isinstance(meta, dict) else None
+        return pack, created if isinstance(created, str) and _SAVED_AT.fullmatch(created) else None
 
     def running_revision_id(self, pack_path: str | Path, pack_sha256: object) -> str | None:
         """The saved revision an armed record runs, by exact content, or ``None``.
@@ -674,7 +717,7 @@ class StrategyDraftService:
                         "parent_revision_id": meta.get("parent_revision_id"),
                         "state": str(meta.get("state", STATE_DRAFT)),
                         "pack_format": kind,
-                        "runnable": kind == "spot" and _as_runnable(meta.get("runnable")),
+                        "runnable": (kind == "spot" or recurring_plan(pack)) and _as_runnable(meta.get("runnable")),
                         "created_at": str(meta.get("created_at", "")),
                         "origin": _meta_origin(meta),
                         "id": pack.get("id") if isinstance(pack.get("id"), str) else "",
@@ -713,7 +756,7 @@ class StrategyDraftService:
             raise RevisionNotFound(revision_id)
         if snap["pack_format"] == "joint":
             raise DraftNotRunnable(revision_id, reason=JOINT_ARM_REFUSAL)
-        if snap["pack_format"] == "spot_plan":
+        if snap["pack_format"] == "spot_plan" and not recurring_plan(snap["pack"]):
             raise DraftNotRunnable(revision_id, reason=PLAN_ARM_REFUSAL)
         if snap["pack_format"] == "event_contract":
             raise DraftNotRunnable(revision_id, reason=EVENT_ARM_REFUSAL)
@@ -752,7 +795,7 @@ class StrategyDraftService:
             "revision_id": revision_id,
             "parent_revision_id": meta.get("parent_revision_id"),
             "state": str(meta.get("state", STATE_DRAFT)),
-            "runnable": kind == "spot" and _as_runnable(meta.get("runnable")),
+            "runnable": (kind == "spot" or recurring_plan(pack)) and _as_runnable(meta.get("runnable")),
             "created_at": str(meta.get("created_at", "")),
             "errors": list(meta.get("errors") or []),
             "origin": _meta_origin(meta),

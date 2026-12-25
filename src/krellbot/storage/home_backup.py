@@ -1,7 +1,7 @@
 """Home backup and restore for `$KRELLBOT_HOME`.
 
 A `.tar.gz` archive that captures every regular file under the data home
-except secrets and private event replay inputs. The schema is small:
+except secrets that never travel. The schema is small:
 
 - ``ARCHIVE_SCHEMA = "1"``
 - ``EXCLUDE`` — operator authorization never travels. The literal lives
@@ -157,8 +157,7 @@ def _iter_capture_files(home: Path) -> list[Path]:
             if full.is_symlink():
                 continue
             rel = posixpath.join(rel_dir, d) if rel_dir != "." else d
-            # Private forecasts and raw recording text stay on the original workstation.
-            if rel == "event-replays" or d in EXCLUDE_DIRS:
+            if d in EXCLUDE_DIRS:
                 continue
             keep_dirs.append(d)
         dirs[:] = keep_dirs
@@ -324,7 +323,7 @@ def _fence_restored_home(home: Path, *, now: int) -> None:
     Restored archives must not resume live sends. The operator releases
     entry pause and the kill switch explicitly before anything can place.
     """
-    from krellbot.application.live_gate import engage_kill
+    from krellbot.application.live_gate import engage_restore_fence
     from krellbot.config import load_config, save_config
 
     cfg = load_config(home)
@@ -335,11 +334,7 @@ def _fence_restored_home(home: Path, *, now: int) -> None:
             changed = True
     if changed:
         save_config(home, cfg)
-    engage_kill(
-        home,
-        reason="home restored; release entries pause and kill switch before live sends",
-        now=int(now),
-    )
+    engage_restore_fence(home, now=int(now))
 
 
 def restore(archive: Path, home: Path) -> dict:

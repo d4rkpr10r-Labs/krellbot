@@ -140,6 +140,8 @@ def _entry(coid: str, qty: str, *, stop_price: Decimal | None = None) -> OpenOrd
 class _PaperBook:
     """A paper-mode venue whose balances and resting orders the test sets."""
 
+    mode = "paper"
+
     def __init__(self, *, sui: Decimal, orders: list[OpenOrder]) -> None:
         self.balances = {"SUI": sui, "USD": Decimal(1000)}
         self.orders = list(orders)

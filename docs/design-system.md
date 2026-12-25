@@ -219,10 +219,6 @@ site uses it once in its hero. Other page titles use `--text`.
   content column, `--page-column-max`.
 - Power views (Research, Studio, Operations, Deploy) may use the full width.
 - Every view uses the same page header.
-- From 1260px, the seven primary navigation buttons share spare space
-  as horizontal padding. This keeps Search under the pointer as the
-  bundled fonts and paper status arrive. Warnings and venue grants
-  can still wrap. See [ADR 0628](adr/0628-header-font-swap.md).
 
 ## Motion
 

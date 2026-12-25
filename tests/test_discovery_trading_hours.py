@@ -1,4 +1,4 @@
-"""Use comparable in-session prices for discovery and wallet experiments."""
+"""Only prices made while the market was open, in the provider's own unit, feed discovery and wallet copies."""
 
 import pytest
 
@@ -12,6 +12,7 @@ setup = wallet.setup
 
 
 def _pair(home, *, bad=None, index=1):
+    """Two Kalshi captures 15 s apart of a market open from NOW to NOW + 16 s. Capture `index` carries `bad`."""
     watch(home)
 
     def read(_, provider, key):
@@ -34,22 +35,33 @@ def _pair(home, *, bad=None, index=1):
     for now in (NOW, NOW + 15_000):
         assert service.run_once({"kalshi": 1})["captured"] == 1
     tape = service.recording("kalshi", "KX-0")
-    pin = {"provider": "kalshi", "market_id": "KX-0", "evidence_sha256": _digest(tape)}
+    # The window a trial would name if both captures counted.
+    pin = {"provider": "kalshi", "market_id": "KX-0", "sequence": 2, "evidence_sha256": _digest(tape)}
     [row] = discovery.feed(home, now)["items"]
     return row, pin
 
 
-@pytest.mark.parametrize("bad", ["market", "book", "unit", "label"])
-def test_invalid_latest_price_cannot_offer_a_midpoint_or_trial(tmp_path, bad):
+@pytest.mark.parametrize(
+    ("bad", "reason", "matches"),
+    [
+        ("market", "not_open", []),
+        ("book", "depth_unknown", ["new", "closing_soon"]),
+        ("unit", "not_open", []),
+        ("label", "not_open", []),
+    ],
+)
+def test_a_latest_price_read_before_opening_or_in_another_unit_offers_no_midpoint_or_trial(
+    tmp_path, bad, reason, matches
+):
     row, pin = _pair(tmp_path, bad=bad)
     assert row["midpoint"] is row["change_points"] is row["trial"] is None
-    assert row["reason"] and "mover" not in row["matches"]
+    assert row["reason"] == reason and row["matches"] == matches
     with pytest.raises(ValueError, match="evidence_changed"):
         discovery.trial(tmp_path, NOW + 15_000, pin)
 
 
 @pytest.mark.parametrize("bad", ["market", "book", "label"])
-def test_invalid_comparison_price_breaks_a_movement_but_keeps_the_latest_quote(tmp_path, bad):
+def test_an_earlier_price_read_before_opening_ends_the_window_but_keeps_the_latest_quote(tmp_path, bad):
     row, pin = _pair(tmp_path, bad=bad, index=0)
     assert row["midpoint"] == "0.29" and row["reason"] == "need_comparable_book"
     assert row["change_points"] is row["trial"] is None and "mover" not in row["matches"]
@@ -57,9 +69,9 @@ def test_invalid_comparison_price_breaks_a_movement_but_keeps_the_latest_quote(t
         discovery.trial(tmp_path, NOW + 15_000, pin)
 
 
-def test_valid_opening_price_survives_until_the_exact_close(tmp_path):
+def test_a_price_read_at_the_opening_millisecond_counts_until_the_closing_millisecond(tmp_path):
     row, pin = _pair(tmp_path)
-    assert row["trial"] == pin and row["change_points"] == "-16" and row["from_ms"] == NOW
+    assert row["trial"] == pin and row["change_points"] == "-12" and row["from_ms"] == NOW
     assert discovery.trial(tmp_path, NOW + 15_999, pin)["report"]["observation_count"] == 2
     [closed] = discovery.feed(tmp_path, NOW + 16_000)["items"]
     assert closed["reason"] == "not_open" and closed["trial"] is closed["midpoint"] is None
@@ -68,6 +80,7 @@ def test_valid_opening_price_survives_until_the_exact_close(tmp_path):
 
 
 def _wallet_query(home, setup, monkeypatch, case):
+    """One BUY copy. Observed timing decides at NOW + 4 s, historical 1 ms earlier. The capture after it is at NOW + 15 s."""
     capture = wallet.capture
 
     def read(*args, **kwargs):
@@ -75,6 +88,8 @@ def _wallet_query(home, setup, monkeypatch, case):
         frame = snapshot["observations"][0]
         market = frame["market"]
         market["open_ts_ms"] = NOW + {"book": 14_995, "intent": 4001}.get(case, 4000)
+        if case in ("close", "at_open"):
+            market["close_ts_ms"] = NOW + {"close": 15_000, "at_open": 15_001}[case]
         if case == "unit":
             market["payoff"]["currency"] = "USD"
         if frame["captured_at_ms"] == NOW + 15_000:
@@ -87,33 +102,40 @@ def _wallet_query(home, setup, monkeypatch, case):
         return snapshot
 
     monkeypatch.setattr(wallet, "capture", read)
-    return wallet.data(home, setup, monkeypatch)
+    query = wallet.data(home, setup, monkeypatch)
+    if case == "historical":
+        query["timing"] = "historical"
+    return query
 
 
 @pytest.mark.parametrize(
-    ("case", "reason"),
+    ("case", "reason", "eligible"),
     [
-        ("book", "market_unavailable"),
-        ("market", "market_unavailable"),
-        ("intent", "market_unavailable"),
-        ("unit", "market_unavailable"),
-        ("missing", "missing_depth"),
-        ("stale", "stale_book"),
+        ("book", "market_unavailable", NOW + 4000),
+        ("market", "market_unavailable", NOW + 4000),
+        ("intent", "market_unavailable", NOW + 4000),
+        ("historical", "market_unavailable", NOW + 3999),
+        ("close", "market_unavailable", NOW + 4000),
+        ("unit", "market_unavailable", NOW + 4000),
+        ("missing", "missing_depth", NOW + 4000),
+        ("stale", "stale_book", NOW + 4000),
     ],
 )
-def test_wallet_cannot_skip_to_a_later_valid_book(tmp_path, setup, monkeypatch, case, reason):
+def test_a_copy_decided_or_priced_outside_the_session_is_skipped_without_paper_cash(
+    tmp_path, setup, monkeypatch, case, reason, eligible
+):
     query = _wallet_query(tmp_path, setup, monkeypatch, case)
     status, _, report = wallet.request(setup, query)
     assert status == 200 and report["cash"] == "100" and report["position"] is None
     [receipt] = report["receipts"]
     assert receipt["status"] == "skipped" and receipt["reason"] == reason
-    assert receipt["filled"] == receipt["fee"] == "0" and receipt["eligible_ms"] == NOW + 4000
+    assert receipt["filled"] == receipt["fee"] == "0" and receipt["eligible_ms"] == eligible
     if case == "unit":
         [row] = discovery.feed(tmp_path, NOW + 30_000)["items"]
-        assert row["trial"] is row["midpoint"] is None and row["reason"] == "invalid_observation"
+        assert row["trial"] is row["midpoint"] is None and row["reason"] == "not_open"
 
 
-def test_wallet_can_submit_at_open_using_a_later_quote(tmp_path, setup, monkeypatch):
+def test_a_copy_decided_at_opening_fills_at_a_quote_captured_a_millisecond_before_close(tmp_path, setup, monkeypatch):
     query = _wallet_query(tmp_path, setup, monkeypatch, "at_open")
     status, _, report = wallet.request(setup, query)
     [receipt] = report["receipts"]

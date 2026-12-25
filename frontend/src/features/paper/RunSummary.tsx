@@ -14,17 +14,20 @@ const unavailable: Summary = {
   blocks: "The rules could not be verified. Check this saved revision and its market before starting.",
 };
 
+// A callout inside a host panel. Not a `kbot-` section, which the shell paints
+// as a nested panel (shell.css). "Most you can lose" leaves a pack's own
+// "Maximum loss" fact, its max_loss field, the only term of that name.
 function SummaryRows({ summary }: { summary: Summary }) {
-  return <section className="kbot-run-summary" aria-label="Before this paper run" data-testid="paper-run-summary">
+  return <div className="kbot-run-summary" role="region" aria-label="Before this paper run" data-testid="paper-run-summary">
     <h4>Before this paper run</h4>
     <dl>
       <div><dt>Market</dt><dd>{summary.market}</dd></div>
       <div><dt>Trigger</dt><dd>{summary.trigger}</dd></div>
       <div><dt>Order size</dt><dd>{summary.size}</dd></div>
-      <div><dt>Maximum loss</dt><dd>{summary.loss}</dd></div>
+      <div><dt>Most you can lose</dt><dd>{summary.loss}</dd></div>
       <div><dt>What can block a trade</dt><dd>{summary.blocks}</dd></div>
     </dl>
-  </section>;
+  </div>;
 }
 
 /** Read only declared rules. Titles and catalogue IDs cannot supply missing values. */
