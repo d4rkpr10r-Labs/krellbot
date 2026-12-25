@@ -4372,28 +4372,21 @@ def venue_mode_refusal(home: Path, venue: str, mode: str) -> str | None:
     return None
 
 
-def _unread_paper_market(home: Path, pack_path: Path, venue: str) -> str | None:
-    """The pack's pair on ``venue`` if an unread paper record in config.json holds that market, else None.
+def _unread_market_pair(home: Path, pack_path: Path, venue: str) -> str | None:
+    """The pack's pair on ``venue`` if an unread saved run holds that market, else None.
 
-    ``reservations.would_over_reserve`` cannot value such a run, so it refuses
-    every new paper arm while the run is saved. On the run's own market that
-    refusal becomes ``already_armed``, the answer a readable run there gets.
-    Only a record naming this venue, this pair and mode ``paper`` counts: a
-    record without a readable venue, pair or mode changes no answer.
+    ``reservations.would_over_reserve`` cannot value an unread paper run, so it
+    refuses every new paper arm while one is saved. On the run's own market
+    that refusal becomes ``already_armed``, as ``run.arm_pack`` answers there.
+    An unread run in another mode never gets here: ``venue_mode_refusal``
+    answers first.
     """
     try:
         pair = _resolve_pair(pack_path, venue)
-        unread = kb_config.load_config(home).unread
+        config = kb_config.load_config(home)
     except (ArithmeticError, AttributeError, OSError, TypeError, ValueError, RecursionError):
         return None
-    held = any(
-        isinstance(entry, dict)
-        and entry.get("mode") == "paper"
-        and entry.get("venue") == venue
-        and entry.get("pair") == pair
-        for entry in unread
-    )
-    return pair if pair and held else None
+    return pair if pair and kb_config.unread_market(config, venue, pair) else None
 
 
 class PaperService:
@@ -4573,7 +4566,7 @@ class PaperService:
                 new_cap=cap,
             )
         ):
-            held = _unread_paper_market(self._home, pack_path, venue)
+            held = _unread_market_pair(self._home, pack_path, venue)
             if held is not None:
                 return self._refusal(CODE_ALREADY_ARMED, f"already armed: {venue} {held}", correlation_id, rev_before)
             return self._refusal(

@@ -28,6 +28,10 @@ MODE_UNREAD = (
 )
 
 
+def _without(name):
+    return {key: value for key, value in UNREAD_PAPER.items() if key != name}
+
+
 def _store(home, entry):
     path = config.config_path(home)
     path.write_text(json.dumps({"armed": [entry]}), encoding="utf-8")
@@ -45,8 +49,9 @@ def _arm(home):
 
 
 @pytest.mark.parametrize("armed_at_ts", ["soon", 1], ids=["unread", "readable"])
-def test_the_service_answers_as_for_a_readable_run_and_changes_nothing(home, armed_at_ts):
-    before = _store(home, {**UNREAD_PAPER, "armed_at_ts": armed_at_ts})
+@pytest.mark.parametrize("entry", [UNREAD_PAPER, _without("mode")], ids=["paper", "no-mode"])
+def test_the_service_answers_as_for_a_readable_run_and_changes_nothing(home, entry, armed_at_ts):
+    before = _store(home, {**entry, "armed_at_ts": armed_at_ts})
     result = _arm(home)
     assert not result.ok
     assert (result.code, result.message) == ALREADY_ARMED
@@ -88,10 +93,6 @@ def test_an_unread_run_of_another_market_exchange_or_mode_keeps_its_answer(home,
     assert config.config_path(home).read_bytes() == before
 
 
-def _without(name):
-    return {key: value for key, value in UNREAD_PAPER.items() if key != name}
-
-
 @pytest.mark.parametrize(
     ("entry", "answer"),
     [
@@ -99,14 +100,13 @@ def _without(name):
         ({**UNREAD_PAPER, "venue": None}, OVER_RESERVED),
         (_without("pair"), OVER_RESERVED),
         ({**UNREAD_PAPER, "pair": None}, OVER_RESERVED),
-        (_without("mode"), OVER_RESERVED),
         ({**UNREAD_PAPER, "mode": None}, MODE_UNREAD),
         ({**UNREAD_PAPER, "mode": "Paper"}, MODE_UNREAD),
         ("not a record", OVER_RESERVED),
     ],
-    ids=["no-venue", "null-venue", "no-pair", "null-pair", "no-mode", "null-mode", "unknown-mode", "not-an-object"],
+    ids=["no-venue", "null-venue", "no-pair", "null-pair", "null-mode", "unknown-mode", "not-an-object"],
 )
-def test_an_unread_record_without_a_readable_market_or_mode_keeps_its_answer(home, entry, answer):
+def test_an_unread_record_without_a_known_market_or_mode_keeps_its_answer(home, entry, answer):
     before = _store(home, entry)
     result = _arm(home)
     assert (result.ok, result.code, result.message) == (False, *answer)
