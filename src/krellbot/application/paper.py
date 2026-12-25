@@ -29,14 +29,11 @@ Command contracts:
   * Invalid venue, mode, pack, balance, stop, or a live command sent here
     refuses before any config byte changes. Refusals leave `revision_after`
     equal to `revision_before`.
-  * `disarm`, `pause_entries`, `resume_entries`, and `raise_stop` read the
-    stored armed record and refuse with `stored_mode_not_paper` when its
-    `mode` is not `paper`. The caller payload does not influence the
-    stored-mode check; a missing `mode` or a `mode: paper` payload still
-    refuses when the stored record is live. They read only the first record
-    on a market, so on a market holding a live record behind a paper one
-    (only a hand edit makes one) `disarm` removes the live record with the
-    paper one; otherwise none of the four changes a live record.
+  * Pause, resume and raise-stop read the first armed record on the market
+    and refuse with stored_mode_not_paper when its mode is not paper.
+    Disarm removes every record on a market, so it checks each matching
+    record and refuses if any is non-paper. The caller payload does not
+    influence these stored-mode checks.
   * `stop_live_run`, beside the service, is Run's Stop on a live arm (the
     workstation's `live.disarm`): it removes the stored live record as
     `run.disarm_pack` does, refuses a record that is not live with
@@ -5089,14 +5086,17 @@ class PaperService:
             if armed is None:
                 return refuse(CODE_NOT_ARMED, f"not armed: {venue} {pair}", None)
 
-            # F01: paper commands read the stored record's mode and refuse to
-            # mutate a non-paper target. The caller payload does not override
-            # this check; a live run is stopped by ``stop_live_run``.
-            if armed.mode != "paper":
+            # Disarm removes every record on this market. Check each one's
+            # mode before changing config, including duplicate stored records.
+            nonpaper = next(
+                (a for a in config.armed if a.venue == venue and a.pair == pair and a.mode != "paper"),
+                None,
+            )
+            if nonpaper is not None:
                 return refuse(
                     CODE_STORED_MODE_NOT_PAPER,
-                    f"stored mode is {armed.mode!r}; paper service only mutates paper targets",
-                    armed,
+                    f"stored mode is {nonpaper.mode!r}; paper service only mutates paper targets",
+                    nonpaper,
                 )
 
             disarmed_pack_id = armed.pack_id

@@ -398,6 +398,8 @@ def _receipt(home: Path) -> dict:
 class _Venue:
     """In-memory venue that records every call: an entry fills in full and rests its stop."""
 
+    mode = "live"
+
     def __init__(self, *, base: Decimal = Decimal(0), resting_stop: Decimal | None = None) -> None:
         self.base = base
         self.orders: list[OpenOrder] = (
@@ -668,6 +670,21 @@ def test_a_market_that_also_holds_a_paper_record_is_never_stopped_as_live(home, 
     assert _state(home) == before
     detail = _receipt(home)["detail"]
     assert (detail["mode"], detail["pack_id"]) == ("paper", OTHER_PACK)
+
+
+@pytest.mark.parametrize("paper_first", [True, False])
+def test_paper_stop_refuses_a_mixed_mode_market_without_removing_either_run(home, managing, monkeypatch, paper_first):
+    live = _record(home)
+    paper = _record(home, mode="paper", pack_id=OTHER_PACK)
+    _arm(home, monkeypatch, *((paper, live) if paper_first else (live, paper)))
+    before = _state(home)
+
+    result = paper_app.PaperService(home=home).disarm(venue=VENUE, pair=PAIR)
+
+    _refused(result, "stored_mode_not_paper")
+    assert _state(home) == before
+    detail = _receipt(home)["detail"]
+    assert (detail["mode"], detail["pack_id"], detail["outcome"]) == ("live", PACK, "refused")
 
 
 def test_a_stop_removes_every_live_record_on_the_market(home, managing, monkeypatch):
