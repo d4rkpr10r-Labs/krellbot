@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type JSX } from "react";
 import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
-import { PlanBehavior } from "./PlanBehavior";
 import { GridReplay } from "./GridReplay";
 import { EditorCsvExport } from "./EditorCsvExport";
 import { summarizeDraftState } from "./draftStateLabel";
@@ -130,6 +129,77 @@ function readLabel(pack: Pack | null): string {
   }
   const value = pack.label;
   return typeof value === "string" ? value : "";
+}
+
+/**
+ * The Run hint of a scheduled plan names only the weighted entries, profit
+ * targets, trailing stop, limit model and holding time it has.
+ */
+function recurringPlanHint(pack: Pack | undefined): string {
+  const execution = pack?.execution;
+  const plan: Record<string, unknown> =
+    typeof execution === "object" && execution !== null ? (execution as Record<string, unknown>) : {};
+  const {
+    entries,
+    take_profits: targets,
+    trailing_stop_bps: trail,
+    limit_model: limitModel,
+    time_exit_bars: holding,
+  } = plan;
+  return [
+    "Recurring paper buys can add to the position they build.",
+    "A run started while this strategy holds a position buys nothing until it sells.",
+    Array.isArray(entries) && entries.length > 1 ? "Entry weights split each cycle." : "",
+    targets !== undefined ? "Profit targets sell part of the position, and one stop covers the rest." : "",
+    trail !== undefined ? "The stop trails the highest price since the first buy and never moves down." : "",
+    limitModel !== undefined
+      ? "A limit buys only when a closed bar's price and the simulated fill price are both at or under it. " +
+        "An exit, stop, pause, freeze or loss limit cancels a waiting limit."
+      : "",
+    typeof holding === "number"
+      ? `The position is sold ${holding} ${holding === 1 ? "bar" : "bars"} after its first buy, even while new buys are paused or frozen.`
+      : "",
+    targets !== undefined
+      ? "Each installment, sale and skip is recorded in Operations."
+      : "Each installment and skip is recorded in Operations.",
+    "Backtesting is unavailable for this plan.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
+ * The numbers a validated scheduled plan runs with, as the paper engine reads
+ * them (docs/trading-modes.md): cadence, installment and entry weights, cap,
+ * profit targets and trail. Amounts stay the plan's own decimal text.
+ */
+function recurringPlanTerms(pack: Pack | undefined): string | null {
+  const fields = (value: unknown): Record<string, unknown> =>
+    typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  const percent = (bps: unknown): string => (typeof bps === "number" ? `${bps / 100}%` : "?");
+  const plan = fields(pack?.execution);
+  const { every_bars: bars, installment_quote: installment, cap_quote: cap } = fields(plan.budget_schedule);
+  if (typeof bars !== "number" || typeof installment !== "string" || typeof cap !== "string") {
+    return null;
+  }
+  const weights = (Array.isArray(plan.entries) ? plan.entries : []).map((row) => percent(fields(row).weight_bps));
+  const sales = (Array.isArray(plan.take_profits) ? plan.take_profits : []).map(
+    (row) => `${percent(fields(row).weight_bps)} at ${percent(fields(row).gain_bps)}`,
+  );
+  return [
+    bars === 1 ? "Buy due every bar" : `Buy due every ${bars} bars`,
+    weights.length > 1
+      ? `Up to ${installment} quote units a cycle, split ${weights.join(" then ")}`
+      : `Up to ${installment} quote units a buy`,
+    `At most ${cap} quote units in total`,
+    sales.length
+      ? `Sells ${sales.slice(0, -1).join(", ")}${sales.length > 1 ? " and " : ""}${sales[sales.length - 1]} ` +
+        "above the average buy price"
+      : "",
+    plan.trailing_stop_bps !== undefined ? `Trailing stop ${percent(plan.trailing_stop_bps)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export function Editor({
@@ -616,21 +686,19 @@ export function Editor({
     document.body.removeChild(anchor);
   };
 
+  const planTerms = recurringPlanTerms(lastSummary?.pack);
   const isPlan = lastSummary?.pack.schema_version === 1.1;
-  const timing = lastSummary?.pack.execution as {limit_model?: unknown; time_exit_bars?: unknown} | undefined;
   const planOnly = isPlan && !lastSummary?.runnable;
   const canOpenInRun =
     lastSummary !== null && lastSummary.state === "validated" && !planOnly;
   const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
   const execution = lastSummary?.pack.execution;
-  const replayKind = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
-    execution && typeof execution === "object"
-      ? "margin" in execution ? "margin" : "basket" in execution ? "basket" : "grid" in execution ? "grid" : null
-      : null;
+  const gridRevision = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
+    execution && typeof execution === "object" && "grid" in execution ? lastSummary.revision_id : null;
   const hasDraft = rawJson.trim() !== "";
   const nextStep = !hasDraft && !lastSummary ? "create"
     : !lastSummary || editedSinceSave ? "save"
-    : replayKind ? "replay" : canOpenInRun ? "run" : "validate";
+    : gridRevision ? "grid" : canOpenInRun ? "run" : "validate";
 
   const handleOpenInRun = (): void => {
     if (!canOpenInRun || !lastSummary) {
@@ -981,40 +1049,23 @@ export function Editor({
               </h3>
             </header>
             <div className="kbot-strategy-editor__group-body">
+              {isPlan && canOpenInRun && planTerms && (
+                <p className="kbot-strategy-editor__hint" data-testid="editor-plan-terms">{planTerms}</p>
+              )}
               <p className="kbot-strategy-editor__hint">
-                {replayKind === "margin"
-                  ? "Margin replay only. Review isolated margin, carrying costs and liquidation using recorded marks."
-                  : replayKind === "basket"
-                  ? "Basket replay only. Compare the target weights to the allocation in a shared simulated wallet."
-                  : replayKind === "grid"
-                  ? "Grid replay only. Replay this saved grid against closed bars or a recorded book."
-                  : planOnly && lastSummary?.state === "validated" && !editedSinceSave
-                  ? "Spot plan 1.1. Inspection only. This combination cannot start scheduled paper orders or run a replay."
+                {gridRevision
+                  ? "Replay this saved grid against closed bars or a recorded book."
                   : planOnly
-                  ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
+                  ? lastSummary?.state === "validated" && lastSummary.runnable === false && !editedSinceSave
+                    ? "Spot plan 1.1. Validated for inspection only. Run cannot open it and Research cannot backtest it."
+                    : "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
                   : isPlan && canOpenInRun
-                  ? "Recurring paper buys can add to a position. See Operations for each fill or skip. Backtesting is unavailable for this plan."
+                  ? recurringPlanHint(lastSummary?.pack)
                   : canOpenInRun
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
               </p>
-              {replayKind && <p className="kbot-strategy-editor__hint">
-                This recording uses an isolated wallet and does not start a scheduled run.
-              </p>}
-              {isPlan && canOpenInRun && !editedSinceSave && <PlanBehavior execution={execution} />}
-              {canOpenInRun && timing?.limit_model === "close_confirmed_v1" && (
-                <p className="kbot-strategy-editor__hint">
-                  Limits check closed bars and the simulated fill price. Pausing or freezing entries cancels waiting orders on the next tick.
-                </p>
-              )}
-              {canOpenInRun && typeof timing?.time_exit_bars === "number" && (
-                <p className="kbot-strategy-editor__hint">
-                  Time exit after {timing.time_exit_bars} {timing.time_exit_bars === 1 ? "bar" : "bars"} from the first fill.
-                </p>
-              )}
-              {replayKind && lastSummary && (
-                <GridReplay key={lastSummary.revision_id} revision={lastSummary.revision_id} kind={replayKind} />
-              )}
+              {gridRevision && <GridReplay key={gridRevision} revision={gridRevision} />}
               <div className="kbot-strategy-editor__actions">
                 <button
                   type="button"
