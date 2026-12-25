@@ -603,3 +603,32 @@ Inspect the complete selected JSON Schema by calling
 `original` read from `krellbot.pack/schema.json`. This preserves the
 previous schema and its generated tool contract. This stage adds syntax
 and accounting. See the capability registry for scheduled availability.
+
+In **Strategies**, tick **Additional public paper markets** to see what
+registry v2 adds before choosing anything: Hyperliquid UBTC-USDC and
+HollaEx BTC-USDT, each only as a strategy's one market, with the paper
+fee and slippage from the capability registry, and Coinbase's SOL-USD
+and LINK-USD suggestions. Hyperliquid and HollaEx run in paper trading
+with public prices and simulated fills, and need no keys or account:
+neither venue has a live path. Paper fees are estimates, not an
+account's terms. Until the box is ticked, the venue list and pair
+suggestions stay the original ones.
+
+Choosing Hyperliquid or HollaEx fills in its one pair, read-only, and
+writes `"venue_registry_version": 2`, and the form says so. Choose an
+original venue to return the draft to the default document. Coinbase SOL-USD and
+LINK-USD drafts keep the default document. A saved registry v2 draft
+opens with its market whether or not the box is ticked.
+
+Save and validate before selecting the revision in Run. Guided and
+Advanced Run offer Hyperliquid or HollaEx only beside a revision whose
+market is on it, and arm that venue on paper. Check the quote currency,
+budget and fee basis in the start contract. The run reads HollaEx's
+tier-one rate from its public terms, so the contract names its basis and
+says no figure is known in advance. Paper runs shows each fill's fee in
+the coin it was paid in. The strategy explainer, like the engine, refuses
+a registry number written with a fraction or exponent, such as `2.0`.
+
+In Guided Run, the additional Coinbase pairs keep the optional manual price
+history load alongside scheduled prices. Changing markets stops following
+that request. Return to the original market to check the same pending job.

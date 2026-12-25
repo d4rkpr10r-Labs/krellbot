@@ -13,7 +13,7 @@ import {
 } from "../../components/format/decimalFormat";
 import { DiagnosticReport } from "../diagnostics/DiagnosticReport";
 import { getCsrf } from "../../session";
-import { paperMarketAvailability } from "./marketAvailability";
+import { EXTRA_VENUES, paperMarketAvailability, publicVenue } from "./marketAvailability";
 import type {
   PaperArmDraftSummary,
   PaperClient,
@@ -1537,7 +1537,7 @@ type InitialDrafts = {
 function firstChoice(rows: PaperArmDraftSummary[], preferred: string | null) {
   const draft = rows.find(row => row.revision_id === preferred) ?? rows[0];
   const venue = draft?.markets?.[0]?.venue;
-  return { revisionId: draft?.revision_id ?? "", venue: venue && ARM_VENUES.includes(venue) ? venue : undefined };
+  return { revisionId: draft?.revision_id ?? "", venue: venue && (ARM_VENUES.includes(venue) || publicVenue(venue)) ? venue : undefined };
 }
 
 /**
@@ -1592,7 +1592,7 @@ function ArmForm({
   const [draftRetry, setDraftRetry] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [revisionId, setRevisionId] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).revisionId);
-  const [venue, setVenue] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).venue ?? ARM_VENUES[0]);
+  const [chosenVenue, setVenue] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).venue ?? ARM_VENUES[0]);
   const [balance, setBalance] = useState(initialArmBalance);
   const [pending, setPending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -1664,6 +1664,14 @@ function ArmForm({
   // balance, read without arming once the form names a strategy, a market
   // on the venue and a balance above zero.
   const previewDraft = drafts?.find((row) => row.revision_id === revisionId) ?? null;
+  // Hyperliquid and HollaEx (registry v2) are offered only beside a draft
+  // that names them. A choice the selector no longer offers shows and sends
+  // the first original venue instead.
+  const armVenues = [
+    ...ARM_VENUES,
+    ...EXTRA_VENUES.filter((name) => previewDraft?.markets?.some((market) => market.venue === name)),
+  ];
+  const venue = armVenues.includes(chosenVenue) ? chosenVenue : ARM_VENUES[0];
   const previewHasMarket =
     previewDraft !== null &&
     (previewDraft.markets === undefined || previewDraft.markets.some((market) => market.venue === venue));
@@ -1902,7 +1910,7 @@ function ArmForm({
                 const nextRevision = event.target.value;
                 setRevisionId(nextRevision);
                 const firstMarket = drafts.find((row) => row.revision_id === nextRevision)?.markets?.[0];
-                if (firstMarket && ARM_VENUES.includes(firstMarket.venue)) {
+                if (firstMarket && (ARM_VENUES.includes(firstMarket.venue) || publicVenue(firstMarket.venue))) {
                   setVenue(firstMarket.venue);
                 }
               }}
@@ -1937,7 +1945,7 @@ function ArmForm({
                 }}
                 disabled={pending}
               >
-                {ARM_VENUES.map((name) => {
+                {armVenues.map((name) => {
                   const market = selectedDraft?.markets?.find((entry) => entry.venue === name);
                   return (
                     <option key={name} value={name} disabled={selectedDraft?.markets !== undefined && !market?.pair}>
