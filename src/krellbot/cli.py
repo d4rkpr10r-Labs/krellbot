@@ -1342,11 +1342,53 @@ def _ensure_paper_instrument_rules(home, armed_list, *, transport) -> None:
         ensure_instrument_rules(home, venue=venue, pairs=pairs, transport=transport)
 
 
-def _pack_timeframe(armed) -> str | None:
+def _candle_rules(armed, home):
+    """The rules whose timeframe a tick reads candles at: a paper tick's own (``run.tick_rules``), else the file.
+
+    A paper tick with no rules to follow (``run.RULES_UNAVAILABLE``) gets
+    ``{}`` and guesses no timeframe; its run reads no candle at all
+    (``_skip_runs_without_rules``).
+    """
+    if home is not None:
+        from krellbot.run import reads_kept_copy, tick_rules
+
+        if reads_kept_copy(armed):
+            return tick_rules(home, armed)[0]
+    return json.loads(Path(armed.pack_path).read_text(encoding="utf-8"))
+
+
+def _no_rules_to_read(armed, home) -> bool:
+    """Whether ``armed`` is a paper run with neither its file nor a matching copy to follow (``RULES_UNAVAILABLE``)."""
+    if home is None:
+        return False
+    from krellbot.run import RULES_UNAVAILABLE, reads_kept_copy, tick_rules
+
+    return reads_kept_copy(armed) and tick_rules(home, armed)[1] == RULES_UNAVAILABLE
+
+
+def _skip_runs_without_rules(price_reader, armed_list, home):
+    """``price_reader`` for a paper venue, except that a run with no rules to follow reads no candle.
+
+    Its interval is unknown, and candles read at a guessed one could fill its
+    stop on a low from before it bought, so it reads none, which is not an
+    exchange error: its tick records why (``run.RULES_UNAVAILABLE``), Close says
+    so, and the venue's other runs are read as usual. The same online and offline.
+    """
+    by_pair = {a.pair: a for a in armed_list}
+
+    def reader(venue: str, pair: str):
+        armed = by_pair.get(pair)
+        if armed is not None and _no_rules_to_read(armed, home):
+            return []
+        return price_reader(venue, pair)
+
+    return reader
+
+
+def _pack_timeframe(armed, *, home=None) -> str | None:
     """Read the pack timeframe for an armed record, or None on refusal."""
     try:
-        raw = Path(armed.pack_path).read_text(encoding="utf-8")
-        data = json.loads(raw)
+        data = _candle_rules(armed, home)
     except (OSError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict):
@@ -1355,7 +1397,7 @@ def _pack_timeframe(armed) -> str | None:
     return str(tf) if tf else None
 
 
-def _build_fetch_reader(armed_list, *, fetch, transport):
+def _build_fetch_reader(armed_list, *, fetch, transport, home=None):
     """Load the pack whose pair is being read, then call `fetch`.
 
     The exception type name is the only text that escapes. The exception
@@ -1368,8 +1410,7 @@ def _build_fetch_reader(armed_list, *, fetch, transport):
         if armed is None:
             raise CandleFetchError("ValueError", pair=pair)
         try:
-            raw = Path(armed.pack_path).read_text(encoding="utf-8")
-            data = json.loads(raw)
+            data = _candle_rules(armed, home)
         except (OSError, json.JSONDecodeError) as exc:
             raise CandleFetchError(type(exc).__name__, pair=pair) from exc
         if not isinstance(data, dict) or not data.get("timeframe"):
@@ -1385,7 +1426,7 @@ def _build_fetch_reader(armed_list, *, fetch, transport):
     return reader
 
 
-def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None):
+def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None, home=None):
     """Wrap a price reader so strategy evaluation sees only closed bars.
 
     A bar counts as closed only if it had closed at the earlier of the clock
@@ -1400,7 +1441,11 @@ def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None
     a forming bar), return the price series unchanged — fakes that already
     emit closed-only / last-bar series stay compatible. When it returns True
     and the pack's interval cannot be read, refuse the read
-    (``UnknownCandleTimeframe``) rather than pass a forming bar on.
+    (``UnknownCandleTimeframe``) rather than pass a forming bar on. The
+    interval is the one the tick follows (``_candle_rules``): a paper run's
+    kept copy while its strategy file cannot be read. An empty read, as for a
+    run with no rules to follow (``_skip_runs_without_rules``), has no bar to
+    pass on and is returned as it is.
     """
     from krellbot.data.candles import TF_MS, drop_forming
 
@@ -1412,7 +1457,13 @@ def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None
         if keeps_forming is not None and not keeps_forming():
             return candles
         armed = by_pair.get(pair)
-        tf = _pack_timeframe(armed) if armed is not None else None
+        if not candles:
+            return candles  # no bar to pass on, as for a run with no rules to follow (``_skip_runs_without_rules``)
+        if armed is None:
+            tf = None
+        else:
+            # Without a home, the file alone, by the call made before homes were passed.
+            tf = _pack_timeframe(armed) if home is None else _pack_timeframe(armed, home=home)
         if tf not in TF_MS:
             if keeps_forming is None:
                 return candles
@@ -1430,7 +1481,7 @@ def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None
     return reader
 
 
-def _timeframe_for_armed(armed_list):
+def _timeframe_for_armed(armed_list, *, home=None):
     """Build pair -> timeframe lookup from armed packs."""
     by_pair = {a.pair: a for a in armed_list}
 
@@ -1438,7 +1489,7 @@ def _timeframe_for_armed(armed_list):
         armed = by_pair.get(pair)
         if armed is None:
             return "1h"
-        return _pack_timeframe(armed) or "1h"
+        return _pack_timeframe(armed, home=home) or "1h"
 
     return timeframe_for_pair
 
@@ -1499,12 +1550,15 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
         # Paper venue keeps forming bars for fill/mark pricing; the tick
         # signal reader drops them so strategy evaluation stays closed-only.
         price_fetch = _PaperPriceFetch(fetch)
-        price_reader = _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport)
+        price_reader = _skip_runs_without_rules(
+            _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport, home=home), armed_list, home
+        )
         reader = _closed_signal_reader(
             price_reader,
             armed_list,
             clock=_run_now_seconds,
             keeps_forming=lambda: price_fetch.keeps_forming,
+            home=home,
         )
         _ensure_paper_instrument_rules(home, armed_list, transport=transport)
         venue_obj = PaperVenue(
@@ -1514,7 +1568,7 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
             home=home,
             starting_cash=armed.starting_cash,
             clock=_run_now_seconds,
-            timeframe_for_pair=_timeframe_for_armed(armed_list),
+            timeframe_for_pair=_timeframe_for_armed(armed_list, home=home),
         )
         return (venue_obj, reader)
 
@@ -1850,12 +1904,13 @@ def _tick_one_venue(
             if armed.mode == "paper":
                 from krellbot.run import _now_seconds as _run_now_seconds
 
+                price_reader = _skip_runs_without_rules(price_reader, armed_list, home)
                 # `--offline-candles` must not contact public metadata endpoints.
                 # Journey harnesses refuse off-loopback DNS; SUIUSD still falls
                 # back to labeled `default_rules`. Online ticks (no offline CSV)
                 # call `_ensure_paper_instrument_rules` via `venue_for_tick`.
                 # Offline CSVs may include a forming tail; signal path drops it.
-                reader = _closed_signal_reader(price_reader, armed_list, clock=_run_now_seconds)
+                reader = _closed_signal_reader(price_reader, armed_list, clock=_run_now_seconds, home=home)
                 venue_obj = PaperVenue(
                     armed.venue,
                     rules_provider=_build_paper_rules_provider(home, armed.venue),
@@ -1863,7 +1918,7 @@ def _tick_one_venue(
                     home=home,
                     starting_cash=armed.starting_cash,
                     clock=_run_now_seconds,
-                    timeframe_for_pair=_timeframe_for_armed(armed_list),
+                    timeframe_for_pair=_timeframe_for_armed(armed_list, home=home),
                 )
                 return _tick_and_summarize(home, venue, venue_obj, reader, armed.mode, tick_lock=tick_lock)
             reader = price_reader

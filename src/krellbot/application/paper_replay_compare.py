@@ -271,6 +271,14 @@ CODE_TEXT: dict[str, str] = {
     "open_orders_unread": "The venue listed an open order that could not be read, so orders that could clash were held.",
     "plan_refused": "This run cannot follow its recurring plan, so the plan's buy was held.",
     "protection_mismatch": "The run's protective stop did not match what it holds, so its buys and profit sales were held.",
+    "strategy_file_unreadable": (
+        "The strategy file was missing or could not be read, so new buys were held. Exits and the stop "
+        "followed the rules the run started with: an edit made to the file before it was lost no longer applied."
+    ),
+    "strategy_rules_unavailable": (
+        "The strategy file and the copy of the rules the run started with could not be read, so no market "
+        "prices were read for this run: new buys were held, and its stop could not be checked until the file was back."
+    ),
     "profit_price_not_met": "The price was below the plan's profit target when the sale was placed, so it was refused.",
     # Cash and the market's minimums.
     "insufficient_cash": "The cash this run may use was below the market's smallest order, so no buy was sized.",
@@ -315,6 +323,8 @@ FIELD_CODES: dict[str, frozenset[str]] = {
             OWNERSHIP_AMBIGUOUS,
             "open_orders_unread",
             "plan_refused",
+            "strategy_file_unreadable",
+            "strategy_rules_unavailable",
             # The venue's refusals.
             "insufficient_funds",
             "order_minimum_not_met",
