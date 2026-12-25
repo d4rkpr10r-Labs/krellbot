@@ -1322,6 +1322,70 @@ function readSweepOptimizer(
 }
 
 /**
+ * Whether a Bayesian search's trials and views agree with the search, beyond
+ * what readSweepOptimizer checks of its record. Its best, if any, is at the
+ * first cost scenario, the one whose scores steer it, and a neighbour names a
+ * trial only at the best's scenario. Each cost scenario's best is at that
+ * scenario, listed at that scenario's own costs. Each trial is listed at its
+ * cost scenario's costs, `null` where the scenario names none, and its run
+ * record, where the scenario names a fee or slippage, names no other: a
+ * scenario that names none runs at the engine's defaults, which the record
+ * names. Each trial names a trial id no other trial names. A trial's run
+ * record, when it has one, never asked to confirm and carries no reveal: the
+ * search runs no confirmation, and its trials' development labels are derived
+ * from those records (research/run_label.py). These are what the server
+ * writes (research_sweep.py: plan_trials, select, neighbour_view,
+ * best_by_cost_scenario).
+ */
+function searchTrialsAgree(
+  selectionScenario: unknown,
+  scenarios: ResearchSweepScenario[],
+  trials: ResearchSweepTrial[],
+  entries: readonly unknown[],
+  best: ResearchSweepRef | null,
+  neighbours: ResearchSweepNeighbour[],
+  bestByScenario: Array<ResearchSweepScenario & { best: ResearchSweepRef | null }>,
+): boolean {
+  if (
+    selectionScenario !== 0 ||
+    (best !== null && best.cost_scenario !== 0) ||
+    !neighbours.every((entry) =>
+      [entry.lower, entry.higher].every(
+        (side) => side === null || (best !== null && side.cost_scenario === best.cost_scenario),
+      ),
+    ) ||
+    !bestByScenario.every(
+      (row, index) =>
+        scenarios[index] !== undefined &&
+        row.fee_bps === scenarios[index].fee_bps &&
+        row.slippage_bps === scenarios[index].slippage_bps &&
+        (row.best === null || row.best.cost_scenario === index),
+    ) ||
+    new Set(trials.map((trial) => trial.trial_id)).size !== trials.length
+  ) {
+    return false;
+  }
+  return trials.every((trial, position) => {
+    const scenario = scenarios[trial.cost_scenario];
+    const run = (entries[position] as Record<string, unknown>).run;
+    if (scenario === undefined || trial.fee_bps !== scenario.fee_bps || trial.slippage_bps !== scenario.slippage_bps) {
+      return false;
+    }
+    if (!isRecord(run)) {
+      return true;
+    }
+    const inputs: Record<string, unknown> = isRecord(run.inputs) ? run.inputs : {};
+    const ranAt = (named: number | null, input: unknown) => named === null || typeof input !== "number" || input === named;
+    return (
+      ranAt(scenario.fee_bps, inputs.fee_bps) &&
+      ranAt(scenario.slippage_bps, inputs.slippage_bps) &&
+      !(isRecord(run.request) && run.request.confirmation === true) &&
+      (run.holdout_reveal === undefined || run.holdout_reveal === null)
+    );
+  });
+}
+
+/**
  * Validate a sweep body (`GET /api/v1/jobs/{id}/sweep`). A malformed trial,
  * scenario or view makes the whole sweep unavailable rather than a table
  * that invents or drops a trial.
@@ -1418,6 +1482,12 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
   }
   const holdout = readSweepHoldout(s.holdout, metric);
   if (holdout === undefined) {
+    return null;
+  }
+  if (
+    s.optimizer !== undefined &&
+    !searchTrialsAgree(selection.cost_scenario, scenarios, trials, s.trials, best, neighbours, bestByScenario)
+  ) {
     return null;
   }
   const optimizer =

@@ -562,6 +562,23 @@ the budget runs each of them once.
   has no trial. A small budget can miss the best variant of the grid. Omit
   `optimizer` to run every variant and score the locked holdout once.
 
+Research shows a search's result only when it agrees with how a search
+runs (`frontend/src/features/research/client.ts`); otherwise the whole
+result is unavailable rather than a table that could mislead. Among what it
+checks: each proposal's prior-score count is the earlier proposals whose
+first-scenario trial succeeded with a score, and its figures are at the
+fixed scale above, with an uncertainty from 0 to 1. Its holdout entry,
+written when the search ends, is one of those above, with no score, run or
+reveal. The best, if any, is at the first cost scenario, and a neighbour
+names a trial only at the best's scenario. Each cost scenario's best is at
+that scenario, listed at that scenario's own costs. Each trial is listed at
+its cost scenario's fee and slippage. Where the scenario names a fee or a
+slippage, the trial's run record names no other; where it names none, the
+trial runs at the engine's default, which its record may name. No two
+trials share a trial id, no trial is labelled a confirmation, and no
+trial's run record asked to confirm or carries a reveal. **Load sweep**
+reads the same job again and never sends another search.
+
 ## Walk-forward evaluation
 
 A walk-forward (`research.walk_forward`, in Research under Advanced, beside
