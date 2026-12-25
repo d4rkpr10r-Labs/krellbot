@@ -319,6 +319,8 @@ export type PriceWithTradesChartProps = {
   fillOverlay?: FillOverlay;
   /** Show or hide the fill overlay. Without it the chart says how to ask for fills. */
   onToggleFills?: () => void;
+  /** The selected trace row. Once another row is selected, the opened-bar status clears. */
+  selectedIndex?: number;
 };
 
 const SOURCE_ORDER: Record<ChartMarker["source"], number> = { "trace.target": 0, "receipt.trades": 1, fills: 2 };
@@ -340,8 +342,9 @@ function fillStatus(overlay: FillOverlay, fills: FillPlacement | undefined): str
     fills.unmatched ? `${fills.unmatched} with no matching numeric bar time` : "",
     fills.unreadable ? `${fills.unreadable} with an unreadable price or side` : "",
   ].filter(Boolean);
-  return `Showing ${fills.markers.length} of ${plural(fills.total, "simulated fill")}.` +
-    (missing.length ? ` Not drawn: ${missing.join(", ")}.` : "");
+  // The whole run, whatever the zoom: how many legs have a square somewhere.
+  return `${fills.markers.length} of ${plural(fills.total, "simulated fill")} can be drawn.` +
+    (missing.length ? ` Cannot be drawn: ${missing.join(", ")}.` : "");
 }
 
 function titleFor(marker: ChartMarker): string {
@@ -372,6 +375,7 @@ export function PriceWithTradesChart({
   onOpenBar,
   fillOverlay = "off",
   onToggleFills,
+  selectedIndex,
 }: PriceWithTradesChartProps): JSX.Element {
   // Without a controlled range the chart keeps its own, for this series only.
   const [own, setOwn] = useState<{ series: PricePoint[] | null; range: VisibleRange | null } | null>(null);
@@ -414,12 +418,18 @@ export function PriceWithTradesChart({
     setPicked({ series, key: markerKey(marker), index: marker.index });
   }, [series]);
   // Said politely once a marker opens its row; focus stays in the chart.
-  const [opened, setOpened] = useState<{ series: PricePoint[] | null; text: string } | null>(null);
+  // Each open adds a new node, so the same words are read again.
+  const [opened, setOpened] = useState<
+    { series: PricePoint[] | null; index: number; text: string; count: number } | null
+  >(null);
   const open = useCallback((marker: ChartMarker) => {
     pick(marker);
-    setOpened({ series, text: `Bar ${marker.index} opened in the trace list: ${titleFor(marker)}.` });
+    const text = `Bar ${marker.index} opened in the trace list: ${titleFor(marker)}.`;
+    setOpened(prev => ({ series, index: marker.index, text, count: (prev?.count ?? 0) + 1 }));
     onOpenBar?.(marker.index);
   }, [pick, series, onOpenBar]);
+  const announced = opened !== null && opened.series === series &&
+    (selectedIndex === undefined || selectedIndex === opened.index) ? opened : null;
   const interactive = onOpenBar !== undefined;
   const drawnFills = fills !== undefined && fills.markers.length > 0;
   const zoomed = startIndex !== 0 || endIndex !== last;
@@ -518,7 +528,7 @@ export function PriceWithTradesChart({
                 </>
               ) : null}
               <span className="kbot-research__price-window" role="status" data-testid="research-price-opened">
-                {opened?.series === series ? opened.text : ""}
+                {announced ? <span key={announced.count}>{announced.text}</span> : null}
               </span>
             </div>
           ) : null}
@@ -602,18 +612,21 @@ function PriceWithTradesSvg({
 }): JSX.Element {
   const plotWidth = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
   const plotHeight = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
-  // The plot spans the closes in view and any fill price drawn.
-  let min = Infinity;
-  let max = -Infinity;
+  // The plot spans the closes in view and any fill price drawn. Loops, not
+  // spread arguments: a long history with fills passes the engine's limit.
+  let rawMin = Infinity;
+  let rawMax = -Infinity;
   for (const point of series) {
-    if (point.close < min) min = point.close;
-    if (point.close > max) max = point.close;
+    if (point.close < rawMin) rawMin = point.close;
+    if (point.close > rawMax) rawMax = point.close;
   }
   for (const marker of markers) {
     if (marker.source !== "fills") continue;
-    if (marker.close < min) min = marker.close;
-    if (marker.close > max) max = marker.close;
+    if (marker.close < rawMin) rawMin = marker.close;
+    if (marker.close > rawMax) rawMax = marker.close;
   }
+  let min = rawMin;
+  let max = rawMax;
   if (min === max) {
     min -= 1;
     max += 1;
@@ -636,12 +649,10 @@ function PriceWithTradesSvg({
       .join(" ");
     const yTicks = [max, (max + min) / 2, min];
     // Labelled to the precision the step between ticks needs, no more (M39.41),
-    // over every price drawn: the closes and any fill.
-    const tickPlaces = axisDecimals(
-      series.map((point) => point.close)
-        .concat(markers.filter((marker) => marker.source === "fills").map((marker) => marker.close)),
-      yTicks,
-    );
+    // over every price drawn: the closes and any fill. axisDecimals reads only
+    // whether those prices are all equal and, if so, that one price, so the
+    // lowest and highest stand for them all.
+    const tickPlaces = axisDecimals(rawMin === rawMax ? [rawMin] : [rawMin, rawMax], yTicks);
     const signalBars = new Set(markers.filter(m => m.source === "trace.target" && !m.indexOnly).map(m => m.barTs));
     const isShared = (m: ChartMarker) => m.source === "fills"
       ? m.leg.is_stop
@@ -750,7 +761,7 @@ function PriceWithTradesSvg({
       </>
     );
     // xAt and yAt follow from these inputs.
-  }, [series, markers, open, min, max, range, plotWidth, plotHeight]);
+  }, [series, markers, open, rawMin, rawMax, min, max, range, plotWidth, plotHeight]);
 
   const entries = markers.filter((marker) => marker.source === "trace.target" && marker.side === "buy").length;
   const exits = markers.filter((marker) => marker.source === "trace.target" && marker.side === "sell").length;

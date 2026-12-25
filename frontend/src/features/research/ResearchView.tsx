@@ -2468,7 +2468,8 @@ const ResultCharts = memo(function ResultCharts({
   visibleRange,
   onVisibleRangeChange,
   onOpenBar,
-}: Pick<ResultPanelProps, "receipt" | "trace"> & {
+  selectedIndex,
+}: Pick<ResultPanelProps, "receipt" | "trace" | "selectedIndex"> & {
   priceSeries: PricePoint[] | null;
   byBar: Record<string, FillLeg[]> | undefined;
   fillOverlay: FillOverlay;
@@ -2493,6 +2494,7 @@ const ResultCharts = memo(function ResultCharts({
         visibleRange={visibleRange}
         onVisibleRangeChange={onVisibleRangeChange}
         onOpenBar={onOpenBar}
+        selectedIndex={selectedIndex}
       />
     </>
   );
@@ -2864,6 +2866,7 @@ function ResultPanel({
         visibleRange={visible}
         onVisibleRangeChange={changeRange}
         onOpenBar={openBar}
+        selectedIndex={selectedIndex}
       />
       <div className="kbot-research__trace" data-testid="research-trace">
         <div className="kbot-research__trace-head">

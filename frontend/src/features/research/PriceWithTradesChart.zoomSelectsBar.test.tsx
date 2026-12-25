@@ -251,3 +251,18 @@ it("keeps drawn nodes bounded on several thousand bars while the slider reaches 
   expect(small.nodes).toBeLessThan(1_500);
   expect(large.nodes).toBeLessThanOrEqual(small.nodes);
 });
+
+it("draws 100,000 bars with a simulated fill on every bar and labels the axis without exhausting the stack", () => {
+  // 100,000 closes and 100,000 fill prices: far more values than one call may take as arguments.
+  const length = 100_000;
+  const trace = Array.from({ length }, (_, i) => ({ bar_ts: 1_000_000 + i * 60_000, input: { close: 100 + (i % 13) * 0.25 } }));
+  const byBar = Object.fromEntries(trace.map((bar, i) => [String(bar.bar_ts), [leg(i % 2 ? "sell" : "buy", "100.5", "1")]]));
+  const series = readPriceSeries(trace);
+  render(<PriceWithTradesChart series={series} markers={[]} fills={placeFills(trace, byBar)} />);
+  expect(screen.getByRole("img").getAttribute("aria-label")).toBe(
+    "Price and signals, 100000 bars, 0 entry signals, 0 exit signals, 0 receipt markers, 100000 simulated fills",
+  );
+  // Closes span 100 to 103, so the ticks step by 1.5.
+  expect([...document.querySelectorAll(".kbot-research__price-trades-tick")].map(tick => tick.textContent))
+    .toEqual(["103.0", "101.5", "100.0"]);
+});

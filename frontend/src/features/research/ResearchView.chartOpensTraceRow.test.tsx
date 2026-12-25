@@ -174,8 +174,13 @@ it("draws no square for fills on a time that repeats in the trace, and says how 
   fireEvent.click(await screen.findByTestId("research-price-trade-marker-buy"));
   expect(await screen.findByTestId("research-price-fill-buy")).toBeDefined();
   expect(screen.queryByTestId("research-price-fill-sell")).toBeNull();
-  const status = await screen.findByText("Showing 1 of 2 simulated fills. Not drawn: 1 on a repeated bar time.");
+  const said = "1 of 2 simulated fills can be drawn. Cannot be drawn: 1 on a repeated bar time.";
+  const status = await screen.findByText(said);
   expect(status.getAttribute("role")).toBe("status");
+  // A zoom that hides the square leaves the count true: it says what can be drawn, not what is in view.
+  fireEvent.change(screen.getByRole("slider", { name: "Start bar" }), { target: { value: "2" } });
+  expect(screen.queryByTestId("research-price-fill-buy")).toBeNull();
+  expect(status.textContent).toBe(said);
 });
 
 it("says a run has no simulated fills only when its fills read is empty, and counts fills it cannot place", async () => {
@@ -184,7 +189,7 @@ it("says a run has no simulated fills only when its fills read is empty, and cou
   render(<ResearchView client={storedClient(textTimes, async () => ({ fills: fourBarFills }))} openedJob={{ id: "text" }} />);
   fireEvent.click(await screen.findByTestId("research-price-trade-marker-buy"));
   expect(await screen.findByText(
-    "Showing 0 of 2 simulated fills. Not drawn: 2 with no matching numeric bar time.",
+    "0 of 2 simulated fills can be drawn. Cannot be drawn: 2 with no matching numeric bar time.",
   )).toBeDefined();
   expect(screen.queryByText("No simulated fills in this run.")).toBeNull();
   cleanup();
@@ -230,4 +235,21 @@ it("lists price chart bars in the result details only while the chart can draw",
   await screen.findByTestId("research-trace-scroll");
   expect(screen.getByTestId("research-price-with-trades-unavailable")).toBeDefined();
   expect(screen.queryByTestId("research-result-context-zoom")).toBeNull();
+});
+
+it("announces each chart open, the same marker again included, and clears it when the list selects another row", async () => {
+  render(<ResearchView client={storedClient(fourBars)} openedJob={{ id: "announce" }} />);
+  const list = await screen.findByTestId("research-trace-scroll");
+  const status = screen.getByTestId("research-price-opened");
+  const exit = screen.getByTestId("research-price-trade-marker-sell");
+  fireEvent.click(exit);
+  expect(status.textContent).toBe("Bar 2 opened in the trace list: Exit signal.");
+  const first = status.firstElementChild;
+  expect(first).not.toBeNull();
+  // The same words again arrive as new content, so a screen reader reads them again.
+  fireEvent.click(exit);
+  expect(status.textContent).toBe("Bar 2 opened in the trace list: Exit signal.");
+  expect(status.firstElementChild).not.toBe(first);
+  fireEvent.click(within(list).getByRole("button", { name: "4000" }));
+  expect(status.textContent).toBe("");
 });
