@@ -658,12 +658,15 @@ export function Editor({
     lastSummary !== null && lastSummary.state === "validated" && !planOnly;
   const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
   const execution = lastSummary?.pack.execution;
-  const gridRevision = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
-    execution && typeof execution === "object" && "grid" in execution ? lastSummary.revision_id : null;
+  // A validated grid or basket replays in its own panel while the saved revision is what the editor shows.
+  const replayKind = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
+    execution && typeof execution === "object"
+    ? "grid" in execution ? "grid" : "basket" in execution ? "basket" : null
+    : null;
   const hasDraft = rawJson.trim() !== "";
   const nextStep = !hasDraft && !lastSummary ? "create"
     : !lastSummary || editedSinceSave ? "save"
-    : gridRevision ? "grid" : canOpenInRun ? "run" : "validate";
+    : replayKind ? "replay" : canOpenInRun ? "run" : "validate";
 
   const handleOpenInRun = (): void => {
     if (!canOpenInRun || !lastSummary) {
@@ -1015,8 +1018,10 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
-                {gridRevision
+                {replayKind === "grid"
                   ? "Replay this saved grid against closed bars or a recorded book."
+                  : replayKind === "basket"
+                  ? "Replay this saved basket on recorded bars of all its markets. A basket cannot open in Run or be backtested."
                   : planOnly
                   ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
                   : isPlan && canOpenInRun
@@ -1025,7 +1030,10 @@ export function Editor({
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
               </p>
-              {gridRevision && <GridReplay key={gridRevision} revision={gridRevision} />}
+              {replayKind && lastSummary && (
+                <GridReplay key={replayKind + lastSummary.revision_id} revision={lastSummary.revision_id}
+                  kind={replayKind} plan={lastSummary.pack} />
+              )}
               <div className="kbot-strategy-editor__actions">
                 <button
                   type="button"

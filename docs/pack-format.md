@@ -47,8 +47,8 @@ the run holds a position bought before it.
   Its targets total exactly 100. Its only risk rules are the account cap
   and a percentage stop: no ATR stop and no protections. A basket cannot
   combine with a schedule, the limit model, time exits, take profits, a
-  trailing stop or a grid. Only the library replay runs it. It cannot be
-  armed or backtested, so it stays inspection-only.
+  trailing stop or a grid. Only its own replay runs it, from Strategies. It
+  cannot be armed or backtested, so it stays inspection-only.
 - For [grid replay](grid-replay.md), pair two or more GTC limit entries with
   `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
   cannot combine with a schedule or independent profit and trailing rules.

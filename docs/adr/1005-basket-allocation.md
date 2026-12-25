@@ -37,10 +37,10 @@ the caller. The ledger never rounds: a replay that needs more digits is
 refused. Prices, rounding, stops and freezes can leave the portfolio
 outside the band at the close, and the result says so. No executable size
 is inferred. The replay cannot arm, share a forward wallet or write to an
-account. At most 100,000 fills bound one call. It is a library function:
-no route, screen or command calls it yet. Only verified 1.1 basket fields
-enter it, and every other engine refuses a basket as it refuses any 1.1
-plan.
+account. At most 100,000 fills bound one call. Strategies replays a saved,
+validated basket through the local basket-replay route; no command calls
+it. Only verified 1.1 basket fields enter it, and every other engine
+refuses a basket as it refuses any 1.1 plan.
 
 **Reversal** Remove the engine. Keep the schema field, the arming refusal
 and prior receipts readable. Change future execution assumptions under a
