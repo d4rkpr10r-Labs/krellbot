@@ -14,7 +14,7 @@ it("points from the one-position examples to scheduled plans and keeps grid and 
   render(<ModePackPicker onPick={vi.fn()} loadModes={async () => ({ schema_version: "1", modes })} />);
   await screen.findByTestId("studio-mode-pack-mode-dca");
   expect(screen.getByText(/^Each example trades one position\./).textContent).toBe(
-    "Each example trades one position. Recurring buys and partial profit sales need a validated 1.1 plan " +
-      "with a budget schedule, which opens in Run. Grid and basket plans do not open in Run.",
+    "Each example trades one position. Recurring buys and partial profit sales need a 1.1 plan with a " +
+      "budget schedule. Validate it in Strategies to see whether it opens in Run. Grid and basket plans do not open in Run.",
   );
 });

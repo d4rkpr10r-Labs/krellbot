@@ -170,7 +170,7 @@ function recurringPlanHint(pack: Pack | undefined): string {
 
 /**
  * The numbers a validated scheduled plan runs with, as the paper engine reads
- * them (docs/trading-modes.md): cadence, installment and entry weights, cap,
+ * them (docs/trading-modes.md): cadence, installment and entry weights, cap per arm,
  * profit targets and trail. Amounts stay the plan's own decimal text.
  */
 function recurringPlanTerms(pack: Pack | undefined): string | null {
@@ -187,11 +187,11 @@ function recurringPlanTerms(pack: Pack | undefined): string | null {
     (row) => `${percent(fields(row).weight_bps)} at ${percent(fields(row).gain_bps)}`,
   );
   return [
-    bars === 1 ? "Buy due every bar" : `Buy due every ${bars} bars`,
+    `Buy due every ${bars === 1 ? "bar" : `${bars} bars`}, only while the entry rule holds`,
     weights.length > 1
-      ? `Up to ${installment} quote units a cycle, split ${weights.join(" then ")}`
+      ? `Each buy takes the next share of ${installment} quote units in turn: ${weights.join(", ")}`
       : `Up to ${installment} quote units a buy`,
-    `At most ${cap} quote units in total`,
+    `At most ${cap} quote units per start`,
     sales.length
       ? `Sells ${sales.slice(0, -1).join(", ")}${sales.length > 1 ? " and " : ""}${sales[sales.length - 1]} ` +
         "above the average buy price"

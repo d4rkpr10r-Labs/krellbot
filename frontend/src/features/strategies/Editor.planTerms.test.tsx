@@ -38,7 +38,7 @@ async function validate(execution: Record<string, unknown>, runnable = true) {
 it("lists a scheduled plan's cadence, installment and cap, and no sale it lacks", async () => {
   const client = await validate({ entries: [market], budget_schedule: schedule });
   expect(screen.getByTestId("editor-plan-terms").textContent).toBe(
-    "Buy due every 3 bars · Up to 20 quote units a buy · At most 100 quote units in total",
+    "Buy due every 3 bars, only while the entry rule holds · Up to 20 quote units a buy · At most 100 quote units per start",
   );
   expect(client.arm).not.toHaveBeenCalled();
 });
@@ -55,7 +55,8 @@ it("lists entry weights, profit targets and the trail in plan order", async () =
     trailing_stop_bps: 250,
   });
   expect(screen.getByTestId("editor-plan-terms").textContent).toBe(
-    "Buy due every bar · Up to 100 quote units a cycle, split 40% then 60% · At most 250.5 quote units in total · " +
+    "Buy due every bar, only while the entry rule holds · Each buy takes the next share of 100 quote units in turn: 40%, 60% · " +
+      "At most 250.5 quote units per start · " +
       "Sells 20% at 5%, 30% at 10% and 50% at 12.5% above the average buy price · Trailing stop 2.5%",
   );
 });
@@ -77,4 +78,5 @@ it("does not call a reopened scheduled plan inspection only before it is validat
     "Spot plan 1.1. Validate to check whether the paper engine supports every instruction.",
   );
   expect(screen.queryByText(/inspection only/i)).toBeNull();
+  expect(screen.queryByTestId("editor-plan-terms")).toBeNull();
 });

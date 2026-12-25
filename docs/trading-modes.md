@@ -13,19 +13,20 @@ See also: [Pack format](pack-format.md).
 | Behaviour | What to validate in Strategies | Where it runs |
 | --- | --- | --- |
 | One buy while flat, held until the exit or stop | A v1 pack, such as a built-in example | Run, or a backtest in Research |
-| Recurring buys | A 1.1 plan with `execution.budget_schedule` | Scheduled paper in Run |
+| Recurring buys | A 1.1 plan with `execution.budget_schedule` and market `entries` | Scheduled paper in Run |
 | Weighted entries, profit sales or a trailing stop | The same plan with several `entries`, `take_profits` or `trailing_stop_bps` | Scheduled paper in Run |
 | Limit buys or a time exit | The same plan with limit entries and `limit_model`, or `time_exit_bars` | Scheduled paper in Run |
 | Grid ladder | A 1.1 plan with `execution.grid` | [Grid replay](grid-replay.md) in Strategies |
 | Basket rebalance | A 1.1 plan with `execution.basket` | [Basket replay](basket-replay.md) only |
 
-Run cannot open a grid or basket plan, and Research backtests no 1.1 plan.
-A replay starts from the recording's cash and places no paper orders. A 1.1
-plan that validates but fits no row is inspection only: Strategies says so
-after validation, and Run cannot open it. Before Run, Strategies lists a
-scheduled plan's cadence, installment, cap, entry weights, profit targets and
-trail. A stored label never changes what runs, and a v1 pack's `mode` object
-is metadata only.
+Run cannot open a grid or basket plan, and Research backtests no 1.1 plan. A
+replay starts from the recording's cash and places no paper orders. A 1.1 plan
+that validates but fits no row, such as a scheduled limit without
+`limit_model`, is inspection only: Strategies says so after validation, and Run
+cannot open it. Before Run, Strategies lists a scheduled plan's cadence,
+installment, cap, entry weights, profit targets and trail. A due buy is placed
+only while the entry rule holds, and the cap applies to each start. A stored
+label never changes what runs, and a v1 pack's `mode` object is metadata only.
 
 ## Names in Studio
 
