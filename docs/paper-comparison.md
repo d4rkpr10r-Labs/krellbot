@@ -138,7 +138,11 @@ starts there.
 
 A stop fill also offers **Stop crossed on bar N**, the candle that
 reached the trigger, and **Stop set on bar N**. For paper that is the
-latest recorded raise, and only if it left exactly that trigger. For
+latest recorded raise, and only if it left exactly that trigger. A tick
+that decided to exit, sold or not, ends the search: the paper exit
+cancels the stop before it sends, and the journal does not say whether
+that cancel ran. So does a tick that found the stop missing and put one
+back, or tried to: the journal records that order, never its level. For
 the replay it is the entry decision, since the replay keeps its entry
 stop. When the evidence cannot say, the marker reads "Bar that crossed
 the stop unavailable" or "Bar that set the stop unavailable". A tick
@@ -164,7 +168,10 @@ fills `trigger` and `trigger_bar_ts`. A stop change adds `from` and
 `to`, and a refusal `text`. The newest-1,000 view carries neither.
 
 A raise is kept in the same local file as `paper.modeled_px`, as an
-optional `stop_change` in its version 1 record. A reader without it, as
+optional `stop_change` in its version 1 record, when both levels fit in
+14 integer digits and 18 places, as every price a venue's price step
+gives does. A damaged wallet level keeps no stop change, and the tick
+and the record's other fields are unaffected. A reader without it, as
 after a rollback, still verifies the file and reads the other fields.
 Ticks written before raises were kept, and a missing or malformed file,
 show no stop change. The journal and the wallet are unchanged.

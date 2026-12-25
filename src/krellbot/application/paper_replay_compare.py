@@ -562,6 +562,17 @@ def _paper_hold(paper: _PaperBar) -> tuple[str, str] | None:
     return None
 
 
+def _stop_missing(paper: _PaperBar | None) -> bool:
+    """Whether a readable tick journaled that it found the stop missing or could not confirm one placed.
+
+    ``no_double_order`` is set only when the tick's repair sent a new stop (``entry_coid`` names it),
+    and ``ensure_stop_failed`` when a repair or an entry's stop failed. Neither records a level.
+    """
+    if paper is None or paper.unreadable is not None:
+        return False
+    return paper.detail.get("no_double_order") is True or paper.detail.get("ensure_stop_failed") is True
+
+
 # ---- the replay side ---------------------------------------------------------------
 
 
@@ -1335,6 +1346,7 @@ def project_replay_compare(
     inside = {ts for ts in replayed if window[0] <= ts <= window[1]}
     rows = []
     refusals: list[list[dict]] = []
+    missing: list[bool] = []
     for bar_ts in sorted(set(ticks) | inside):
         paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if bar_ts in ticks else None
         if paper is not None and paper.unreadable is None:
@@ -1357,6 +1369,7 @@ def project_replay_compare(
             row["paper"]["stop_change"] = detail.get("stop_change")
         if page is not None:
             refusals.append(_refusals(paper, replay))
+            missing.append(_stop_missing(paper))
         rows.append(row)
     _publish_rows(body, rows, page)
     if page is not None:
@@ -1371,7 +1384,7 @@ def project_replay_compare(
         }
         listed = {row["bar_ts"]: row for row in body["bars"]}
         first = body["comparison"]["page"]["start"]
-        attach_markers(rows, refusals, first, first + len(body["bars"]))
+        attach_markers(rows, refusals, missing, first, first + len(body["bars"]))
         for stamp, row in listed.items():
             row["input"] = None
             if row["paper"] is not None:

@@ -11,6 +11,7 @@ import pytest
 
 from krellbot import journal
 from krellbot.application.paper_replay_compare import project_replay_compare
+from krellbot.run import coid_for
 from krellbot.storage import paper_tick_evidence
 from tests.test_comparison_attribution import _read
 from tests.test_paper_vs_replay_attribution import (
@@ -21,8 +22,10 @@ from tests.test_paper_vs_replay_attribution import (
     _eth_engine_run,
     _flat_until_entry,
     _journal,
+    _stop_fill,
     _store_dataset,
     _tick,
+    _write_wallet,
 )
 
 pytestmark = pytest.mark.usefixtures("fresh_keyring")
@@ -109,6 +112,121 @@ def test_a_stop_fill_without_a_recorded_raise_keeps_its_trigger_and_names_no_set
     assert (fired["trigger"], fired["crossed_index"], fired["stop_set_index"]) == ("3403.11", 10, None)
     # The rest of each record still reads: the bar-4 buy keeps its recorded order.
     assert _markers(body, 4, "paper", "intent")
+
+
+def _coid(arm, index: int, intent: str) -> str:
+    return coid_for(
+        pack_id=arm.pack_id,
+        pack_version=arm.pack_version,
+        venue="coinbase",
+        pair="ETH-USD",
+        bar_ts=J10_BARS[index],
+        intent=intent,
+    )
+
+
+def _stopped_after(home: Path, arm, *between: dict, raises: dict[int, dict], fill_index: int, trigger: str) -> dict:
+    """Long from bar 4's buy, bar 5, the ticks ``between``, then a stop fill at ``trigger``.
+
+    ``raises`` gives each bar whose tick kept a stop change, as the engine's own evidence file would.
+    Returns the paper stop fill's marker.
+    """
+    _store_dataset(home, J10_ROWS)
+    fill_id = f"stop-ETH-USD-{J10_BARS[fill_index]}"
+    _journal(
+        home,
+        *[_tick(arm, i, J10_SIGNALS[i]) for i in range(4)],
+        _tick(arm, 4, "entry", entry_qty="0.1", owned_qty_after="0.1", entry_coid=_coid(arm, 4, "entry")),
+        _tick(arm, 5, "entry", owned_qty_after="0.1"),
+        *between,
+        _tick(arm, fill_index, "entry", stop_qty="0.1", stop_fill_ids=[fill_id], owned_qty_after="0"),
+    )
+    _write_wallet(home, [_stop_fill(fill_id, "2990", trigger)])
+    ticks = {record["bar_ts"]: record for record in journal.read_records_lenient(home) if record["kind"] == "tick"}
+    for index, change in raises.items():
+        tick = ticks[J10_BARS[index]]
+        paper_tick_evidence.save(home, tick, arm.pack_sha256, blocked=False, reference=None, stop_change=change)
+    (fired,) = _markers(_read(home), fill_index, "paper", "fill")
+    assert (fired["trigger"], fired["crossed_index"]) == (trigger, fill_index)
+    return fired
+
+
+def _exit_refused(arm, index: int) -> dict:
+    """An exit the store refused after the paper exit had cancelled the stop: nothing sold, no stop left."""
+    return _tick(arm, index, "exit", owned_qty_after="0.1", intent_refused="store_busy")
+
+
+def _stop_put_back(arm, index: int) -> dict:
+    """A tick that found the stop missing and placed a new one, as the journal records it."""
+    return _tick(arm, index, "entry", owned_qty_after="0.1", no_double_order=True, entry_coid=_coid(arm, index, "stop"))
+
+
+def test_a_stop_set_before_an_exit_that_cancelled_it_and_a_tick_that_put_it_back_names_no_setter(home: Path) -> None:
+    """Bar 5 raised to 3000 an order bar 6 cancelled. The order bar 7 put back fired, at a level never recorded."""
+    arm = _arm_eth(home)
+    fired = _stopped_after(
+        home,
+        arm,
+        _exit_refused(arm, 6),
+        _stop_put_back(arm, 7),
+        raises={5: {"from": "2900", "to": "3000"}},
+        fill_index=8,
+        trigger="3000",
+    )
+    assert fired["stop_set_index"] is None
+
+
+def test_a_stop_fill_after_an_exit_decision_names_no_setter_from_before_it(home: Path) -> None:
+    """The paper exit cancels the stop before it sends, and the journal does not say whether that cancel ran."""
+    arm = _arm_eth(home)
+    fired = _stopped_after(
+        home,
+        arm,
+        _exit_refused(arm, 6),
+        _tick(arm, 7, "entry", owned_qty_after="0.1"),
+        raises={5: {"from": "2900", "to": "3000"}},
+        fill_index=8,
+        trigger="3000",
+    )
+    assert fired["stop_set_index"] is None
+
+
+@pytest.mark.parametrize("placed", [True, False], ids=["put-back", "put-back-not-confirmed"])
+def test_a_stop_that_was_put_back_names_no_setter_unless_a_later_kept_raise_left_its_trigger(
+    home: Path, placed: bool
+) -> None:
+    """The journal records that bar 7 found the stop missing and placed one, or tried to: never at which level."""
+    arm = _arm_eth(home)
+    missing = (
+        _stop_put_back(arm, 7)
+        if placed
+        else _tick(arm, 7, "entry", owned_qty_after="0.1", ensure_stop_failed=True, intent_refused="store_busy")
+    )
+    fired = _stopped_after(
+        home,
+        arm,
+        _tick(arm, 6, "entry", owned_qty_after="0.1"),
+        missing,
+        raises={5: {"from": "2900", "to": "3000"}},
+        fill_index=8,
+        trigger="3000",
+    )
+    assert fired["stop_set_index"] is None
+
+
+def test_a_raise_kept_after_a_stop_was_put_back_names_the_raise(home: Path) -> None:
+    arm = _arm_eth(home)
+    fired = _stopped_after(
+        home,
+        arm,
+        _exit_refused(arm, 6),
+        _stop_put_back(arm, 7),
+        _tick(arm, 8, "entry", owned_qty_after="0.1"),
+        raises={5: {"from": "2900", "to": "3000"}, 8: {"from": "2950", "to": "3050"}},
+        fill_index=9,
+        trigger="3050",
+    )
+    assert fired["stop_set_index"] == 8
 
 
 def test_a_tick_that_cannot_be_read_as_one_evaluation_carries_no_paper_marker(home: Path) -> None:

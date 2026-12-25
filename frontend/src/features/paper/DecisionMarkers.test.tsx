@@ -78,3 +78,9 @@ it("tells no markers apart from markers the answer does not carry", () => {
   expect(screen.getByText("Decision markers unavailable.")).toBeDefined();
   expect(screen.queryByRole("list")).toBeNull();
 });
+
+it("heads its section one level below the comparison panel's heading, beside the inspected bar's", () => {
+  render(<DecisionMarkers start={9} active={10} open={vi.fn()} bars={bars(9, { 10: [gapStop] })} />);
+  const section = screen.getByRole("region", { name: "Decision markers" });
+  expect(within(section).getByRole("heading", { level: 4, name: "Decision markers" })).toBeDefined();
+});

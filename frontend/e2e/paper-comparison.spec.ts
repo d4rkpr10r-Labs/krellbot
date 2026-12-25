@@ -89,7 +89,8 @@ test("Decision markers trace the gap-open stop to its crossing bar and the raise
   await page.keyboard.press("Enter");
   await expect(panel.getByRole("heading", { name: "Bar 10 · Decisions differ" })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
-  expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  // The bar track scrolls inside the panel: the page itself never scrolls sideways.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const target = await markers.getByRole("button", { name: "Stop set on bar 9" }).boundingBox();
   expect(target!.height).toBeGreaterThanOrEqual(44);
   journey.assertGuards();

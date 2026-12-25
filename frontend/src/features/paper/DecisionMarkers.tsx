@@ -90,7 +90,7 @@ export function DecisionMarkers({ bars, start, active, open }: Props) {
     })}
   </ol>;
   return <section aria-label="Decision markers">
-    <h5>Decision markers</h5>
+    <h4>Decision markers</h4>
     <p>Open a marker to inspect its input bar and rule. Each bar shows when its candle opened, in this
       browser&apos;s time zone. Paper fills sit on the tick that accounted them, replay fills on the bar the
       backtest executed them.</p>

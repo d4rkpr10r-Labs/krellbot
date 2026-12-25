@@ -24,17 +24,17 @@ def _readable(paper: dict | None) -> bool:
     return paper is not None and paper["position"] is not None
 
 
-def _paper_setter(rows: list[dict], index: int, trigger: str | None) -> int | None:
-    """The row whose recorded raise left the trigger a paper stop fill on row ``index`` fired at.
+def _paper_raise(rows: list[dict], index: int, missing: list[bool]) -> tuple[int, Decimal] | None:
+    """The latest recorded raise a paper stop that fired on row ``index`` can still have rested at: its row and level.
 
     A tick fills stops before it decides, so its own raise comes after and the walk starts one row
-    back. The latest raise found must have left exactly ``trigger``. A buy, a sale or an earlier stop
-    fill ends the walk, since before it the stop belonged to another position or to its entry, and so
-    does a tick that cannot be read. A raise no evidence kept, from a tick written before raises were
-    recorded, left a higher stop than any recorded before it, so the match fails and none is named.
+    back. The walk ends with no raise at a buy, a sale or an earlier stop fill, since before it the
+    stop belonged to another position or to its entry. It ends at a tick that decided to exit, sold or
+    not: the paper exit cancels the stop before it sends, and the journal does not say whether that
+    cancel ran. It ends at a tick that found the stop missing (``missing``), which put one back or
+    tried to: the journal records that it placed an order, never at which level. A tick that cannot be
+    read ends it too.
     """
-    if trigger is None:
-        return None
     for k in range(index - 1, -1, -1):
         paper = rows[k]["paper"]
         if paper is None:
@@ -43,10 +43,22 @@ def _paper_setter(rows: list[dict], index: int, trigger: str | None) -> int | No
             return None
         change = paper["stop_change"]
         if change is not None:
-            return k if Decimal(change["to"]) == Decimal(trigger) else None
-        if paper["stops"] or paper["action"] != "none":
+            return k, Decimal(change["to"])
+        if paper["stops"] or paper["action"] != "none" or paper["signal"] == "exit" or missing[k]:
             return None
     return None
+
+
+def _paper_setter(raised: tuple[int, Decimal] | None, trigger: str | None) -> int | None:
+    """The row of ``raised`` when it left exactly ``trigger``, the level the stop fired at; else ``None``.
+
+    A raise no evidence kept, from a tick written before raises were recorded, from a raise the read
+    back could not observe or from the person's own raise, left a level no raise recorded before it
+    did, so the match fails and none is named.
+    """
+    if raised is None or trigger is None:
+        return None
+    return raised[0] if Decimal(trigger) == raised[1] else None
 
 
 def _replay_setter(rows: list[dict], index: int) -> int | None:
@@ -76,11 +88,12 @@ def _refused(index: int, refusals: list[dict], source: str) -> list[dict]:
     ]
 
 
-def _paper(rows: list[dict], at: dict[int, int], index: int, refusals: list[dict]) -> list[dict]:
+def _paper(rows: list[dict], at: dict[int, int], index: int, refusals: list[dict], missing: list[bool]) -> list[dict]:
     """The readable paper tick's events on row ``index``, in the order the tick made them."""
     paper = rows[index]["paper"]
     if not _readable(paper):
         return []
+    raised = _paper_raise(rows, index, missing) if paper["stops"] else None
     out = [
         _marker(
             "paper",
@@ -93,7 +106,7 @@ def _paper(rows: list[dict], at: dict[int, int], index: int, refusals: list[dict
             trigger=stop["trigger"],
             trigger_bar_ts=stop["trigger_bar_ts"],
             crossed_index=at.get(stop["trigger_bar_ts"]),
-            stop_set_index=_paper_setter(rows, index, stop["trigger"]),
+            stop_set_index=_paper_setter(raised, stop["trigger"]),
         )
         for stop in paper["stops"]
     ]
@@ -145,11 +158,12 @@ def _replay(rows: list[dict], index: int, refusals: list[dict]) -> list[dict]:
     return out + _refused(index, refusals, "replay")
 
 
-def attach_markers(rows: list[dict], refusals: list[list[dict]], start: int, stop: int) -> None:
+def attach_markers(rows: list[dict], refusals: list[list[dict]], missing: list[bool], start: int, stop: int) -> None:
     """Give each listed row, ``rows[start:stop]``, the markers placed on its bar.
 
     ``refusals[i]`` lists what each side recorded as held on row ``i``, as ``source``, ``action`` (the
-    journaled code), ``rule`` and ``text``: the comparison owns its gates.
+    journaled code), ``rule`` and ``text``: the comparison owns its gates. ``missing[i]`` is whether
+    row ``i``'s paper tick journaled that it found its stop missing.
     """
     at = {row["bar_ts"]: index for index, row in enumerate(rows)}
     executed: dict[int, list[dict]] = {index: [] for index in range(start, stop)}
@@ -166,7 +180,7 @@ def attach_markers(rows: list[dict], refusals: list[list[dict]], start: int, sto
         executed[target].append(_marker("replay", "fill", fill["kind"], fill["kind"], index, **fields))
     for index in range(start, stop):
         rows[index]["markers"] = [
-            *_paper(rows, at, index, refusals[index]),
+            *_paper(rows, at, index, refusals[index], missing),
             *executed[index],
             *_replay(rows, index, refusals[index]),
         ]
