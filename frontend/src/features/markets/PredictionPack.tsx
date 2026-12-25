@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { EventSummary } from "../paper/RunSummary";
 import { plainTime } from "../../components/format/timeFormat";
 import { PROVIDERS, readJson, type Provider } from "./client";
+import { parsePackJson, REPEATED_FIELD_IN_FILE, RepeatedField } from "../strategies/packJson";
 
 export type PredictionPack = {
   schema_version: 2; asset_class: "event_contract"; id: string;
@@ -65,12 +66,12 @@ export function ImportPredictionPack({ provider, market, canArm, blockedBy, arm 
     setPack(null); setError(""); setBusy(true);
     try {
       if (file.size > 16 * 1024) throw new Error("Choose a strategy pack of 16 KiB or smaller.");
-      const candidate = previewPack(JSON.parse(await file.text()));
+      const candidate = previewPack(parsePackJson(await file.text()));
       if (candidate.market.provider !== provider || candidate.market.market_id !== market) {
         throw new Error("Open the contract specified in this pack: " + PROVIDERS[candidate.market.provider] + " · " + candidate.market.market_id);
       }
       setPack(candidate);
-    } catch (cause) { setError(cause instanceof SyntaxError ? "The file contains invalid JSON." : cause instanceof Error ? cause.message : "Could not read this file."); }
+    } catch (cause) { setError(cause instanceof RepeatedField ? REPEATED_FIELD_IN_FILE : cause instanceof SyntaxError ? "The file contains invalid JSON." : cause instanceof Error ? cause.message : "Could not read this file."); }
     finally { pending.current = false; setBusy(false); }
   }
   async function start() {
