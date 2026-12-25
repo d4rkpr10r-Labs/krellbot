@@ -1,125 +1,122 @@
-"""Capture the authenticated 10,000-frame Kalshi replay with its observed host and evidence."""
+"""Replay the 10,000-frame synthetic Kalshi recording once and name the clean commit and machine that ran it."""
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import io
 import json
 import math
 import os
-import platform
 import re
-import subprocess
 import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
+from bench.runner import ROOT, digest, fingerprint
+from scripts.freeze import _clean_source_commit
 from tests import test_prediction_large_recording as source
 
 FORMAT = "krellbot.large-replay.v1"
-HERE = Path(__file__).resolve().parent
+FRAMES = 10_000
+UNUSED = {"node": "unused", "browser": "unused"}  # No browser runs, as for the walk-forward pair.
 
-
-def digest(value):
-    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(raw.encode()).hexdigest()
-
-
-def reference():
-    return json.loads((HERE / "large-replay-reference.json").read_bytes())
-
-
-def inputs():
-    return {key: value for key, value in reference().items() if key not in ("ordered_decisions_sha256", "cash_sha256")}
+# The line `python -m tests.test_prediction_large_recording` printed for 10,000 frames at 54b07ffb, less its seconds.
+# It lives here, so no data file can redefine it (ADR 1122). No Krellbot version enters any of these values.
+REFERENCE = {
+    "frames": 10000,
+    "levels_per_side": 50,
+    "bytes": 87090762,
+    "recording_sha256": "a54eee68937420625035f327b9b504f8321f7a67f5a8bfd33df6ed1e0a57a804",
+    "pack_sha256": "9bb3ec099ccbcd164acea8aa57f89e266d43b8489c132d2a9919ceced05ae096",
+    "effective_pack_sha256": "9bb3ec099ccbcd164acea8aa57f89e266d43b8489c132d2a9919ceced05ae096",
+    "metadata_sha256": "d75722f6c67990762ac04e6f2183cb822a4939dafe9f0ae31c2cd6e741936b11",
+    "scenario_sha256": "dc373638e85c233ea58a9447eadb3724e43747518ee83d6f0f5653d01e13f048",
+    "ordered_decisions_sha256": "870aa67c7f24f65ad2da9382917c4ca915dc056764562dc69054c0006c8ad668",
+    "cash_sha256": "d93a91bc7ae6af622524a72ef366d3acbf1a270bedf30402224c3ac08062a60d",
+}
+RESULT = ("ordered_decisions_sha256", "cash_sha256")  # What the replay decided. The other fields are its input.
+RECEIPT = {"format", "revision", "machine", "machine_sha256", "workload_sha256", "ordered_event_sha256"}
+RECEIPT |= {"final_ledger_sha256", "run"}
 
 
 def revision():
-    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE.parent, text=True).strip()
-
-
-def machine():
-    """Match the prediction benchmark's machine fields without collecting a hostname or paths."""
-    cpu = Path("/proc/cpuinfo")
-    info = cpu.read_text().splitlines() if cpu.exists() else ()
-    result = {
-        "system": platform.system(),
-        "release": platform.release(),
-        "arch": platform.machine(),
-        "python": platform.python_version(),
-        "cpus": os.cpu_count(),
-        "processor": next(
-            (line.partition(":")[2].strip() for line in info if line.startswith("model name")), platform.processor()
-        ),
-    }
-    for key in ("cpu.max", "memory.max"):
-        path = Path("/sys/fs/cgroup") / key
-        result[key] = path.read_text().strip() if path.exists() else "unknown"
-    return result
+    commit = _clean_source_commit(ROOT)
+    if commit is None:
+        raise ValueError("Run from a clean Git checkout: the receipt names a commit, so nothing may differ from it")
+    return commit
 
 
 def capture(count):
-    """Retain the existing timer, isolated store checks and replay assertions."""
+    """Run the source workload once in a new empty home, as its own command does, and read the line it prints."""
     if not __debug__:
-        raise RuntimeError("Replay requires Python assertions")
+        raise RuntimeError("Run without -O: the workload checks its replay with assertions")
     output = io.StringIO()
-    with tempfile.TemporaryDirectory() as directory, redirect_stdout(output):
-        source.workload(Path(directory), count)
+    with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, KRELLBOT_HOME=home), redirect_stdout(output):
+        source.workload(Path(home), count, compare=False)
     return json.loads(output.getvalue())
 
 
-def document(run, commit, host):
-    fields = {"system", "release", "arch", "python", "cpus", "processor", "cpu.max", "memory.max"}
+def check(run):
+    """Only the seconds belong to the run. Every other field must be the reference's, of the same type."""
+    if not isinstance(run, dict) or set(run) != {*REFERENCE, "seconds"}:
+        raise ValueError("Not a large replay run")
+    seconds = run["seconds"]
+    if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("Invalid timing")
+    for field, expected in REFERENCE.items():
+        if type(run[field]) is not type(expected) or run[field] != expected:
+            raise ValueError(f"Large replay reference drift in {field}: got {run[field]}, expected {expected}")
+
+
+def document(run, commit, machine):
+    check(run)
     if (
         not isinstance(commit, str)
         or not re.fullmatch("[0-9a-f]{40}", commit)
-        or not isinstance(host, dict)
-        or set(host) != fields
-        or type(host["cpus"]) is not int
-        or host["cpus"] <= 0
-        or not all(isinstance(host[key], str) for key in fields - {"cpus"})
+        or not isinstance(machine, dict)
+        or set(machine) != set(fingerprint(UNUSED))
+        or type(machine["cpus"]) is not int
+        or not all(isinstance(value, str) for key, value in machine.items() if key != "cpus")
     ):
         raise ValueError("Missing revision or machine")
-    elapsed = run.get("seconds")
-    if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed <= 0:
-        raise ValueError("Invalid timing")
-    if digest(run) != digest({**reference(), "seconds": elapsed}):
-        raise ValueError("Changed replay workload, coverage or evidence")
     return {
         "format": FORMAT,
         "revision": commit,
-        "machine": host,
-        "machine_sha256": digest(host),
-        "workload_sha256": digest(inputs()),
+        "machine": machine,
+        "machine_sha256": digest(machine),
+        "workload_sha256": digest({key: value for key, value in REFERENCE.items() if key not in RESULT}),
         "ordered_event_sha256": run["ordered_decisions_sha256"],
         "final_ledger_sha256": run["cash_sha256"],
         "run": run,
     }
 
 
-def validate(result):
-    expected = document(result["run"], result["revision"], result["machine"])
-    if digest(result) != digest(expected):
-        raise ValueError("Changed recording evidence links")
+def validate(receipt):
+    """Check a saved receipt again: the same fields, run, links and machine fingerprint."""
+    if not isinstance(receipt, dict) or set(receipt) != RECEIPT:
+        raise ValueError("Not a large replay receipt")
+    if digest(receipt) != digest(document(receipt["run"], receipt["revision"], receipt["machine"])):
+        raise ValueError("Changed receipt links")
 
 
 def report():
-    commit, host = revision(), machine()
-    run = capture(10_000)
-    if commit != revision() or host != machine():
-        raise ValueError("Machine or revision changed during recording replay")
-    return document(run, commit, host)
+    commit, machine = revision(), fingerprint(UNUSED)
+    run = capture(FRAMES)
+    if revision() != commit or fingerprint(UNUSED) != machine:
+        raise ValueError("The checkout or machine changed during the replay")
+    return document(run, commit, machine)
 
 
 def write(path):
-    if path.exists():
-        raise FileExistsError("Choose an unused report path")
-    result = report()
-    with path.open("x", encoding="utf-8") as stream:
-        stream.write(json.dumps(result, indent=2) + "\n")
+    if path.exists() or path.is_symlink():
+        raise FileExistsError("Choose an unused output path")
+    data = (json.dumps(report(), indent=2, allow_nan=False) + "\n").encode()
+    with path.open("xb") as stream:
+        stream.write(data)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("output", type=Path, help="an unused path for the receipt")
     write(parser.parse_args().output)

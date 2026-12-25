@@ -1,26 +1,35 @@
-# 1115 · Retain host identity for the large replay
+# 1115 · Name the commit and machine of the large replay
 
 ## Context and options
 
-The authenticated 10,000-frame replay checks upload size, exact fills,
-balance, event count and private storage. Its console output has the
-duration and seven hashes. Historical runs provide no complete machine
-fingerprint. Inferring the host afterward could misidentify a measurement.
-Changing the existing test would move the reference for every branch.
+`python -m tests.test_prediction_large_recording` replays the synthetic
+10,000-frame, 50-level Kalshi recording through the authenticated import
+route. It asserts the decisions, order, cash and observation count, and
+prints the size, duration and seven replay hashes. The line names neither
+the computer nor the source it ran. Recording `HEAD` alone would miss
+local edits. Changing the test's own output would edit a test that other
+work depends on.
 
 ## Decision
 
-Capture exactly that workload, including its timer and assertions, in
-a temporary home. Record the revision and machine at both ends. Require
-the non-clock fields shared by the original runs at 2b932a8a and 3f895f3f.
-The replay engine hashes the ordered events as `ordered_decisions_sha256`
-and the complete account as `cash_sha256`. Expose these two hashes under
-the benchmark field names without rewriting either.
+`bench.large_replay` calls that workload as its own command does, once,
+in a new temporary home with `KRELLBOT_HOME` pointed at it. It names the
+commit only for a clean checkout, using the release build's check
+(`scripts.freeze._clean_source_commit`), and reads the machine with
+`bench.runner.fingerprint`, as the walk-forward pair does. It checks the
+commit, the checkout and the machine before and after the replay. It
+requires all ten reference values, which live in the module so that no
+data file can redefine them (ADR 1122), and names the first that differs.
+It exposes `ordered_decisions_sha256` and `cash_sha256` under the
+benchmark names `ordered_event_sha256` and `final_ledger_sha256` without
+rewriting either. It writes the receipt only to a new file.
 
 ## Consequences and reversal
 
-The artifact contains one observation. Comparisons require another run
-on the same machine, workload and evidence. Serializing a short test,
-queue scenario or a pre-existing measurement cannot establish agreement.
-To revert, remove the wrapper, keeping the replay command, accepted values,
-old observations and browser unchanged.
+A receipt is one observation, not a speed result. Comparisons need the
+same workload and machine digests, and speed claims need the fixed runner.
+No Krellbot version enters the reference. A change to the recording,
+pack, fee or fill model, or to any decision stops the command until a
+reviewed change updates the values. CI checks the route at 250 frames and
+the 10,000-frame upload size only. To reverse, remove the wrapper. The
+test, its command and its values stay unchanged.

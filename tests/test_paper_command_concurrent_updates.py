@@ -42,18 +42,13 @@ def write(path, data, *args, **kwargs):
     return original_write(path, data, *args, **kwargs)
 paths.atomic_write = write
 # Observe the actual lock denial if a transaction exists; never fake a syscall.
-def release_after_denial():
-    # A can resume without a parent scheduling hop while B is waiting on
-    # the bounded command lock. A still holds the lock on this first denial.
-    (barrier / "A.release").touch()
-    mark('blocked')
 if os.name == 'nt':
     import msvcrt
     original_lock = msvcrt.locking
     def lock(fd, mode, size):
         try: return original_lock(fd, mode, size)
         except OSError:
-            if label == 'B' and mode == msvcrt.LK_NBLCK: release_after_denial()
+            if label == 'B' and mode == msvcrt.LK_NBLCK: mark('blocked')
             raise
     msvcrt.locking = lock
 else:
@@ -62,7 +57,7 @@ else:
     def lock(fd, mode):
         try: return original_lock(fd, mode)
         except OSError:
-            if label == 'B' and mode & fcntl.LOCK_NB: release_after_denial()
+            if label == 'B' and mode & fcntl.LOCK_NB: mark('blocked')
             raise
     fcntl.flock = lock
 mark('started')
@@ -227,10 +222,7 @@ def _wait_any(paths):
 def _finish(process):
     out, err = process.communicate(timeout=15)
     assert not err, err
-    lines = out.splitlines()
-    result = json.loads(lines[-1])
-    result["output"] = "\n".join(lines[:-1])
-    return process.returncode, result
+    return process.returncode, json.loads(out.splitlines()[-1])
 
 
 def _snapshot(home):
@@ -273,10 +265,9 @@ def test_concurrent_commands_preserve_successful_updates(
         b = _launch(home, barrier, "B", second, "ETHUSD" if other_pair else "SUIUSD")
         processes.append(b)
         _wait_any([barrier / "B.done", barrier / "B.blocked"])
-        # Without a transaction B can finish before encountering a lock.
-        # Release A in that case too, so the outcome checks detect stale writes.
-        if (barrier / "B.done").exists():
-            (barrier / "A.release").touch()
+        # BASE B has already saved; a correct transaction can instead report
+        # a real lock denial. Release A in either case, never demand an unsafe save.
+        (barrier / "A.release").write_text("release", encoding="utf-8")
         a_rc, a_result = _finish(a)
         b_rc, b_result = _finish(b)
         assert a_rc == 0
