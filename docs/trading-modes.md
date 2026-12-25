@@ -25,8 +25,9 @@ that validates but fits no row, such as a scheduled limit without
 `limit_model`, is inspection only: Strategies says so after validation, and Run
 cannot open it. Before Run, Strategies lists a scheduled plan's cadence,
 installment, cap, entry weights, profit targets and trail. A due buy is placed
-only while the entry rule holds, and the cap applies to each start. A stored
-label never changes what runs, and a v1 pack's `mode` object is metadata only.
+only while the entry rule holds, and the cap applies to each start or applied
+revision. A stored label never changes what runs, and a v1 pack's `mode` object
+is metadata only.
 
 ## Names in Studio
 

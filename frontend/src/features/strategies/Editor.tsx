@@ -187,11 +187,12 @@ function recurringPlanTerms(pack: Pack | undefined): string | null {
     (row) => `${percent(fields(row).weight_bps)} at ${percent(fields(row).gain_bps)}`,
   );
   return [
-    `Buy due every ${bars === 1 ? "bar" : `${bars} bars`}, only while the entry rule holds`,
+    `Buy due every ${bars === 1 ? "bar" : `${bars} bars`}, placed only while the entry rule holds`,
+    plan.limit_model !== undefined ? "A waiting limit can still buy after the rule stops holding" : "",
     weights.length > 1
       ? `Each buy takes the next share of ${installment} quote units in turn: ${weights.join(", ")}`
       : `Up to ${installment} quote units a buy`,
-    `At most ${cap} quote units per start`,
+    `At most ${cap} quote units per start or applied revision`,
     sales.length
       ? `Sells ${sales.slice(0, -1).join(", ")}${sales.length > 1 ? " and " : ""}${sales[sales.length - 1]} ` +
         "above the average buy price"
