@@ -110,6 +110,9 @@ published result, and of its fill-model rows when the browser asks for
 them, before JSON rendering. Python consumers continue to
 receive independent editable copies. A new result rebuilds its charts.
 Selecting a bar retains them and loads its own detail and simulated fills.
+Choosing a row, and the fills read it starts, render nothing above the
+charts: the summary, provenance, result panels and setup form stay as
+drawn. This removes work from each selection. It has not been timed.
 
 The profile identified three avoidable operations. In the same 5,000-bar
 prefix of the synthetic CSV, instrumenting the shared builder counted
