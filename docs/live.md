@@ -131,7 +131,13 @@ entries and engages the kill switch with a `home restored` reason. While
 that kill switch is engaged, nothing is sent and the scheduler does not
 build the live venue. A later operator kill does not lift the fence, and
 neither does clearing the entries pause. Only releasing the kill switch
-does.
+does. After that release, a later kill switch stops new entries only on a
+venue whose restore hold stands, as in a home never restored: the hold
+keeps the arm's exits and stops held until the venue agrees with the
+restored records, and its entries until the person confirms. Where the
+release since the restore cannot be shown (no hold on the venue, one that
+cannot be read, or a freeze record without the restore's and the release's
+generations), a later kill switch brings the fence back.
 
 A paper-only build refuses every live tick with
 `live_disabled_paper_only_release` before the kill switch is read.

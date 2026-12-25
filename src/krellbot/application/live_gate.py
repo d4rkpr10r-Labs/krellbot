@@ -20,7 +20,9 @@ refuses under it, so live arm, web live arm and promotion stay refused.
 ``check_live_tick`` lets a killed live tick run its exits, stop repair,
 ``raise_stop`` and reconcile once the paper-only release, the environment
 variable and the grant allow it. The restore fence (a home restore's kill
-switch and entries pause) still refuses every send.
+switch and entries pause) still refuses every send until the restore's own
+kill switch is released; a later kill switch is a kill switch only on a
+venue its restore hold holds.
 
 A home restore fences the home through :func:`engage_restore_fence`, and
 nothing else does: the kill switch, a restore hold for each venue with a
@@ -503,7 +505,18 @@ def _generation_path(home: Path) -> Path:
     return kill_path(home).with_name("entry-freeze.json")
 
 
-def _generation(home: Path) -> FreezeState:
+# What the freeze record keeps of its history (:func:`_advance`), each as a generation: ``restored`` that of
+# the kill switch the latest home restore engaged (:func:`engage_restore_fence`), ``released`` that of the
+# latest release (:func:`release_kill`).
+_FREEZE_HISTORY = ("restored", "released")
+
+
+def _freeze_record(home: Path) -> tuple[FreezeState, dict[str, int]]:
+    """The freeze generation and state, and the history the record keeps (``_FREEZE_HISTORY``).
+
+    A history entry is left out unless it is a generation no later than the
+    record's own. A record that cannot be read keeps none.
+    """
     try:
         record = json.loads(_generation_path(home).read_bytes())
         if (
@@ -513,12 +526,22 @@ def _generation(home: Path) -> FreezeState:
             and type(record.get("generation")) is int
             and record["generation"] > 0
         ):
-            return FreezeState(record["generation"], record["engaged"])
+            generation = record["generation"]
+            history = {
+                key: record[key]
+                for key in _FREEZE_HISTORY
+                if type(record.get(key)) is int and 0 < record[key] <= generation
+            }
+            return FreezeState(generation, record["engaged"]), history
     except FileNotFoundError:
-        return FreezeState(0, False)  # untouched or legacy home
+        return FreezeState(0, False), {}  # untouched or legacy home
     except (OSError, ValueError, RecursionError):
         pass
-    return FreezeState(None, True)
+    return FreezeState(None, True), {}
+
+
+def _generation(home: Path) -> FreezeState:
+    return _freeze_record(home)[0]
 
 
 def freeze_state(home: Path) -> FreezeState:
@@ -636,11 +659,23 @@ def check_paper_loss(home: Path, *, update: dict | None = None) -> None:
             _paper_loss_hold(home)
 
 
-def _advance(home: Path, *, engaged: bool) -> None:
-    current = _generation(home)
+def _advance(home: Path, *, engaged: bool, restored: bool = False) -> None:
+    """Move the freeze to its next generation, engaged or released; the caller holds the entry lock.
+
+    The record keeps its history: a release records its generation as
+    ``released``, and the kill switch of a home restore (``restored``)
+    records its generation as ``restored`` (:func:`_restore_kill_released`
+    compares them). ``EntryFrozen`` when the record cannot be read.
+    """
+    current, history = _freeze_record(home)
     if current.generation is None:
         raise EntryFrozen("freeze_generation_unavailable")
-    payload = {"schema_version": "1", "generation": current.generation + 1, "engaged": engaged}
+    generation = current.generation + 1
+    if not engaged:
+        history["released"] = generation
+    if restored:
+        history["restored"] = generation
+    payload = {"schema_version": "1", "generation": generation, "engaged": engaged, **history}
     atomic_write(_generation_path(home), json.dumps(payload, sort_keys=True).encode("utf-8"), mode=0o600)
 
 
@@ -709,7 +744,7 @@ def _engage(home: Path, *, reason: str, now: int, expected: int | None) -> KillS
         return _engage_locked(home, clean_reason, clean_now)
 
 
-def _engage_locked(home: Path, clean_reason: str, clean_now: int) -> KillState:
+def _engage_locked(home: Path, clean_reason: str, clean_now: int, *, restored: bool = False) -> KillState:
     path = kill_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(
@@ -719,7 +754,7 @@ def _engage_locked(home: Path, clean_reason: str, clean_now: int) -> KillState:
     )
     # A crash between writes must leave at least one engaged record.
     atomic_write(path, payload.encode("utf-8"), mode=0o600)
-    _advance(home, engaged=True)
+    _advance(home, engaged=True, restored=restored)
     return KillState(True, clean_reason, clean_now)
 
 
@@ -746,7 +781,8 @@ def engage_restore_fence(home: Path, *, now: int) -> KillState:
     # A concurrent release must not clear the switch between engagement
     # and recording the holds and removing the archived grant.
     with _freeze_lock(home):
-        state = _engage_locked(home, RESTORE_FENCE_REASON, clean_now)
+        # The freeze record keeps this generation, so a later kill switch can be told from this one.
+        state = _engage_locked(home, RESTORE_FENCE_REASON, clean_now, restored=True)
         try:
             _write_restore_fence(home, now=clean_now)
         except OSError:
@@ -1182,18 +1218,44 @@ def check_live_send(
     return _check_operator_authorization(home, venue=venue, pair=pair, env=env, now=now)
 
 
-def restore_fence_engaged(state: KillState, *, entries_paused: bool) -> bool:
+def restore_fence_engaged(state: KillState, *, entries_paused: bool, restore_released: bool = False) -> bool:
     """True when the kill switch and a live arm are behind the home-restore fence.
 
     A restore pauses every live arm's entries and engages the kill switch
     with a ``home restored`` reason (``storage.home_backup``). While the kill
     switch is engaged, either mark keeps the fence, so a later operator kill
-    or a cleared entries pause does not lift it. Only releasing the kill
-    switch does.
+    or a cleared entries pause does not lift it. Only releasing the
+    restore's kill switch does.
+
+    ``restore_released`` says that the arm's venue is held by its restore
+    hold and that the restore's own kill switch was released since
+    (:func:`_restore_kill_released`). The paused arm then waits on that hold
+    (``run.restored_home``), and a later kill switch is a kill switch only,
+    unless its reason is the restore's: that one always keeps the fence.
     """
     if not state.engaged:
         return False
-    return entries_paused or (state.reason or "").startswith(RESTORE_FENCE_REASON_PREFIX)
+    if (state.reason or "").startswith(RESTORE_FENCE_REASON_PREFIX):
+        return True
+    return entries_paused and not restore_released
+
+
+def _restore_kill_released(home: Path, venue: str) -> bool:
+    """True when ``venue``'s restore hold stands and the kill switch was released since the restore engaged it.
+
+    The freeze record keeps the generation the restore's kill switch engaged
+    at and that of the latest release (:func:`_advance`); generations only
+    grow. False whenever that cannot be shown: no hold on the venue (a
+    restore by an older build records none), a hold that cannot be read, or
+    a freeze record that cannot be read or does not keep both generations
+    (one written by a build that did not keep them).
+    """
+    hold = restore_hold(home, venue)
+    if hold is None or hold.unreadable:
+        return False
+    history = _freeze_record(home)[1]
+    restored, released = history.get("restored"), history.get("released")
+    return restored is not None and released is not None and released > restored
 
 
 def check_live_tick(
@@ -1217,7 +1279,11 @@ def check_live_tick(
     The kill switch never stands in for the rest of the gate. The paper-only
     release, ``KRELLBOT_ENABLE_LIVE`` and the operator grant still refuse
     every send. The restore fence (:func:`restore_fence_engaged`) refuses
-    with ``kill_switch_engaged``: it sends nothing.
+    with ``kill_switch_engaged``: it sends nothing. Once the restore's own
+    kill switch has been released, a later one is a kill switch only on a
+    venue whose restore hold stands, as in a home never restored: the
+    hold keeps the arm's exits and stops until the venue agrees with the
+    restored records, and its entries until the person confirms.
 
     Live state this build cannot manage refuses first, with
     ``CODE_LIVE_READ_ONLY``, before the caller touches any venue.
@@ -1228,7 +1294,8 @@ def check_live_tick(
     if release_policy.paper_only_release_active():
         return _refusal(CODE_PAPER_ONLY_RELEASE, release_policy.paper_only_message())
     kill = kill_state(home)
-    if restore_fence_engaged(kill, entries_paused=entries_paused):
+    released = kill.engaged and entries_paused and _restore_kill_released(home, venue)
+    if restore_fence_engaged(kill, entries_paused=entries_paused, restore_released=released):
         return _refusal(CODE_KILL_SWITCH, "restore fence engaged; live send refused")
     authorized = _check_operator_authorization(home, venue=venue, pair=pair, env=env, now=now)
     if not authorized.ok or not kill.engaged:

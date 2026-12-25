@@ -238,7 +238,9 @@ class Evidence:
     the person's by coid (``None``: not read, no candle was read to derive
     the arm's coids from, or the venue could not tell).
     ``records_settled`` is False while any other hold of the tick stands on
-    the arm's records (an unlinked sale, a stop cancel, ambiguous history).
+    the arm's records (a sale the venue cannot link while the arm holds
+    something, a fill of a stop resolved without fill ids, a stop cancel,
+    ambiguous history).
     ``unsettled`` are the unresolved intents that may be the arm's
     (:func:`unsettled_intents`), and ``orders_on_pair`` counts every order
     resting on the arm's pair at the venue.
@@ -402,8 +404,14 @@ def judge(baseline: Decimal | None, evidence: Evidence) -> Judgement:
             CODE_UNPROTECTED,
         )
     if evidence.journal_ambiguous:
-        return no(
-            "Krellbot cannot determine this run's position from the journal. Check the journal before confirming."
+        from krellbot import run as kb_run
+
+        # The alert says what any home's tick says of such a journal, not that the venue disagrees.
+        return Judgement(
+            False,
+            expected,
+            "Krellbot cannot determine this run's position from the journal. Check the journal before confirming.",
+            kb_run.OWNERSHIP_AMBIGUOUS,
         )
     if not evidence.records_settled:
         return no("Krellbot is still checking a sale or a stop of this run against the exchange's records.")
@@ -708,7 +716,11 @@ def _arm_row(
         ownership.ambiguous
         or kb_run._stop_cancel_pending(home, identity)
         or (bool(unresolved_sells) and current > 0)
-        or kb_run._unrecorded_unlinked_sell(home, identity, arm_fills)
+        # As the tick holds them: a sale the venue cannot link only while the run holds something
+        # (``run._hold_unlinked_sells``), a fill of a stop an operator resolved without fill ids at any
+        # position (``run._hold_asserted_stop_fills``).
+        or (current > 0 and kb_run._unrecorded_unlinked_sell(home, identity, arm_fills))
+        or kb_run._unrecorded_unlinked_sell(home, identity, kb_run._asserted_stop_fills(home, identity, arm_fills))
     )
     readable = unsettled is not None
     own_stops = None

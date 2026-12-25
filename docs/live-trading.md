@@ -150,9 +150,8 @@ stricter than the kill switch:
   grant: the run still needs `KRELLBOT_ENABLE_LIVE=1` and an unexpired grant
   for that exchange and pair, or every order stays refused.
 - After the release, exits and stops run again, but the run's new buys stay
-  paused, and the workstation cannot resume a live run. If you turn the kill
-  switch on again while that pause stands, the fence comes back: Krellbot
-  again sends nothing on that exchange, exits and stops included.
+  paused, and the workstation cannot resume a live run. A kill switch you
+  turn on after that release stops new buys only, as it does anywhere else.
 
 **Pause new buys** works on paper runs only. It refuses a live run. To stop
 a live run's buys, use the kill switch.
