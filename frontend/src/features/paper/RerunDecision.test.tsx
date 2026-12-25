@@ -292,3 +292,17 @@ it("leaves the paper evidence as recorded, and a new bar closes the pair before 
   expect(within(panel).getByRole("button", { name: OPEN }).getAttribute("aria-expanded")).toBe("false");
   expect(stops).toHaveLength(4);
 });
+
+it("has announced the outcome by the time it appears", async () => {
+  vi.stubGlobal("fetch", async (url: string) => variant(url));
+  const { announce } = show();
+  let heard: unknown[] | undefined;
+  const seen = new MutationObserver(() => {
+    if (!heard && screen.queryByRole("region")) heard = announce.mock.lastCall;
+  });
+  seen.observe(document.body, { childList: true, subtree: true });
+  fireEvent.click(screen.getByRole("button", { name: OPEN }));
+  await screen.findByRole("region");
+  seen.disconnect();
+  expect(heard).toEqual(["Both stop rules simulated on bar 10."]);
+});
