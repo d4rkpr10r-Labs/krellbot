@@ -166,6 +166,10 @@ class FakeKrakenTransport:
         if self._closed_orders is None:
             self._closed_orders = {"error": [], "result": {"closed": {}, "count": 0}}
         closed = self._closed_orders.setdefault("result", {}).setdefault("closed", {})
+        # Moving an order into a complete book must keep its reported total in sync.
+        result = self._closed_orders["result"]
+        if txid not in closed and type(result.get("count")) is int and result["count"] == len(closed):
+            result["count"] += 1
         closed[txid] = {**row, "status": "canceled"}
 
     def _api_key_info_response(self) -> dict:

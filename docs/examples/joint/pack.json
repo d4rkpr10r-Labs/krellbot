@@ -1,0 +1,44 @@
+{
+  "as_of_ms": 1796256000100,
+  "asset_class": "joint",
+  "decision_ms": 1796256000101,
+  "event_contract": {
+    "asset_class": "event_contract",
+    "forecast": {
+      "as_of_ms": 1796256000100,
+      "expires_at_ms": 1796256120000,
+      "input_version": "station-\u00e9t\u00e9-2",
+      "probability_yes": "0.50",
+      "source": "  Published reading  "
+    },
+    "id": "example",
+    "leg_policy": "best_edge",
+    "market": {
+      "market_id": "KXBTC-TEST",
+      "provider": "kalshi"
+    },
+    "minimum_edge": "0.02",
+    "risk": {
+      "max_loss": "4.20",
+      "max_open_markets": 1,
+      "per_market_capital": "10.04",
+      "per_order_contracts": "2",
+      "per_run_capital": "19.000"
+    },
+    "schema_version": 2
+  },
+  "id": "example",
+  "model": "btc_threshold_blend_v1",
+  "rules_digest": "00206f87ec22502424d5a38cce82f99894e4decb0e2eaaefa8beeb9075773ae3",
+  "schema_version": 3,
+  "spot_input": {
+    "comparison": "above",
+    "cutoff_ms": 1796256001800,
+    "pair": "BTCUSD",
+    "reference": "Synthetic BTC/USD test index",
+    "strike_usd": "100",
+    "timeframe": "1h",
+    "timezone": "UTC",
+    "venue": "kraken"
+  }
+}

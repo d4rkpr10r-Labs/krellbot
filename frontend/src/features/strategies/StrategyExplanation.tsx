@@ -1,3 +1,4 @@
+import { SpotContract } from "../paper/PaperContract";
 import { useId, useMemo, type JSX } from "react";
 import {
   CLOSED_BARS_NOTE,
@@ -10,6 +11,7 @@ import {
   type ExplainResult,
   type OperatorFiringNote,
 } from "./explainPack";
+import { SpotSummary } from "../paper/RunSummary";
 import { StrategyExplanationCsvExport } from "./StrategyExplanationCsvExport";
 import "./StrategyExplanation.signal.css";
 
@@ -188,6 +190,7 @@ export function StrategyExplanation({
         </div>
       </header>
 
+      {explanation.parsed && <SpotSummary bytes={bytes} />}
       {!explanation.parsed ? (
         <p
           role="status"
@@ -286,6 +289,10 @@ export function StrategyExplanation({
               </li>
             ))}
           </ul>
+
+          {explanation.markets.map((market, index) => market.venue && market.pair ? (
+            <SpotContract key={index} venue={market.venue} pair={market.pair} timeframe={explanation.timeframe.interval ?? ""} />
+          ) : null)}
 
           <h4 className="kbot-feature__strategy-explanation-section">
             Allocation and protection

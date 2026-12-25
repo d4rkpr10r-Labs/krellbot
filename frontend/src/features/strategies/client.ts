@@ -12,6 +12,7 @@ export type Pack = Record<string, unknown>;
 export type DraftOutcome = "created" | "unchanged" | "existing";
 
 export type DraftSummary = {
+  runnable?: boolean;
   revision_id: string;
   state: DraftState;
   pack: Pack;
@@ -62,6 +63,7 @@ function adapt(raw: RawSummary): DraftSummary {
       ? stateRaw
       : "draft";
   return {
+    ...(raw.pack?.schema_version === 1.1 ? { runnable: raw.runnable === true } : {}),
     revision_id: String(raw.revision_id ?? ""),
     state,
     pack: (raw.pack ?? {}) as Pack,
