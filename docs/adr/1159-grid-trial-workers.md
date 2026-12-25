@@ -35,13 +35,15 @@ trial from coming back, its bars count as unknown and the holdout is
 refused, unless the job scored that trial itself and noted them, as one
 worker does.
 
-A failure shuts the pool to new trials but never lets go of the trials in
-flight: the job's close waits for them, so every process has ended before
-the job selects. Python's early shutdown (`shutdown(wait=False)`) forgets
-its processes, so the pool takes no new trials instead and is shut only at
-that close. Until then its idle processes hold memory but no processor
-time, as they would had nothing failed. An expanded walk-forward's pool
-closes the same way; its results do not change.
+The pool notes each process it starts, since Python's executor forgets them
+once shut, and its close waits on them itself. It waits for the trials in
+flight, at most one per process, then a moment for the other processes,
+which it terminates if they are still there. So every process has ended
+before the job selects, and the close never waits on Python's own cleanup.
+On Python 3.10 that cleanup can wait forever when a process dies while a
+large trial is on its way to the pool (gh-94777). A failure still shuts the
+pool early, and its processes end once their trials in flight finish. An
+expanded walk-forward's pool closes the same way; its results do not change.
 
 ## Consequences and reversal
 
@@ -62,7 +64,10 @@ before.
 Each process holds its own copy of the code and reads the dataset itself, so
 memory grows with the workers. What goes to a process and back does not grow
 with the bars. No speed-up has been measured. Starting processes takes time,
-so a small grid may not finish sooner.
+so a small grid may not finish sooner. On Python 3.10, if a process dies
+while a large trial is on its way to the pool, the job still ends, but
+quitting the app then waits forever on Python's stuck cleanup (gh-94777). An
+expanded walk-forward already behaves this way.
 
 Set `KRELLBOT_RESEARCH_WORKERS` to 1 to score one trial at a time as before.
 No stored format, scoring or selection rule changes.

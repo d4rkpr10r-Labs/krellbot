@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from typing import Any
@@ -48,35 +49,71 @@ def _start_worker() -> None:
     threading.Thread(target=_end_with_parent, name="trial-worker-parent", daemon=True).start()
 
 
-class _Trials:
-    """A process pool that a failure shuts to new trials without letting go of the trials in flight.
+# How long, once one process has ended, the others may take to end before they are stopped.
+_GRACE_SECONDS = 2.0
 
-    ``ProcessPoolExecutor.shutdown(wait=False)`` forgets its processes, so the
-    job's later ``shutdown(wait=True)`` would wait for none of them. Shut
-    early, this pool only refuses new trials and cancels those not started,
-    as ``cancel_futures`` does. Only the job's own close shuts the processes,
-    and it waits until every one has ended.
+
+class _Trials:
+    """A process pool whose close waits on the processes themselves, so it always ends.
+
+    Python's own waiting close joins the executor's manager thread, which can
+    wait forever on Python 3.10 (gh-94777): a process dies while a trial larger
+    than the pipe's buffer is on its way to the pool. And shut early, the
+    executor forgets its processes. So this pool keeps the processes it starts
+    and never asks Python to wait: its close returns once every one has ended
+    (``_end``).
     """
 
     def __init__(self, pool: Any) -> None:
-        self._pool, self._sent, self._shut = pool, [], False
+        self._pool, self._processes = pool, {}
 
     def submit(self, fn: Callable[..., Any], *args: Any) -> Any:
-        if self._shut:
-            raise RuntimeError("cannot schedule new futures after shutdown")
-        # Only a trial still out can be cancelled, so the list never holds more than the trials in flight.
-        self._sent = [future for future in self._sent if not future.done()]
-        self._sent.append(self._pool.submit(fn, *args))
-        return self._sent[-1]
+        future = self._pool.submit(fn, *args)
+        # The executor starts its processes within submit and keeps them only in its private ``_processes``, which
+        # it drops once shut. ``open_pool`` gives no pool at all where that is missing.
+        self._processes.update(self._pool._processes or {})
+        return future
 
     def shutdown(self, wait: bool = True, cancel_futures: bool = False) -> None:
+        # Shut, the pool takes no new trials, and its processes end once their trials in flight finish.
+        self._pool.shutdown(wait=False, cancel_futures=cancel_futures)
         if wait:
-            self._pool.shutdown(wait=True, cancel_futures=cancel_futures)
-            return
-        self._shut = True
-        if cancel_futures:
-            for future in self._sent:
-                future.cancel()
+            _end(list(self._processes.values()))
+
+
+def _end(processes: list) -> None:
+    """Return once every process has ended, whatever state Python's executor is in.
+
+    A shut pool ends its processes together once the trials in flight finish,
+    at most one per process. A process that ends sooner means the pool broke.
+    Either way the others get ``_GRACE_SECONDS``, then are terminated, then
+    killed. A process still there after that fails the job, which then
+    selects nothing.
+    """
+
+    from multiprocessing.connection import wait
+
+    left = {process.sentinel: process for process in processes}
+
+    def wait_for_the_rest() -> None:
+        deadline = time.monotonic() + _GRACE_SECONDS
+        while left and (ended := wait(list(left), max(0.0, deadline - time.monotonic()))):
+            for sentinel in ended:
+                del left[sentinel]
+
+    if left:
+        # The trials in flight finish, or a process dies.
+        for sentinel in wait(list(left)):
+            del left[sentinel]
+    wait_for_the_rest()
+    for process in left.values():
+        process.terminate()
+    wait_for_the_rest()
+    for process in left.values():
+        process.kill()
+    wait_for_the_rest()
+    if left:
+        raise RuntimeError("a trial worker process did not end")
 
 
 def open_pool(stack: ExitStack, workers: int) -> Any | None:
@@ -85,10 +122,11 @@ def open_pool(stack: ExitStack, workers: int) -> Any | None:
     Spawn, never fork: a fork of a threaded server can copy a lock another
     thread holds. A frozen build never starts one: its executable is the
     app, not Python. Nor does a system that cannot build the pool, such as
-    one with no named semaphores or no /dev/shm. Closing ``stack`` waits for
-    the trials in flight, at most one per process, even after a failure has
-    shut the pool to new trials (``_Trials``), and a worker whose parent is
-    killed outright ends by itself. So no worker outlives the job.
+    one with no named semaphores or no /dev/shm. Closing ``stack`` returns
+    once every process has ended: after the trials in flight, at most one per
+    process, and a moment for the rest, which it stops if they are still
+    there (``_Trials``). A worker whose parent is killed outright ends by
+    itself. So no worker outlives the job.
     """
 
     if workers < 2 or getattr(sys, "frozen", False) or not sys.executable:
@@ -101,6 +139,10 @@ def open_pool(stack: ExitStack, workers: int) -> Any | None:
             max_workers=workers, mp_context=multiprocessing.get_context("spawn"), initializer=_start_worker
         )
     except Exception:  # noqa: BLE001 — a system that cannot build the pool; the parent scores every trial
+        return None
+    if not isinstance(getattr(pool, "_processes", None), dict):
+        # A Python whose executor keeps its processes elsewhere: the close could not wait on them.
+        pool.shutdown(wait=False)
         return None
     trials = _Trials(pool)
     stack.callback(trials.shutdown, wait=True, cancel_futures=True)
@@ -178,7 +220,7 @@ def ordered(
             except Exception:  # noqa: BLE001 — a lost worker or one that raised; the parent scores it instead
                 state["broken"] = True
                 # Shut, so the later folds of the job send it nothing either. The trials in flight still finish, and
-                # the job's close still waits for them (``_Trials``).
+                # the job's close returns only once every process has ended (``_Trials``).
                 pool.shutdown(wait=False, cancel_futures=True)
             else:
                 return overtaken(outcome) if cancelled() else outcome

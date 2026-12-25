@@ -4,7 +4,7 @@ With research workers, a parameter and cost grid is scored in a few processes an
 planned order (``trial_workers``, ADR 0711). Each test runs a sweep on one worker and again with workers, and
 compares the two. Most stand in for the processes with ``_Pool``: it scores a trial in the job's own thread only when
 the job waits for its outcome, and every later trial already sent first, so later trials finish first, with no clock
-and no race. One test starts real spawned processes. Every candle is synthetic local data and every figure a
+and no race. A few tests start real spawned processes. Every candle is synthetic local data and every figure a
 simulated backtest, never market performance.
 """
 
@@ -15,11 +15,13 @@ import json
 import multiprocessing
 import os
 import pickle
+import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -30,7 +32,7 @@ from krellbot.api.jobs import JobManager
 from krellbot.application.research import ResearchService
 from krellbot.research import holdout_locks
 from tests.test_ns06_jobs import _bootstrap_session, _build_app
-from tests.test_ordered_trial_workers import _count_pools
+from tests.test_ordered_trial_workers import _count_pools, _still_locked
 from tests.test_research_coverage_manifest import _determinism_inputs
 from tests.test_research_sweep_trial_ledger import _cancel_every_job, _holdout, _inputs, _run, _sweep
 from tests.test_research_walk_forward import _lock, _reveal_count
@@ -43,6 +45,18 @@ _GATE = "KRELLBOT_TEST_GRID_GATE"
 _REAL_SCORE = trial_workers.score_with_windows
 # Two variants that score the same (neither stop is reached), so the earlier one must win.
 TIE = [{"path": "risk.stop.pct", "type": "number", "values": [5, 50]}]
+
+
+def _running(earlier=()) -> list[int]:
+    """The child processes still running. One that has ended counts as ended before Python's executor reaps it."""
+
+    from multiprocessing.connection import wait
+
+    return [
+        child.pid
+        for child in multiprocessing.active_children()
+        if child not in earlier and not wait([child.sentinel], 0)
+    ]
 
 
 class _Studies:
@@ -610,7 +624,7 @@ def test_spawned_workers_score_every_trial_write_nothing_and_leave_the_same_swee
     assert os.getpid() not in pids and len(pids) <= 2 and all(note["wrote"] == [] for note in notes)
     assert len(set(writers)) == 1 and threading.get_ident() not in writers
     # The pool shut before the job ended: no worker outlives it.
-    assert multiprocessing.active_children() == []
+    assert _running() == []
 
 
 def _raise_or_hold(trial, **kwargs):
@@ -636,7 +650,7 @@ def test_a_sweep_selects_only_once_every_worker_has_ended_even_after_one_raised(
     earlier = set(multiprocessing.active_children())
 
     def select(results):
-        alive_at_selection.append([child.pid for child in multiprocessing.active_children() if child not in earlier])
+        alive_at_selection.append(_running(earlier))
         return real_select(results)
 
     monkeypatch.setattr(jobs_module, "select", select)
@@ -658,3 +672,150 @@ def test_a_sweep_selects_only_once_every_worker_has_ended_even_after_one_raised(
     assert parallel == serial and (serial_reveal, parallel_reveal) == (1, 2)
     # Yet it chose the best trial and scored the holdout only once both workers had ended.
     assert alive_at_selection == [[], []]
+
+
+def test_a_pool_shut_early_refuses_new_trials_and_starts_no_process():
+    earlier = set(multiprocessing.active_children())
+    with ExitStack() as stack:
+        pool = trial_workers.open_pool(stack, 2)
+        assert pool is not None
+        # A worker raised: ``ordered`` shuts the pool, so the job's later trials and folds send it nothing.
+        pool.shutdown(wait=False, cancel_futures=True)
+        with pytest.raises(RuntimeError):
+            pool.submit(os.getpid)
+        assert _running(earlier) == []
+
+
+def test_a_process_left_once_another_has_ended_is_stopped_before_the_close_returns():
+    """Python ends a broken pool's processes itself, unless its own cleanup is stuck: the close does not rely on it."""
+
+    from multiprocessing.connection import wait
+
+    spawn = multiprocessing.get_context("spawn")
+    ends, stays = spawn.Process(target=int), spawn.Process(target=time.sleep, args=(600,))
+    for process in (ends, stays):
+        process.start()
+    try:
+        trial_workers._end([ends, stays])
+        assert len(wait([ends.sentinel, stays.sentinel], 0)) == 2
+    finally:
+        for process in (ends, stays):
+            if process.is_alive():
+                process.kill()
+            process.join()
+
+
+_WORKER_DIES_WHILE_A_LARGE_TRIAL_IS_ON_ITS_WAY = '''
+"""Open a trial pool, let a worker die while a large trial is on its way to the pool, close it, say what is left."""
+
+import os
+import sys
+import threading
+import time
+from contextlib import ExitStack
+from multiprocessing import active_children
+from multiprocessing.connection import wait
+from pathlib import Path
+
+from krellbot.api import trial_workers
+from krellbot.config import home_file_lock
+
+HELD = ExitStack()
+
+
+def wait_for(condition, what, seconds=120):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            raise TimeoutError(what)
+        time.sleep(0.05)
+
+
+def end_when_told(folder):
+    # Test cleanup only: whatever the pool does, this process ends once the test says so, or after ten minutes.
+    try:
+        wait_for((folder / "stop").exists, "stop", seconds=600)
+    finally:
+        os._exit(0)
+
+
+def busy(directory, name):
+    folder = Path(directory)
+    threading.Thread(target=end_when_told, args=(folder,), daemon=True).start()
+    # Only the end of this process frees its lock.
+    if not HELD.enter_context(home_file_lock(folder, name + ".lock", timeout=60)):
+        raise TimeoutError("lock")
+    (folder / name).touch()
+    if name == "dies":
+        wait_for((folder / "die").exists, "die")
+        os._exit(1)
+    wait_for((folder / "stop").exists, "stop", seconds=600)
+
+
+def size(trial):
+    return len(trial)
+
+
+if __name__ == "__main__":
+    folder = Path(sys.argv[1])
+    with ExitStack() as stack:
+        pool = trial_workers.open_pool(stack, 2)
+        pool.submit(busy, str(folder), "dies")
+        pool.submit(busy, str(folder), "stays")
+        wait_for(lambda: (folder / "dies").exists() and (folder / "stays").exists(), "both workers busy")
+        # Far larger than any pipe buffer, and no worker is free to read it: it is still on its way when one dies.
+        large = pool.submit(size, b"x" * (4 << 20))
+        wait_for(large.running, "the large trial on its way")
+        # As after a worker raised: the pool takes no new trials.
+        pool.shutdown(wait=False, cancel_futures=True)
+        # A worker dies as the job closes the pool, and nothing ever asked the pool for an outcome.
+        stack.callback(threading.Thread(target=(folder / "die").touch).start)
+    alive = [child.pid for child in active_children() if not wait([child.sentinel], 0)]
+    (folder / "closed.tmp").write_text(repr(alive), encoding="utf-8")
+    os.replace(folder / "closed.tmp", folder / "closed")
+    # Python 3.10 still joins the executor's stuck thread at exit (gh-94777), so this process ends here.
+    os._exit(0)
+'''
+
+
+def test_a_pool_whose_worker_dies_while_a_large_trial_is_on_its_way_still_closes(tmp_path):
+    """Python 3.10's own close waits forever then (gh-94777): the pool's close must end, with every process ended."""
+
+    import krellbot
+
+    script = tmp_path / "close_pool.py"
+    script.write_text(_WORKER_DIES_WHILE_A_LARGE_TRIAL_IS_ON_ITS_WAY, encoding="utf-8")
+    folder = tmp_path / "workers"
+    folder.mkdir()
+    env = dict(os.environ)
+    source = str(Path(krellbot.__file__).resolve().parents[1])
+    env["PYTHONPATH"] = os.pathsep.join(path for path in (source, env.get("PYTHONPATH")) if path)
+    log = tmp_path / "close_pool.log"
+    with log.open("w", encoding="utf-8") as output:
+        job = subprocess.Popen(
+            [sys.executable, str(script), str(folder)], stdout=output, stderr=subprocess.STDOUT, env=env
+        )
+    try:
+        deadline = time.monotonic() + 120
+        while not (folder / "die").exists():
+            assert job.poll() is None, log.read_text(encoding="utf-8")
+            assert time.monotonic() < deadline, "the workers never started"
+            time.sleep(0.05)
+        try:
+            job.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            pytest.fail("the pool's close did not end within 60 seconds of a worker dying")
+        assert (folder / "closed").read_text(encoding="utf-8") == "[]", log.read_text(encoding="utf-8")
+        # Both workers ended: neither left its lock held.
+        deadline = time.monotonic() + 60
+        locks = ("dies.lock", "stays.lock")
+        assert [name for name in locks if _still_locked(folder, name, max(0.0, deadline - time.monotonic()))] == []
+    finally:
+        if job.poll() is None:
+            job.kill()
+            job.wait(timeout=60)
+        # Whatever happened above, no process of this test stays behind.
+        (folder / "stop").touch()
+        deadline = time.monotonic() + 60
+        for lock in folder.glob("*.lock"):
+            _still_locked(folder, lock.name, max(0.0, deadline - time.monotonic()))
