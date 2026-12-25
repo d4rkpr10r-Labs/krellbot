@@ -2916,6 +2916,7 @@ class JobManager:
             request_payload["correlation_id"] = internal.job.correlation_id
 
         study_inputs = None
+        encoded_marks = None
         outcome: Any = None
         runner_error: Exception | None = None
         # What the default runner resolved so far; kept even when it raises.
@@ -2929,6 +2930,8 @@ class JobManager:
                 outcome = self._default_runner(request_payload, resolved, control=JobControl(self, job_id))
             # Hash the original outcome outside the manager lock, before writing any sidecar.
             study_inputs = completed_inputs(outcome)
+            # The per-bar marks too: only their file is written under the lock (ADR 0814).
+            encoded_marks = timed_equity.encode(outcome.get("timed_equity")) if isinstance(outcome, dict) else None
         except Exception:  # noqa: BLE001 — coerced to a closed JobV1 error code
             runner_error = RuntimeError("runner raised")
         finally:
@@ -3011,7 +3014,7 @@ class JobManager:
                             self._persist_analytics(internal, analytics)
                         # Per-bar marks go beside them on the same terms (ADR 0814).
                         if internal.kind == JOB_KIND_RESEARCH_BACKTEST:
-                            timed_equity.write(self._home, internal.id, internal.run, outcome.get("timed_equity"))
+                            timed_equity.write(self._home, internal.id, internal.run, encoded_marks)
                     else:
                         self._finalize_failed(
                             internal,

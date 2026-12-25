@@ -13,15 +13,19 @@ All data here is synthetic. None of it is market data or market performance.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
+import threading
 from datetime import datetime, timezone
 from decimal import ROUND_DOWN, ROUND_HALF_EVEN, Context, Decimal, localcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from krellbot.application import timed_equity
 from krellbot.application.research import ResearchRequest, ResearchService
 from krellbot.backtest.engine import Backtester
 from krellbot.backtest.metrics import buy_and_hold_curve
@@ -118,6 +122,63 @@ def _rewrite(path: Path, edit) -> None:
     body = json.loads(path.read_bytes())["body"]
     edit(body)
     _seal(path, json.dumps(body, separators=(",", ":")).encode())
+
+
+def _two_cash_runs(home: Path):
+    """Two finished flat, cost-free runs of one dataset with 10,000 and 50,000 starting cash.
+
+    The run id leaves the starting cash out, so both share it and their receipt:
+    (app, (csrf, session), job with 10,000, job with 50,000).
+    """
+    inputs = _inputs(home / "inputs", [(n * HOUR, "100", "100", "100", "100") for n in range(24)])
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    flat = {"fee_bps": 0, "slippage_bps": 0, "slippage_mult": 1.0}
+    left = _run(app, auth, inputs, starting_cash=10000, **flat)
+    right = _run(app, auth, inputs, starting_cash=50000, **flat)
+    jobs = app.state.krellbot.jobs
+    assert jobs.run_for(left)["run"]["run_id"] == jobs.run_for(right)["run"]["run_id"]
+    assert jobs.result_for(left) == jobs.result_for(right)
+    return app, auth, left, right
+
+
+async def _get_now(app, path: str, headers) -> tuple[int, dict[str, str], bytes]:
+    """One GET on the running event loop, from a client that stays connected until it is answered."""
+    unread = [b""]
+    answered = asyncio.Event()
+    captured: dict = {"status": None, "headers": {}, "body": b""}
+
+    async def receive() -> dict:
+        if unread:
+            return {"type": "http.request", "body": unread.pop(), "more_body": False}
+        await answered.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        if message["type"] == "http.response.start":
+            captured["status"] = message["status"]
+            captured["headers"] = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in message["headers"]}
+        elif message["type"] == "http.response.body":
+            captured["body"] += message.get("body", b"")
+            if not message.get("more_body", False):
+                answered.set()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "server": ("127.0.0.1", TEST_PORT),
+        "client": ("127.0.0.1", 12345),
+        "headers": [(name.lower().encode("latin-1"), value.encode("latin-1")) for name, value in headers],
+        "root_path": "",
+    }
+    await app(scope, receive, send)
+    return captured["status"], captured["headers"], captured["body"]
 
 
 def test_marks_are_the_engine_marks_and_reproduce_the_receipt(home: Path) -> None:
@@ -267,9 +328,14 @@ def test_missing_damaged_stale_or_foreign_series_reads_unavailable_and_the_recei
         at = original.rindex(b'"' + text + b'"') + len(text)
         return original[:at] + str((int(original[at : at + 1]) + 1) % 10).encode() + original[at + 1 :]
 
-    def padded(body: dict) -> bytes:
-        # Valid JSON under a matching digest, but longer than any series of this many bars.
-        return json.dumps(body, separators=(",", ":")).encode()[:-1] + b" " * (600 * len(rows)) + b"}"
+    # A read takes at most this many bytes: room for the job's fields and 512 a bar.
+    bound = timed_equity._FIXED_BYTES + timed_equity._ROW_BYTES * len(rows)
+
+    def sealed_to(size: int) -> bytes:
+        # The same body under its own digest, padded with JSON whitespace to ``size`` bytes.
+        raw = json.dumps(json.loads(original)["body"], separators=(",", ":")).encode()
+        body = raw[:-1] + b" " * (size - len(b'{"sha256":"","body":}') - 64 - len(raw)) + b"}"
+        return b'{"sha256":"' + hashlib.sha256(body).hexdigest().encode() + b'","body":' + body + b"}"
 
     cases = {
         "a changed digit": lambda: path.write_bytes(changed_digit()),
@@ -282,19 +348,28 @@ def test_missing_damaged_stale_or_foreign_series_reads_unavailable_and_the_recei
         "a moved bar time": lambda: _rewrite(path, lambda body: body["rows"][1].__setitem__(0, body["rows"][1][0] + 1)),
         "an exponent": lambda: _rewrite(path, lambda body: body["rows"][0].__setitem__(1, "1E+4")),
         "not a number": lambda: _rewrite(path, lambda body: body["rows"][0].__setitem__(2, "NaN")),
-        "an oversized file": lambda: _seal(path, padded(json.loads(original)["body"])),
+        "one byte over the size bound": lambda: path.write_bytes(sealed_to(bound + 1)),
         "an unknown schema": lambda: _rewrite(path, lambda body: body.update(schema_version="2")),
     }
     for name, damage in cases.items():
         damage()
-        assert _equity(app, session, job) == (404, UNREADABLE), name
+        status, headers, body = _get(app, f"/api/v1/jobs/{job}/equity", _read_headers(session))
+        assert (status, body, headers["cache-control"]) == (404, UNREADABLE, "no-store"), name
         # The receipt and the stored result stay readable.
         assert _get(app, f"/api/v1/jobs/{job}/result", _read_headers(session))[0] == 200, name
         path.write_bytes(original)
         assert _equity(app, session, job) == (200, served), name
 
+    # A file of exactly the bound is read.
+    path.write_bytes(sealed_to(bound))
+    status, at_bound = _equity(app, session, job)
+    assert status == 200, at_bound
+    assert at_bound["series_sha256"] != served["series_sha256"]
+    assert {**at_bound, "series_sha256": None} == {**served, "series_sha256": None}
+
     path.unlink()
-    assert _equity(app, session, job) == (404, UNAVAILABLE)
+    status, headers, body = _get(app, f"/api/v1/jobs/{job}/equity", _read_headers(session))
+    assert (status, body, headers["cache-control"]) == (404, UNAVAILABLE, "no-store")
     assert _equity(app, session, "unknown-job") == (404, NOT_FOUND)
 
 
@@ -350,6 +425,96 @@ def test_months_follow_utc_bar_times_and_never_bridge_missing_bars(home: Path) -
     assert months[2]["return_pct"] is None
 
 
+def test_missing_bars_that_start_inside_a_month_withhold_its_return(home: Path) -> None:
+    # January from the 30th to the 31st 10:00, then no bar until 1 February 05:00.
+    times = _hours("2024-01-30 00:00", 35) + _hours("2024-02-01 05:00", 60)
+    app, session, job = _started(home, _bars(times), allow_gaps=True)
+    status, body = _equity(app, session, job)
+    assert status == 200, body
+    months = [(month["month"], month["partial"], month["gap"], month["return_pct"]) for month in body["months"]]
+    assert months == [("2024-01", True, True, None), ("2024-02", True, True, None)]
+
+
+def test_bars_closer_together_than_the_timeframe_withhold_every_months_return(home: Path) -> None:
+    # An hourly run whose bars are 30 minutes apart, from 31 January 12:00 to 2 February 13:30.
+    times = [_ms("2024-01-31 12:00") + n * HOUR // 2 for n in range(100)]
+    app, session, job = _started(home, _bars(times))
+    status, body = _equity(app, session, job)
+    assert status == 200, body
+    assert [row[0] for row in body["rows"]] == times
+    months = [(month["month"], month["gap"], month["return_pct"]) for month in body["months"]]
+    assert months == [("2024-01", True, None), ("2024-02", True, None)]
+
+
+def test_marks_keep_only_what_a_read_accepts(home: Path) -> None:
+    first, last = timed_equity._FIRST_MS, timed_equity._LAST_MS
+    widest, finest, zero = Decimal("9" * 64), Decimal("0." + "0" * 127 + "1"), Decimal("0E-128")
+
+    def kept(*bars) -> list | None:
+        """``marks`` of one record and buy-and-hold mark per ``(time, equity, held)``."""
+        records = [SimpleNamespace(ts_ms=ts, equity=equity) for ts, equity, _held in bars]
+        return timed_equity.marks(records, [(ts, held) for ts, _equity, held in bars])
+
+    rows = kept((first, widest, finest), (last - 1, zero, widest))
+    assert rows == [(first, "9" * 64, "0." + "0" * 127 + "1"), (last - 1, "0." + "0" * 128, "9" * 64)]
+    # One step past each bound keeps no rows at all.
+    for bar in (
+        (first - 1, Decimal(1), Decimal(1)),
+        (last, Decimal(1), Decimal(1)),
+        (first, Decimal("1" + "0" * 64), Decimal(1)),  # 65 digits before the point
+        (first, Decimal(1), Decimal("1E-129")),  # a first digit 129 places after it
+        (first, Decimal("0.1" + "0" * 127 + "1"), Decimal(1)),  # 129 digits after it
+        (first, Decimal("0E-129"), Decimal(1)),
+        (first, Decimal("NaN"), Decimal(1)),
+        (first, Decimal(1), Decimal("Infinity")),
+        (first, 10000, Decimal(1)),  # not a decimal
+    ):
+        assert kept(bar) is None, bar
+    one = [SimpleNamespace(ts_ms=first, equity=Decimal(1))]
+    assert timed_equity.marks(one, []) is None
+    assert timed_equity.marks([], []) is None
+    too_many = timed_equity.MAX_ROWS + 1
+    assert timed_equity.marks(one * too_many, [(first, Decimal(1))] * too_many) is None
+    assert timed_equity.encode([rows[0]] * too_many) is None
+    assert timed_equity.encode([]) is None
+
+    # What is kept at the bounds reads back exactly.
+    run = {"run_id": "a" * 64, "receipt_canonical_sha256": "b" * 64, "inputs": {"tf": "1h"}}
+    assert timed_equity.write(home, "job", run, timed_equity.encode(rows))
+    series, why = timed_equity.read(home, "job", run, [{"bar_ts": first}, {"bar_ts": last - 1}])
+    assert why is None, why
+    assert [row[:3] for row in series["rows"]] == [list(row) for row in rows]
+    # A run id or receipt digest that is not 64 lowercase hex digits, or a job id that is no file name, writes nothing.
+    for job_id, other in (
+        ("other", {**run, "run_id": "A" * 64}),
+        ("other", {**run, "receipt_canonical_sha256": None}),
+        ("../job", run),
+        ("other", None),
+    ):
+        assert not timed_equity.write(home, job_id, other, timed_equity.encode(rows)), (job_id, other)
+    assert not timed_equity.write(home, "other", run, None)
+    assert sorted(p.name for p in (home / "research-equity").iterdir()) == ["job.json"]
+
+
+def test_a_month_that_starts_at_zero_has_no_return_and_the_series_still_reads(home: Path) -> None:
+    # Daily marks: 0 then 100 in January, 50 through February ending at 0, then 10 and 20 in March.
+    day = 86_400_000
+    start = _ms("2024-01-30 00:00")
+    marks = ["0", "100"] + ["50"] * 28 + ["0", "10", "20"]
+    rows = [(start + n * day, mark, mark) for n, mark in enumerate(marks)]
+    run = {"run_id": "a" * 64, "receipt_canonical_sha256": "b" * 64, "inputs": {"tf": "1d"}}
+    assert timed_equity.write(home, "job", run, timed_equity.encode(rows))
+    series, why = timed_equity.read(home, "job", run, [{"bar_ts": ts} for ts, _mark, _held in rows])
+    assert why is None, why
+    # No drawdown while the peak is 0; then the fall from the peak of 100.
+    drawdowns = [row[3] for row in series["rows"]]
+    assert drawdowns[0] is None
+    assert [Decimal(value) for value in drawdowns[1:]] == [0] + [50] * 28 + [100, 90, 80]
+    # January starts from its first mark, 0, and March from February's last, 0: neither has a return.
+    months = [(month["month"], month["gap"], month["return_pct"]) for month in series["months"]]
+    assert months == [("2024-01", False, None), ("2024-02", False, "-100"), ("2024-03", False, None)]
+
+
 def test_drawdowns_and_monthly_returns_do_not_depend_on_the_callers_decimal_context(home: Path) -> None:
     app, session, job = _started(home, _bars(_hours("2024-01-30 00:00", 120)))
     status, expected = _equity(app, session, job)
@@ -358,23 +523,30 @@ def test_drawdowns_and_monthly_returns_do_not_depend_on_the_callers_decimal_cont
         assert _equity(app, session, job) == (200, expected)
 
 
-def test_series_is_written_once_before_the_job_reads_succeeded(home: Path, monkeypatch) -> None:
-    from krellbot.application import timed_equity
-
+def test_series_is_encoded_outside_the_manager_lock_and_written_once_under_it(home: Path, monkeypatch) -> None:
     app = _build_app(home)
     auth = _bootstrap_session(app)
     jobs = app.state.krellbot.jobs
-    held = []
-    real = timed_equity.write
+    free, held = [], []
+    real_encode, real_write = timed_equity.encode, timed_equity.write
 
-    def watched(*args, **kwargs):
+    def encoding(rows):
+        # The job's worker can take the manager lock here, so it does not hold it: routes are not kept waiting.
+        took = jobs._lock.acquire(timeout=10)
+        if took:
+            jobs._lock.release()
+        free.append(took)
+        return real_encode(rows)
+
+    def writing(*args, **kwargs):
         # The manager lock is held: no route can read the job as succeeded before the file exists.
         held.append(jobs._lock.locked())
-        return real(*args, **kwargs)
+        return real_write(*args, **kwargs)
 
-    monkeypatch.setattr(timed_equity, "write", watched)
+    monkeypatch.setattr(timed_equity, "encode", encoding)
+    monkeypatch.setattr(timed_equity, "write", writing)
     job = _run(app, auth, _inputs(home / "inputs", _bars(_hours("2024-01-30 00:00", 120))))
-    assert held == [True]
+    assert (free, held) == ([True], [True])
     assert sorted(p.name for p in (home / "research-equity").iterdir()) == [f"{job}.json"]
 
 
@@ -412,21 +584,122 @@ def test_only_a_succeeded_backtest_that_recorded_marks_has_a_series(home: Path) 
 
 
 def test_runs_with_one_receipt_keep_their_own_cash_marks(home: Path) -> None:
-    inputs = _inputs(home / "inputs", [(n * HOUR, "100", "100", "100", "100") for n in range(24)])
-    app = _build_app(home)
-    auth = _bootstrap_session(app)
-    flat = {"fee_bps": 0, "slippage_bps": 0, "slippage_mult": 1.0}
-    left = _run(app, auth, inputs, starting_cash=10000, **flat)
-    right = _run(app, auth, inputs, starting_cash=50000, **flat)
-    jobs = app.state.krellbot.jobs
-    # The run id leaves the starting cash out, so both runs share it and their receipt.
-    assert jobs.run_for(left)["run"]["run_id"] == jobs.run_for(right)["run"]["run_id"]
-    assert jobs.result_for(left) == jobs.result_for(right)
+    app, auth, left, right = _two_cash_runs(home)
     restarted = _build_app(home)
     _csrf, again = _bootstrap_session(restarted)
     for service, session in ((app, auth[1]), (restarted, again)):
         assert Decimal(_equity(service, session, left)[1]["rows"][0][1]) == 10000
         assert Decimal(_equity(service, session, right)[1]["rows"][0][1]) == 50000
+
+
+def test_the_file_of_another_job_with_the_same_run_and_receipt_reads_unreadable(home: Path) -> None:
+    app, auth, left, right = _two_cash_runs(home)
+    # Only the job id the file names tells the two apart: its run id and receipt digest are the left job's too.
+    _side_car(home, left).write_bytes(_side_car(home, right).read_bytes())
+    assert _equity(app, auth[1], left) == (404, UNREADABLE)
+    assert Decimal(_equity(app, auth[1], right)[1]["rows"][0][1]) == 50000
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda record: record["run"]["inputs"].update(fee_bps=999), id="run inputs"),
+        pytest.param(
+            lambda record: record["result"]["legacy_receipt"]["metrics"].update(total_return_pct=99.0),
+            id="stored receipt",
+        ),
+    ],
+)
+def test_a_job_record_that_no_longer_names_its_run_or_receipt_reads_unreadable(home: Path, edit) -> None:
+    app, session, job = _started(home, _bars(_hours("2024-01-30 00:00", 120)))
+    assert _equity(app, session, job)[0] == 200
+    # Change the stored record, not the series: the file still names the record's run id and receipt digest.
+    record_path = home / "research-jobs" / f"{job}.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    edit(record)
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    restarted = _build_app(home)
+    _csrf, again = _bootstrap_session(restarted)
+    assert _equity(restarted, again, job) == (404, UNREADABLE)
+
+
+def test_equity_reads_take_turns_and_end_their_turn_when_their_worker_ends(home: Path, monkeypatch) -> None:
+    app, session, job = _started(home, _bars(_hours("2024-01-30 00:00", 120)))
+    jobs = app.state.krellbot.jobs
+    path, headers = f"/api/v1/jobs/{job}/equity", _read_headers(session)
+    expected = _equity(app, session, job)
+    release = threading.Event()
+    guard = threading.Lock()
+    count = {"reads": 0, "reading": 0, "most": 0, "lookups": 0}
+    signal: dict = {}
+    real_read, real_get = jobs.equity_for, jobs.get
+
+    def read(job_id):
+        with guard:
+            count["reads"] += 1
+            number = count["reads"]
+            count["reading"] += 1
+            count["most"] = max(count["most"], count["reading"])
+        try:
+            if number == 1:
+                signal["reading"]()
+                if not release.wait(60):
+                    raise RuntimeError("the first read was never released")
+            if number == 3:
+                raise RuntimeError("the read failed")
+            return real_read(job_id)
+        finally:
+            with guard:
+                count["reading"] -= 1
+
+    def get(job_id):
+        # Called on the event loop just before a request waits for its turn.
+        count["lookups"] += 1
+        signal["lookup"](count["lookups"])
+        return real_get(job_id)
+
+    monkeypatch.setattr(jobs, "equity_for", read)
+    monkeypatch.setattr(jobs, "get", get)
+    seen: dict = {}
+
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        reading, waiting = asyncio.Event(), {2: asyncio.Event(), 3: asyncio.Event()}
+        signal["reading"] = lambda: loop.call_soon_threadsafe(reading.set)
+        signal["lookup"] = lambda number: waiting[number].set() if number in waiting else None
+        first = asyncio.ensure_future(_get_now(app, path, headers))
+        try:
+            await asyncio.wait_for(reading.wait(), 30)
+            # The first client goes while its read runs: its turn lasts until its worker is done.
+            first.cancel()
+            await asyncio.wait([first], timeout=30)
+            second = asyncio.ensure_future(_get_now(app, path, headers))
+            await asyncio.wait_for(waiting[2].wait(), 30)
+            # A client that goes while it waits for its turn never reads.
+            gone = asyncio.ensure_future(_get_now(app, path, headers))
+            await asyncio.wait_for(waiting[3].wait(), 30)
+            gone.cancel()
+            await asyncio.wait([gone], timeout=30)
+            seen["reads while the first worker runs"] = count["reads"]
+            seen["second waiting"] = not second.done()
+        finally:
+            release.set()
+        seen["first cancelled"] = first.cancelled()
+        seen["second"] = await asyncio.wait_for(second, 30)
+        # A read that raises ends its turn too: the server error reaches the app's caller.
+        with pytest.raises(RuntimeError, match="the read failed"):
+            await asyncio.wait_for(_get_now(app, path, headers), 30)
+        seen["next"] = await asyncio.wait_for(_get_now(app, path, headers), 30)
+
+    asyncio.run(scenario())
+
+    assert seen["first cancelled"]
+    assert seen["reads while the first worker runs"] == 1
+    assert seen["second waiting"]
+    for status, answer_headers, raw in (seen["second"], seen["next"]):
+        assert (status, json.loads(raw), answer_headers["cache-control"]) == (200, expected[1], "no-store")
+    # Four reads for five requests: the client that went while it waited read nothing, and no two reads overlapped.
+    assert (count["reads"], count["most"]) == (4, 1)
 
 
 @pytest.mark.parametrize("job_id", ["..%2F..%2Fdatasets", "a.b", "%2e%2e"])

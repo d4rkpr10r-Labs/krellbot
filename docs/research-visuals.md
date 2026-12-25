@@ -7,11 +7,11 @@ forecast.
 ## Per-bar equity
 
 A research backtest that finishes keeps, for every bar, the strategy's
-equity and a buy-and-hold reference. Research reads them from
+equity and a buy-and-hold reference. The workstation serves them at
 `GET /api/v1/jobs/{job_id}/equity`, behind the same session, origin and
-host checks as the job's other reads. The receipt keeps its own curve of
-at most 64 points. The per-bar file changes nothing in the receipt, the
-stored result, the run record or any hash.
+host checks as the job's other reads. No screen draws them yet. The
+receipt keeps its own curve of at most 64 points. The per-bar file changes
+nothing in the receipt, the stored result, the run record or any hash.
 
 The response names the job, its run id, the receipt's
 `receipt_canonical_sha256`, the `series_sha256` that seals the stored
@@ -45,12 +45,16 @@ before its first bar − 1) × 100. The first month starts from the first
 bar's equity instead. When every month of a year has a return, they
 compound, up to rounding, to that year's `per_year`.
 
-- `partial: true` means the month's bars start after it begins or end
-  before it ends, as in the first and last months of most runs.
-- `gap: true` means missing bars or a repeated time fall inside the month
-  or right before its first bar. Its return is null, because it would
-  bridge bars the data does not have. The receipt's `per_year` does bridge
-  them.
+- `partial: true` means the month's first bar opens after the month
+  begins, or its last bar closes before or after the month ends, as in
+  the first and last months of most runs.
+- `gap: true` means two bars in a row are not exactly one bar apart:
+  bars are missing, a time repeats, or bars are closer together or
+  further apart than the run's timeframe. It marks the month of the later
+  of the two bars, and the month of the earlier one too when that bar
+  closes before its month ends. The month's return is null, because it
+  would bridge bars the data does not have. The receipt's `per_year` does
+  bridge them.
 - A month without any bar has no entry.
 - A month that starts at or below 0 has no return.
 
@@ -60,8 +64,10 @@ The route answers 404 with fixed words that never name a file:
 
 - `equity_unavailable`: the job kept no per-bar equity. That covers runs
   from before this change, jobs of other kinds (batches, sweeps,
-  walk-forwards, portfolios), jobs that failed or have not finished, and a
-  run too long to keep (see below) or whose file could not be written.
+  walk-forwards, portfolios), jobs that failed or have not finished, a
+  run too long to keep (see below) or whose file could not be written, and
+  a job whose workstation stopped after it recorded the job as finished
+  but before it wrote the file.
 - `equity_unreadable`: a file is there but cannot be read, is damaged, or
   names another job, run, receipt or other bars.
 - `not_found`: there is no such job.
@@ -71,13 +77,16 @@ The receipt and the stored result stay readable in every case.
 ### Where it is kept
 
 The file is `<home>/research-equity/<job_id>.json`, beside the job's
-other research side-cars. It is written once, before the job reads as
-finished, and never rewritten. It names the job, the run id and the
-receipt digest, and starts with the SHA-256 of its contents. The digest
-detects damage; it does not prove who wrote the file. A run of more than
-1,000,000 bars, or with an amount longer than 64 digits before or 128
-after the point, keeps no file. At 100,000 hourly bars the file is about
-6.7 MB and a response about 10 MB.
+other research side-cars. It is written once, right after the job record
+and before the running workstation shows the job as finished, and never
+rewritten. It names the job, the run id and the receipt digest, and
+starts with the SHA-256 of its contents. The digest detects damage; it
+does not prove who wrote the file. A run of more than 1,000,000 bars, or
+with an amount longer than 64 digits before or 128 after the point, keeps
+no file. The file takes about 67 bytes a bar: about 6.7 MB at 100,000
+hourly bars, with a response of about 10 MB. One read at the 1,000,000-bar
+limit takes about 0.5 to 0.8 GB of memory while it runs, so the
+workstation reads one series at a time and other requests wait their turn.
 
 A home backup or export includes the file, like the other research
 side-cars, so a restored home keeps each series with its job. A strategy

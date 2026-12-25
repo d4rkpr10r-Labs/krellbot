@@ -6,8 +6,11 @@ fixed-point text, in ``<home>/research-equity/<job_id>.json``. The file names
 the job, its run id and its receipt digest, and opens with the SHA-256 of its
 body. It is evidence beside the receipt, never part of it: the 13-key
 receipt, the stored ``{legacy_receipt, trace}`` result, the run record and
-every hash are the same with or without it. The job manager writes it once,
-before the job reads as succeeded, and never rewrites it.
+every hash are the same with or without it. The job manager encodes and
+hashes the marks before it takes its lock, writes the file once under it,
+right after the job record and before the job reads as succeeded, and never
+rewrites it. A process that stops between those two writes leaves a
+succeeded job with no file, which reads as no series recorded.
 
 Each read checks the file against the job and its stored trace, then works
 out every bar's drawdown and the UTC monthly returns from the marks under the
@@ -46,11 +49,14 @@ _FRACTION_DIGITS = 128
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _BODY_KEYS = frozenset({"schema_version", "job_id", "run_id", "receipt_canonical_sha256", "rows"})
-# The file is ``{"sha256":"<64 hex>","body":<body>}``. Everything but the rows
-# fits in this many bytes, and a row in this many: a time of at most 15
-# characters, two marks of at most 194 and its punctuation come to 412.
+# The file is ``{"sha256":"<64 hex>","body":<body>}``, and the body opens with
+# its rows, so they can be encoded and hashed before the job's own fields are
+# known. Everything but the rows fits in this many bytes, and a row in this
+# many: a time of at most 15 characters, two marks of at most 194 and its
+# punctuation come to 412.
 _HEAD = b'{"sha256":"'
 _MIDDLE = b'","body":'
+_ROWS = b'{"rows":'
 _FIXED_BYTES = 1024
 _ROW_BYTES = 512
 _HUNDRED = Decimal(100)
@@ -82,32 +88,50 @@ def marks(records: list, benchmark: list) -> list | None:
         return None
 
 
-def write(home: Path, job_id: str, run: dict | None, rows: list | None) -> bool:
-    """Keep a succeeded job's ``marks``; whether they were written.
+def encode(rows: object) -> tuple[bytes, object] | None:
+    """``marks`` as the series file's rows and the running SHA-256 of the body so far.
+
+    The slow part of keeping a series, done before the job manager takes its
+    lock. ``None`` for no rows or more than ``MAX_ROWS``; ``write`` then
+    keeps nothing.
+    """
+    if not isinstance(rows, list) or not rows or len(rows) > MAX_ROWS:
+        return None
+    try:
+        encoded = json.dumps(rows, separators=(",", ":"), allow_nan=False).encode("ascii")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    running = hashlib.sha256(_ROWS)
+    running.update(encoded)
+    return encoded, running
+
+
+def write(home: Path, job_id: str, run: dict | None, encoded: tuple[bytes, object] | None) -> bool:
+    """Keep a succeeded job's ``encode``d marks under its id, run id and receipt digest; whether they were written.
 
     The job's result never depends on it: a failed write leaves nothing at
     the final path, and the route then says no series was recorded.
     """
     path = _path(home, job_id)
-    if path is None or not rows or len(rows) > MAX_ROWS or not isinstance(run, dict):
+    if path is None or encoded is None or not isinstance(run, dict):
         return False
     try:
         if not _DIGEST.fullmatch(run["run_id"]) or not _DIGEST.fullmatch(run["receipt_canonical_sha256"]):
             return False
-        body = json.dumps(
-            {
-                "schema_version": SCHEMA_VERSION,
-                "job_id": job_id,
-                "run_id": run["run_id"],
-                "receipt_canonical_sha256": run["receipt_canonical_sha256"],
-                "rows": rows,
-            },
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("ascii")
+        rows, running = encoded
+        fields = {
+            "schema_version": SCHEMA_VERSION,
+            "job_id": job_id,
+            "run_id": run["run_id"],
+            "receipt_canonical_sha256": run["receipt_canonical_sha256"],
+        }
+        # The body's own fields after its rows: ``,"schema_version":...}``.
+        rest = b"," + json.dumps(fields, separators=(",", ":")).encode("ascii")[1:]
+        sealed = running.copy()
+        sealed.update(rest)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        atomic_write(path, _HEAD + hashlib.sha256(body).hexdigest().encode("ascii") + _MIDDLE + body + b"}")
-    except (OSError, TypeError, ValueError, KeyError, RecursionError):
+        atomic_write(path, b"".join((_HEAD, sealed.hexdigest().encode("ascii"), _MIDDLE, _ROWS, rows, rest, b"}")))
+    except (OSError, TypeError, ValueError, KeyError, AttributeError):
         return False
     return True
 
@@ -181,9 +205,11 @@ def _drawdowns_and_months(rows: list, trace: list, interval: int) -> list[dict]:
     the first bar, as the receipt's ``max_drawdown_pct`` takes it, and
     ``None`` while the peak is at or below 0. A bar belongs to the UTC month
     of its open time. The first month starts from the first bar's mark and
-    each later one from the mark before its first bar. A month next to or
-    holding a step that is not exactly one bar (a missing bar, a repeated
-    time) has no return.
+    each later one from the mark before its first bar. A step between two
+    bars in a row that is not exactly one bar (missing bars, a repeated time,
+    bars closer together or further apart) leaves the month of its later bar
+    without a return, and the month of its earlier bar too when that bar
+    closes before its month ends.
     """
     months: list[dict] = []
     peak = previous_ts = previous_mark = None
@@ -229,7 +255,8 @@ def _closed(month: dict, covered_to: int, last: Decimal, missing_inside: bool) -
     first = month["first"]
     return {
         "month": month["month"],
-        # Its bars start after it begins or end before it ends.
+        # Its first bar opens after it begins, or its last bar does not close
+        # exactly at its end: before it, or past it.
         "partial": month["opened"] != month["start"] or covered_to != month["end"],
         "gap": gap,
         "return_pct": None if gap or first <= 0 else format((last / first - 1) * _HUNDRED, "f"),
