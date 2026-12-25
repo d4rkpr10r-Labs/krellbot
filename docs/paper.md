@@ -174,9 +174,13 @@ that is still forming only for prices, because its close can change until
 the exchange settles it. A candle can close while that read is under way.
 The strategy decides only on candles that had closed when the read began,
 going by the earlier of the computer clock's readings just before and just
-after the read. A candle that closed during the read waits for the next
-check, which decides on its final close, and the check prints
-`<venue> <pair>: skipped a candle that closed during the price read; the next check uses it`.
+after the read. A candle that closed during the read is left to the next
+check, and the check prints
+`<venue> <pair>: skipped a candle that closed during the price read; the next check uses it unless a newer candle has closed by then`.
+Each check decides only on the newest closed candle. So the next check
+decides on the skipped candle's final close if it runs before the following
+candle closes; if it runs later, it decides on that newer candle and the
+skipped one is never decided.
 Nothing is refused: stops, exits and Close position work as usual. If the
 pack's timeframe cannot be read, the check records `fetch_error` with
 `UnknownCandleTimeframe` for that market, as for any failed read

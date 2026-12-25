@@ -1392,7 +1392,9 @@ def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None
     readings taken just before and just after the read, so a clock that steps
     back during the read moves the cut back with it. A candle that closes
     while its prices are being read can still carry a provisional close: the
-    strategy does not see it until the next check, and the tick says so.
+    strategy does not decide on it in this check, and the tick says so. A
+    check decides only the newest closed candle, so the next check decides it
+    unless a newer candle has closed by then.
 
     When ``keeps_forming`` is provided and returns False (fetch did not retain
     a forming bar), return the price series unchanged — fakes that already
@@ -1418,7 +1420,10 @@ def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None
         ended_ms = int(clock() * 1000)
         closed = drop_forming(candles, tf, min(started_ms, ended_ms))
         if len(closed) < len(drop_forming(candles, tf, max(started_ms, ended_ms))):
-            line = f"{venue} {pair}: skipped a candle that closed during the price read; the next check uses it"
+            line = (
+                f"{venue} {pair}: skipped a candle that closed during the price read;"
+                " the next check uses it unless a newer candle has closed by then"
+            )
             print(kb_sanitize.text(line, max_len=200), flush=True)
         return closed
 

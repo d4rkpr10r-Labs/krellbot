@@ -23,18 +23,19 @@ END = 2 * HOUR  # The candle that opens at HOUR closes here.
 
 
 class _Feed:
-    """One pair's candles. The read numbered ``crosses_close`` ends at END."""
+    """One pair's candles. The read numbered ``crosses_close`` ends at ``read_ends_at``."""
 
     def __init__(self):
         self.now = END - 1
         self.bars = [_bar(0, close="19"), _bar(HOUR, close="20")]
         self.reads = 0
         self.crosses_close = None
+        self.read_ends_at = END
 
     def __call__(self, venue, pair):
         self.reads += 1
         if self.reads == self.crosses_close:
-            self.now = END
+            self.now = self.read_ends_at
         return list(self.bars)
 
     def open_wallet(self, home):
@@ -54,7 +55,7 @@ def _cursor(home):
     return state["last_applied_ts_by_pair"][PAIR]
 
 
-@pytest.mark.parametrize("read", ["entry", "repair", "snapshot"])
+@pytest.mark.parametrize("read", ["entry", "repair", "snapshot", "snapshot with the clock stepping back"])
 def test_a_read_across_a_close_leaves_the_final_low_to_a_later_check_after_a_restart(home, read):
     feed = _Feed()
     wallet = feed.open_wallet(home)
@@ -65,13 +66,16 @@ def test_a_read_across_a_close_leaves_the_final_low_to_a_later_check_after_a_res
         wallet.cancel_stops(PAIR)
         feed.crosses_close = feed.reads + 1
         wallet.place_stop("repair", Decimal(5), Decimal(15), pair=PAIR)
-    if read == "snapshot":
+    if read.startswith("snapshot"):
+        if read != "snapshot":
+            feed.now, feed.read_ends_at = END, END - 1  # The read starts after the close and ends before it.
         feed.crosses_close = feed.reads + 1
         assert len(wallet.snapshot().open_orders) == 1  # The low seen so far, 19, is above the stop.
-    assert feed.now == END
+    assert feed.now == feed.read_ends_at
     assert _cursor(home) == 0
 
     # The final candle dipped to 14 just before it closed.
+    feed.now = END
     feed.bars[-1] = _bar(HOUR, close="20", low="14")
     truth = feed.open_wallet(home).snapshot()
     assert _cursor(home) == HOUR

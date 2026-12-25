@@ -870,8 +870,10 @@ class PaperVenue:
     def _apply_triggered_stops(self) -> None:
         """Fill a resting stop when a newer closed bar's low touches it.
 
-        The entry bar is marked applied when the entry is placed, so the stop
-        just attached cannot fire on that same bar. A later closed bar fires
+        Placing an entry or repairing a stop marks applied only the bars that
+        had closed before it took effect. The bar in progress at that moment
+        is checked once it closes, on its whole range, so a low from before
+        the entry or repair can still fire the stop. A later closed bar fires
         at min(stop, open) * (1 - sell slippage), before any new signal fill.
         When timeframe is known, a provisional bar (``_stop_observation``:
         one still forming, or closed or begun during the read) may also

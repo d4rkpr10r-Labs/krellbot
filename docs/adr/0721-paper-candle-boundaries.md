@@ -10,11 +10,11 @@ Refusing a read that spans a close would also refuse Close position and stop-can
 
 ## Decision
 
-A strategy decides only on candles closed at the earlier of the clock readings just before and just after its read. The check prints one plain line for a candle that closed during the read, and the next check decides it. A public read whose pack interval cannot be read is refused. Whether a fetch can return forming candles is read from its signature before the first call, so an error inside a read is never retried as a closed-only read. A stop can fill on any low from a candle that had not closed when the read began, oldest first, and that sale is saved once. The stop cursor passes only candles closed at that earlier reading and, for a stop just placed or repaired, by the time it became active.
+A strategy decides only on candles closed at the earlier of the clock readings just before and just after its read. The check prints one plain line for a candle that closed during the read. A check decides only the newest closed candle, so the next check decides that candle unless a newer one has closed by then. A public read whose pack interval cannot be read is refused. Whether a fetch can return forming candles is read from its signature before the first call, so an error inside a read is never retried as a closed-only read. A stop can fill on any low from a candle that had not closed when the read began, oldest first, and that sale is saved once. The stop cursor passes only candles closed at that earlier reading and, for a stop just placed or repaired, by the time it became active.
 
 ## Consequences
 
-A candle that closes during a read is decided one check later, on its final close. A check can decide the candle before it up to one read's duration after a newer close. Nothing is refused, so stops, exits and Close position go on. A stop that filled is gone, so only a new stop from a later entry can fill on the same candle, under its own fill id. Wallet files keep their format.
+A candle that closes during a read is decided one check later, on its final close, if that check runs before the next close. A later check decides the newer candle and the skipped one is never decided, as if the check that skipped it had run just before the close; before this change that check acted on the provisional close. A check can decide the candle before it up to one read's duration after a newer close. Nothing is refused, so stops, exits and Close position go on. A stop that filled is gone, so only a new stop from a later entry can fill on the same candle, under its own fill id. Wallet files keep their format.
 
 ## Reversal
 

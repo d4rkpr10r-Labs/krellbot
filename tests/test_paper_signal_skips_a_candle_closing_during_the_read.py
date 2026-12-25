@@ -2,10 +2,12 @@
 
 A public read can start before a candle closes and end after it. The wallet
 may still price from what came back, but the strategy sees only candles closed
-at the earlier of the clock readings around the read, the tick says plainly
-that it skipped the candle that closed meanwhile, and the next check decides
-it. Nothing is refused, so exits and stops go on. A read that fails inside the
-transport is never sent again as a closed-only read.
+at the earlier of the clock readings around the read, and the tick says
+plainly that it skipped the candle that closed meanwhile. A check decides only
+the newest closed candle, so the next check decides the skipped one unless a
+newer candle has closed by then. Nothing is refused, so exits and stops go on.
+A read that fails inside the transport is never sent again as a closed-only
+read.
 """
 
 import contextlib
@@ -27,7 +29,10 @@ from tests.test_public_spot_feeds import ROUTES, envelope, row
 HOUR = TF_MS["1h"]
 END = 1_797_213_600_000  # A candle closes here.
 PAIR = "BTC-USDT"
-SKIPPED = "skipped a candle that closed during the price read; the next check uses it"
+SKIPPED = (
+    "skipped a candle that closed during the price read;"
+    " the next check uses it unless a newer candle has closed by then"
+)
 
 # Every venue whose scheduled paper read keeps the forming candle for prices.
 # Hyperliquid's feed returns only candles closed when its request starts.
@@ -89,11 +94,27 @@ class _Feed:
         yield io.BytesIO(json.dumps(self._answer()).encode())
 
 
-def test_a_tick_whose_read_spans_a_close_buys_nothing_on_that_candle_and_the_next_tick_decides_it(
+@pytest.mark.parametrize(
+    ("next_check", "newer", "decided", "fills", "free_cash", "holdings"),
+    [
+        # Before the following close, the next check decides the skipped candle, once.
+        (END + 202, [], [(END - HOUR, "entry")], ["buy"], "745.1969625", [{"symbol": "BTC", "qty": "19.21155"}]),
+        # After it, a check decides only the newest closed candle: the skipped one is never decided.
+        (END + HOUR + 60_000, [(END + HOUR, "13.5")], [(END, "flat")], [], "1000", []),
+    ],
+    ids=["before the next close", "after the next close"],
+)
+def test_a_candle_skipped_during_the_read_is_decided_by_the_next_check_unless_a_newer_one_has_closed(
     home,
     workstation,  # noqa: F811
     monkeypatch,
     capsys,
+    next_check,
+    newer,
+    decided,
+    fills,
+    free_cash,
+    holdings,
 ):
     clock = _Clock(END - 1)
     clock.install(monkeypatch)
@@ -109,32 +130,34 @@ def test_a_tick_whose_read_spans_a_close_buys_nothing_on_that_candle_and_the_nex
             if url == MARKETS[venue][1]:
                 return metadata(venue)
             reads.append(clock.now)
-            clock.now = END + 202
+            clock.now = max(clock.now, END + 202)
             return envelope(venue, rows)
 
     transport = Public()
     assert cli.cmd_tick(["--venue", venue], transport=transport) == 0
     assert f"{venue} {PAIR}: {SKIPPED}" in capsys.readouterr().out
     assert reads == [END - 1]
-    [decided] = [e for e in journal.read_records_lenient(home) if e["kind"] == "tick"]
-    assert decided["bar_ts"] == END - 2 * HOUR  # The newest candle closed when the read began.
+    [first] = [e for e in journal.read_records_lenient(home) if e["kind"] == "tick"]
+    assert first["bar_ts"] == END - 2 * HOUR  # The newest candle closed when the read began.
     position, history = _read_position_and_run(workstation)
     assert position["holdings"] == [] and Decimal(position["free_cash"]) == 1000
     assert history["recent_fills"] == []
 
-    # The next tick reads the final close and a newly forming candle.
+    # The next check reads the skipped candle's final close and the candles after it.
+    clock.now = next_check
     tail = row(venue, END, close="13.25")
     tail[1:5] = ["13", "14", "12.90", "13.25"]
     rows.append(tail)
+    rows.extend(row(venue, ts, close=close) for ts, close in newer)
     assert cli.cmd_tick(["--venue", venue], transport=transport) == 0
     assert SKIPPED not in capsys.readouterr().out
+    assert set(reads[1:]) == {next_check}
     ticks = [e for e in journal.read_records_lenient(home) if e["kind"] == "tick"]
-    assert [(e["bar_ts"], e["detail"]["reason"]) for e in ticks[1:]] == [(END - HOUR, "entry")]
+    assert [(e["bar_ts"], e["detail"]["reason"]) for e in ticks[1:]] == decided
     position, history = _read_position_and_run(workstation)
-    [fill] = history["recent_fills"]
-    assert fill["side"] == "buy"
-    assert Decimal(position["free_cash"]) == Decimal("745.1969625")
-    assert position["holdings"] == [{"symbol": "BTC", "qty": "19.21155"}]
+    assert [fill["side"] for fill in history["recent_fills"]] == fills
+    assert Decimal(position["free_cash"]) == Decimal(free_cash)
+    assert position["holdings"] == holdings
 
 
 @pytest.mark.parametrize("venue", sorted(VENUE_PAIRS))
@@ -235,6 +258,22 @@ def test_a_reader_that_takes_neither_call_fails_as_a_read(home):
     with pytest.raises(cli.CandleFetchError, match="TypeError") as err:
         signals("bitmart", PAIR)
     assert err.value.pair == PAIR
+
+
+def test_a_reader_whose_signature_cannot_be_read_still_keeps_the_forming_candle_out_of_signals(home, monkeypatch):
+    _Clock(END + 1).install(monkeypatch)
+    calls = []
+
+    class Opaque:
+        __signature__ = "unreadable"  # inspect.signature cannot read it.
+
+        def __call__(self, venue, pair, tf, transport, **options):
+            calls.append(options)
+            return [SimpleNamespace(ts_ms=END - HOUR), SimpleNamespace(ts_ms=END)]
+
+    signals = _public_readers(home, object(), Opaque())
+    assert [candle.ts_ms for candle in signals("bitmart", PAIR)] == [END - HOUR]
+    assert calls == [{"include_forming": True}]
 
 
 def test_a_type_error_inside_the_scheduled_read_fails_it_without_a_second_request(home, monkeypatch):
