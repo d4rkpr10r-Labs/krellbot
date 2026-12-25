@@ -1,0 +1,157 @@
+{
+  "plans": {
+    "grid": {
+      "schema_version": 1.1,
+      "id": "forward-grid",
+      "version": "1.0.0",
+      "label": "Forward grid",
+      "author": "krellbot tests",
+      "origin": "Forward plan review example.",
+      "timeframe": "1h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["close", ">", 1],
+      "exit": ["mean", "<", 1],
+      "risk": {"max_account_pct": 20, "stop": {"type": "pct", "pct": 30}},
+      "markets": [{"venue": "kraken", "pair": "SUIUSD"}],
+      "execution": {
+        "entries": [
+          {"order_type": "limit", "limit_price": "10", "time_in_force": "gtc", "weight_bps": 5000},
+          {"order_type": "limit", "limit_price": "8", "time_in_force": "gtc", "weight_bps": 5000}
+        ],
+        "grid": {"sell_limits": ["12", "10"], "model": "grid_cross"}
+      }
+    },
+    "fineGrid": {
+      "schema_version": 1.1,
+      "id": "forward-fine-grid",
+      "version": "1.0.0",
+      "label": "Forward fine grid",
+      "author": "krellbot tests",
+      "origin": "Forward plan review example.",
+      "timeframe": "4h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["close", ">", 1],
+      "exit": ["mean", "<", 1],
+      "risk": {"max_account_pct": 1, "stop": {"type": "pct", "pct": 0.000001}},
+      "markets": [
+        {"venue": "kraken", "pair": "XXBTZUSD"},
+        {"venue": "coinbase", "pair": "BTC-USD"},
+        {"venue": "binance", "pair": "BTCUSDT"},
+        {"venue": "kraken", "pair": "SUIUSD"}
+      ],
+      "execution": {
+        "entries": [
+          {"order_type": "limit", "limit_price": "999999999999.000000000001", "time_in_force": "gtc", "weight_bps": 9999},
+          {"order_type": "limit", "limit_price": "0.000000000001", "time_in_force": "gtc", "weight_bps": 1}
+        ],
+        "grid": {"sell_limits": ["999999999999.000000000002", "999999999999.999999999999"], "model": "grid_cross"}
+      }
+    },
+    "depthGrid": {
+      "schema_version": 1.1,
+      "id": "mode-grid",
+      "version": "1.0.0",
+      "label": "Forward depth grid",
+      "author": "krellbot tests",
+      "origin": "Forward plan review example.",
+      "timeframe": "1d",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["close", ">", 1],
+      "exit": ["mean", "<", 1],
+      "risk": {"max_account_pct": 100, "stop": {"type": "atr", "len": 2, "mult": 0.5}},
+      "markets": [
+        {"venue": "kraken", "pair": "SUIUSD"},
+        {"venue": "kraken", "pair": "XXBTZUSD"},
+        {"venue": "coinbase", "pair": "ETH-USD"},
+        {"venue": "binance", "pair": "SOLUSDT"}
+      ],
+      "mode": {"kind": "grid", "levels": 3},
+      "execution": {
+        "entries": [
+          {"order_type": "limit", "limit_price": "10", "time_in_force": "gtc", "weight_bps": 2500},
+          {"order_type": "limit", "limit_price": "9", "time_in_force": "gtc", "weight_bps": 2500},
+          {"order_type": "limit", "limit_price": "8", "time_in_force": "gtc", "weight_bps": 5000}
+        ],
+        "grid": {"sell_limits": ["11", "10.5", "12"], "model": "depth_constrained"}
+      }
+    },
+    "basket": {
+      "schema_version": 1.1,
+      "id": "mode-rebalance",
+      "version": "1.0.0",
+      "label": "Forward basket",
+      "author": "krellbot tests",
+      "origin": "Forward plan review example.",
+      "timeframe": "1h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["close", ">", 1],
+      "exit": ["mean", "<", 1],
+      "markets": [{"venue": "kraken", "pair": "BTCUSD"}, {"venue": "kraken", "pair": "ETHUSD"}],
+      "mode": {
+        "kind": "rebalance",
+        "threshold_pct": 0.05,
+        "targets": [
+          {"symbol": "BTC", "weight_pct": 50},
+          {"symbol": "ETH", "weight_pct": 30},
+          {"symbol": "USD", "weight_pct": 20}
+        ]
+      },
+      "risk": {"max_account_pct": 80, "stop": {"type": "pct", "pct": 20}},
+      "execution": {
+        "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+        "basket": {"signal_pair": "BTCUSD", "model": "basket_next_open"}
+      }
+    },
+    "wideBasket": {
+      "schema_version": 1.1,
+      "id": "mode-rebalance",
+      "version": "1.0.0",
+      "label": "Forward wide basket",
+      "author": "krellbot tests",
+      "origin": "Forward plan review example.",
+      "timeframe": "1d",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["close", ">", 1],
+      "exit": ["mean", "<", 1],
+      "markets": [
+        {"venue": "kraken", "pair": "XXBTZUSD"},
+        {"venue": "kraken", "pair": "ETHUSD"},
+        {"venue": "kraken", "pair": "SOL-USD"},
+        {"venue": "kraken", "pair": "DOTUSD"}
+      ],
+      "mode": {
+        "kind": "rebalance",
+        "threshold_pct": 0.0000001,
+        "targets": [
+          {"symbol": "BTC", "weight_pct": 25.5},
+          {"symbol": "ETH", "weight_pct": 24.4999},
+          {"symbol": "SOL", "weight_pct": 0.0001},
+          {"symbol": "DOT", "weight_pct": 50}
+        ]
+      },
+      "risk": {"max_account_pct": 100, "stop": {"type": "pct", "pct": 100}},
+      "execution": {
+        "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+        "basket": {"signal_pair": "SOL-USD", "model": "basket_next_open"}
+      }
+    }
+  },
+  "pairs": [
+    ["kraken", "XXBTZUSD", ["BTC", "USD"]],
+    ["kraken", "XETHZUSD", ["ETH", "USD"]],
+    ["kraken", "XBTUSD", ["BTC", "USD"]],
+    ["kraken", "SUIUSD", ["SUI", "USD"]],
+    ["kraken", "DOGEUSD", ["DOGE", "USD"]],
+    ["kraken", "XXDG-ZUSD", ["DOGE", "USD"]],
+    ["kraken", "SOL-USD", ["SOL", "USD"]],
+    ["coinbase", "BTC-USD", ["BTC", "USD"]],
+    ["coinbase", "BTC-PYUSD", ["BTC", "PYUSD"]],
+    ["binance", "BTCUSDT", ["BTC", "USDT"]],
+    ["binance", "XBT-USDT", ["BTC", "USDT"]],
+    ["binance", "ETHBTC", ["ETH", "BTC"]],
+    ["binance", "SHIBUSD", null],
+    ["binance", "XRPRLUSD", null],
+    ["binance", "ABCD", null],
+    ["kraken", "AI16ZUSD", null]
+  ]
+}

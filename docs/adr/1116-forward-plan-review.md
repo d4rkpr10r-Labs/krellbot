@@ -1,40 +1,51 @@
-# 1116. Use the saved execution plan in a forward account review
+# 1116 · Review a forward grid or basket plan beside it in Strategies
 
 ## Context
 
-The workstation can open an isolated forward account for a v1.1 grid,
-basket or margin strategy. Ordinary spot descriptions refer to a single
-purchase and a stop below the signal close. Those descriptions contradict
-a short position and obscure the sizing of a grid or shared basket.
+A forward paper account runs a validated grid or basket revision on bars
+the owner sends ([ADR 1011](1011-forward-paper.md)). Main starts these
+accounts through the API only, so the owner reads the plan in
+**Strategies** first. There, every grid and basket plan showed **Unknown**
+in **Before this paper run**. The detail panel described them as single
+orders: a percentage "per entry", a stop from "the signal bar's close"
+that is raised later, "cannot go short, take partial exits", and the
+scheduled market's hourly checks, venue fee and slippage. None of that is
+what the grid or basket engine does.
 
 ## Decision
 
-Use the same five fields in Strategies and at account setup. Resolve the
-market, conditions and indicator periods from the revision. Check the
-execution fields before using their values. The order and risk model must
-agree. Return unknown if the review cannot establish those terms.
+Read the saved revision in `frontend/src/features/paper/forwardSummary.ts`
+and fill C-05a's five rows ([ADR 1133](1133-scheduled-plan-review.md))
+with what `execution/grid.replay_grid`, `application/basket.replay_basket`
+and `application/forward` do. A grid states its levels and shares of the
+starting cash, the candle or depth fill rule, the stop below each buy
+price that never moves and wins its purchase bar, and the exit rule
+selling every level. A basket states its shared cash, targets as written
+(a missing quote target is 0%), the drift band, its stops at the highest
+price paid and the exit selling everything at the next open. Both say the
+fee is the only cost, that the whole cash can be lost over repeated
+trades, and when an account bar may buy.
 
-For a grid, show the starting cash cap and each corresponding buy, sell
-and weight. Compare the stored decimal strings as scaled integers. A
-depth-constrained order can use only the recorded liquidity. For a basket,
-validate targets against the shared quote and distinguish the signal
-market from the full allocation. For margin, name the product, direction,
-isolated collateral, leverage and mark-based protection.
+Only exact plans are read: the schema's key sets and limits, prices
+compared as exact decimals, weights summing to exactly 100 and asset
+targets within the account cap. Basket pairs are read as
+`research_portfolio.market_identity` reads them; a reading the mirror
+cannot be sure of shows **Unknown**. The detail panel uses the review's
+size and loss rows for these plans, drops the single-order notes and
+hides the scheduled market's costs.
 
-Use the reviewed allocation and loss evidence in the detailed explanation
-for v1.1 plans. Keep single-order limitations and signal-bar stop wording
-on their applicable v1 strategy. Forward fees and prices come from
-operator data. Scheduled spot fee estimates would describe another model.
+`tests/test_forward_plan_review_matches_the_engine.py` replays the
+examples in `forwardPlanExamples.json`, which the frontend tests also
+read, for each claim. The account rules are pinned by
+`tests/test_forward_grid.py`, `tests/test_forward_basket.py` and
+`tests/test_forward_commit_clock.py`.
 
 ## Consequences
 
-The review reads local bytes without starting an account or contacting
-a provider. Manual observations, freezes, timing and loss controls still
-govern new exposure. A stop cannot guarantee a realized loss amount.
-Malformed or unsupported evidence stays unknown. The server remains the
-authority for eligibility, pack validation and account state.
-
-## Reversal
-
-A replacement view should use the same saved terms and preserve all
-six forward examples, including the distinct stop direction for shorts.
+The review never starts, validates or arms anything. The server still
+refuses a market, recording or bar it cannot use. Margin plans keep
+showing **Unknown**: main has no forward margin account, so no sentence
+about one would be true. When forward margin or maker accounts merge,
+each adds one reader to `forwardSummary`, its examples to the fixture and
+its claims to the engine test. The account screen that arrives with them
+can show the same rows with `<SpotSummary bytes=... />`.

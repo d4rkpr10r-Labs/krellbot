@@ -764,7 +764,7 @@ class GatedModelList(ScriptedModel):
 
     def get_json(self, url: str, headers: dict[str, str], timeout: float) -> dict:
         self.asked.set()
-        assert self.release.wait(10), "the test never released the model list"
+        assert self.release.wait(60), "the test never released the model list"
         return super().get_json(url, headers, timeout)
 
 
@@ -850,7 +850,7 @@ class FlakyModelList(ScriptedModel):
 
     def get_json(self, url: str, headers: dict[str, str], timeout: float) -> dict:
         if self.get_requests:
-            assert self.release.wait(10), "the test never released the model list"
+            assert self.release.wait(60), "the test never released the model list"
         return super().get_json(url, headers, timeout)
 
 

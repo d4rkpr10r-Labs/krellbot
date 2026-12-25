@@ -1,0 +1,11 @@
+/* Unverified forecast history · KRELL-SIGNAL-20261010 */
+/* The field is cleared after every choice, so its own text would read "No file chosen" beside the chosen file's name. */
+.kbot-shell .market-panel.forecast-history input[type="file"] { color: transparent; }
+/* Score file stays focusable while a file is scored, so it takes the disabled look and drops the shell's hover and
+   press effects, as the busy replay button of the event wait guide does (MarketsView.css). */
+.forecast-history button[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+.kbot-shell .forecast-history button[aria-disabled="true"]:is(:hover, :active) {
+  border-color: var(--line);
+  transform: none;
+  filter: none;
+}

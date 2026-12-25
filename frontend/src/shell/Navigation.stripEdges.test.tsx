@@ -105,3 +105,35 @@ it("honors a slow drag made up of one-pixel scroll events", async () => {
   expect(strip.scrollLeft).toBe(104);
   expect(strip.dataset.fade).toBe("both");
 });
+
+it("keeps following the tab when a wider strip clamps the offset the reveal left", async () => {
+  const { strip, rerender, resize, width, fontsReady } = phoneStrip();
+  const settings = strip.querySelector<HTMLElement>('[data-view="settings"]')!;
+  let tabWidth = 80;
+  settings.getBoundingClientRect = () => new DOMRect(420 - strip.scrollLeft, 0, tabWidth, 44);
+  rerender(<Navigation active="settings" onChange={vi.fn()} />);
+  expect(strip.scrollLeft).toBe(110);
+  // The strip widens to 450: only 82 px of room remain, and the browser clamps the offset to it.
+  width(450);
+  strip.scrollLeft = 82;
+  resize(strip);
+  fireEvent.scroll(strip);
+  tabWidth += 40;
+  await fontsReady();
+  // Still following the tab: the wider label is revealed, 8 px further.
+  expect(strip.scrollLeft).toBe(90);
+});
+
+it("follows the tab again once the strip has no room left to scroll", async () => {
+  const { strip, tab, scroll, resize, width, fontsReady } = phoneStrip();
+  scroll(100);
+  // One pixel of room is none: the browser clamps the offset and the user's position is gone.
+  width(531);
+  strip.scrollLeft = 1;
+  resize(strip);
+  width(390);
+  resize(strip);
+  tab.getBoundingClientRect = () => new DOMRect(300 - strip.scrollLeft, 0, 150, 44);
+  await fontsReady();
+  expect(strip.scrollLeft).toBe(60);
+});

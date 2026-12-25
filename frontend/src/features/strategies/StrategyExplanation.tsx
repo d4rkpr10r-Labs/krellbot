@@ -11,6 +11,7 @@ import {
   type ExplainResult,
   type OperatorFiringNote,
 } from "./explainPack";
+import { forwardKind } from "../paper/forwardSummary";
 import { SpotSummary, spotSummary } from "../paper/RunSummary";
 import { StrategyExplanationCsvExport } from "./StrategyExplanationCsvExport";
 import "./StrategyExplanation.signal.css";
@@ -96,20 +97,24 @@ function TriggerKindList({
   );
 }
 
+// A grid or basket buys and sells at its own levels, targets and stops: the single-order limits do not apply.
+const PLAN_TERMS_NOTE =
+  "Entry and exit rules are checked only after a bar closes. Orders then follow the plan's own terms, as Before this paper run states.";
+
 /**
  * When the rules fire and what the format cannot do: a block of its own,
  * apart from the entry and exit sentences, which stay as they are.
  */
 function FiringBlock({
-  plan,
   notes,
   entry,
   exit,
+  planTerms,
 }: {
-  plan: boolean;
   notes: OperatorFiringNote[];
   entry: ConditionExplanation;
   exit: ConditionExplanation;
+  planTerms: boolean;
 }): JSX.Element {
   const headingId = useId();
   return (
@@ -139,8 +144,7 @@ function FiringBlock({
         className="kbot-feature__strategy-explanation-detail"
         data-testid="strategy-explanation-format-limits"
       >
-        {plan ? "The entry and exit conditions use closed bars. The saved execution plan determines when orders can fill."
-          : <>{FORMAT_LIMITS_NOTE} {CLOSED_BARS_NOTE}</>}
+        {planTerms ? PLAN_TERMS_NOTE : `${FORMAT_LIMITS_NOTE} ${CLOSED_BARS_NOTE}`}
       </p>
     </div>
   );
@@ -158,19 +162,16 @@ export function StrategyExplanation({
   bytes,
   revisionId,
 }: StrategyExplanationProps): JSX.Element {
-  const rules = useMemo<ExplainResult>(
+  const explanation = useMemo<ExplainResult>(
     () => explainPack(bytes, revisionId),
     [bytes, revisionId],
   );
+  // A forward grid or basket plan: its size and stop are the review's, never one order's.
+  const plan = useMemo(() => {
+    if (!explanation.parsed) return null;
+    return forwardKind(JSON.parse(bytes)) ? spotSummary(bytes) : null;
+  }, [bytes, explanation.parsed]);
 
-  const pack = rules.parsed ? JSON.parse(bytes) : null;
-  const plan = pack?.schema_version === 1.1;
-  const review = plan ? spotSummary(bytes) : null;
-  const explanation = review ? {
-    ...rules,
-    allocation: { text: review.size, supported: review.size !== "Unknown" },
-    stop: { text: review.loss, supported: review.loss !== "Unknown", semantics: [] },
-  } : rules;
   const savedLabel =
     explanation.savedStatus === "saved"
       ? `Saved revision ${explanation.revisionId}`
@@ -276,10 +277,10 @@ export function StrategyExplanation({
           </ul>
 
           <FiringBlock
-            plan={plan}
             notes={explanation.firing ?? []}
             entry={explanation.entry}
             exit={explanation.exit}
+            planTerms={plan !== null}
           />
 
           <h4 className="kbot-feature__strategy-explanation-section">
@@ -302,7 +303,7 @@ export function StrategyExplanation({
             ))}
           </ul>
 
-          {(!plan || pack.execution?.budget_schedule) && explanation.markets.map((market, index) => market.venue && market.pair ? (
+          {plan ? null : explanation.markets.map((market, index) => market.venue && market.pair ? (
             <SpotContract key={index} venue={market.venue} pair={market.pair} timeframe={explanation.timeframe.interval ?? ""} />
           ) : null)}
 
@@ -313,15 +314,15 @@ export function StrategyExplanation({
             className="kbot-feature__strategy-explanation-detail"
             data-testid="strategy-explanation-allocation"
           >
-            {explanation.allocation.text}
+            {plan ? plan.size : explanation.allocation.text}
           </p>
           <p
             className="kbot-feature__strategy-explanation-detail"
             data-testid="strategy-explanation-stop"
           >
-            {explanation.stop.text}
+            {plan ? plan.loss : explanation.stop.text}
           </p>
-          {explanation.stop.semantics !== undefined &&
+          {!plan && explanation.stop.semantics !== undefined &&
           explanation.stop.semantics.length > 0 ? (
             <p
               className="kbot-feature__strategy-explanation-detail"
@@ -339,7 +340,7 @@ export function StrategyExplanation({
             revision and are not stated here.
           </p>
 
-          {explanation.hasUnknowns ? (
+          {explanation.hasUnknowns || plan?.size === "Unknown" ? (
             <p
               role="status"
               className="kbot-feature__strategy-explanation-unknowns"
