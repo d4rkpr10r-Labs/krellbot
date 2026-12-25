@@ -126,3 +126,47 @@ test("Decision markers read a daily-loss hold as a refusal with its rule and inp
   await expect(markers.getByRole("button", { name: /^Paper · (Intent|Fill) / })).toHaveCount(0);
   journey.assertGuards();
 });
+
+test("Rerun the other rule shows both versioned stops at the divergence, beside unchanged paper evidence", async ({ journey }) => {
+  const { page, workstation } = journey;
+  const seed = runGuardedCli(["-c", [
+    "import os",
+    "from pathlib import Path",
+    "from tests.test_paper_vs_replay_attribution import J10_ROWS, _eth_engine_run, _store_dataset",
+    "home = Path(os.environ['KRELLBOT_HOME'])",
+    "_eth_engine_run(home)",
+    "_store_dataset(home, J10_ROWS)",
+  ].join("\n")], { home: workstation.homeDir, commandLog: workstation.commandLog });
+  expect(seed.status, seed.stderr).toBe(0);
+  await chooseAdvancedRunMode(page);
+  await page.goto(workstation.baseURL);
+  await journey.waitForSessionReady(page);
+  await clickNav(page, "Run");
+  await page.getByRole("button", { name: "Why different?" }).click();
+  const panel = page.getByRole("region", { name: "Paper and replay" });
+  await expect(panel.getByRole("heading", { name: "Bar 10 · Decisions differ" })).toBeVisible();
+  const fill = panel.locator('section[id$="-Fill"]');
+  const recorded = await fill.textContent();
+  await panel.getByRole("button", { name: "Rerun the other rule" }).click();
+  const rules = panel.getByRole("region", { name: "Both stop rules on bar 10, simulated" });
+  // Static v1, the replay's own rule, stays long and stops on bar 11; the raised stop fires on bar 10.
+  await expect(rules).toContainText("Queued exit for the next open");
+  await expect(rules).toContainText("First stop on bar 11");
+  await expect(rules).toContainText("First stop on bar 10");
+  await expect(rules).toContainText("trigger 3403.11301269531268");
+  await expect(rules).toContainText("3059.9892400");
+  await expect(rules).toContainText("Simulated on this machine");
+  // The paper evidence still reads as recorded, and focus stays on the toggle.
+  expect(await fill.textContent()).toBe(recorded);
+  await expect(fill).toContainText("3059.98");
+  await expect(panel.getByRole("button", { name: "Close stop comparison" })).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect((await panel.getByRole("button", { name: "Close stop comparison" }).boundingBox())!.height)
+    .toBeGreaterThanOrEqual(44);
+  // Another bar closes the pair.
+  await panel.getByLabel("Inspect bar").selectOption("9");
+  await expect(rules).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Rerun the other rule" })).toHaveAttribute("aria-expanded", "false");
+  journey.assertGuards();
+});

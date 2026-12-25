@@ -29,6 +29,7 @@ CANDLES_FORMAT = "krellbot.candles.v1"
 _FIELDS = ("open", "high", "low", "close", "volume")
 _PRICE = re.compile(r"(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,16})?")
 _LAST_MS = 253402300799999
+_UNRECONCILED = "Experiment fills do not reconcile with the ledger."
 # A spot run's work grows with its bars times what each bar evaluates. A unit is about one element of
 # an indicator window. A bar costs 200 units, an indicator its window plus 64, a condition leaf 16. The
 # limit admits 100,000 bars with four indicators at lint's longest window. It also bounds the memory the
@@ -107,14 +108,18 @@ def _leaves(condition):
     return 1
 
 
-def _check_work(pack, steps):
+def _units(pack):
+    """The work of one bar of this pack."""
     windows = [indicators.lookback(params) for params in pack["indicators"].values()]
     stop = pack["risk"]["stop"]
     if stop["type"] == "atr":
         windows.append(int(stop["len"]))
     units = _BAR_UNITS + sum(w + _INDICATOR_UNITS for w in windows)
-    units += _LEAF_UNITS * (_leaves(pack["entry"]) + _leaves(pack["exit"]))
-    if steps * units > MAX_SPOT_WORK:
+    return units + _LEAF_UNITS * (_leaves(pack["entry"]) + _leaves(pack["exit"]))
+
+
+def _check_work(pack, steps):
+    if steps * _units(pack) > MAX_SPOT_WORK:
         raise ValueError("Experiment needs more work than v1 allows.")
 
 
@@ -139,34 +144,40 @@ def _holdout(home, pack, data, candles, declared):
     return {"from_ms": lock.holdout_from_ms, "to_ms": lock.holdout_to_ms, "lock_sha256": lock.lock_sha256}
 
 
-def _spot(pack, data, candles, cash, costs, holdout):
+def _settings(costs):
+    """The cost settings a research run passes to the loop and to its fill legs."""
     mult = float(costs["slippage_mult"])
     if Decimal(str(mult)) != Decimal(costs["slippage_mult"]):
         # A research run passes the multiplier as a float. Record only one it keeps exactly.
         raise ValueError("Invalid spot settings.")
-    settings = {"fee_bps": costs["fee_bps"], "slippage_bps": costs["slippage_bps"], "slippage_mult": mult}
+    return {"fee_bps": costs["fee_bps"], "slippage_bps": costs["slippage_bps"], "slippage_mult": mult}
+
+
+def _simulate(pack, candles, cash, costs, runner=Backtester):
+    """Main's research loop on these candles. Returns each bar's record, target, legs and status, and the runner.
+
+    ``runner`` is `Backtester`, or builds a subclass of it that only observes the loop.
+    """
+    settings = _settings(costs)
     runners = []
 
     def evaluate(stripped):
         # The research run's own construction and loop.
-        runner = Backtester(stripped, candles, starting_cash=Decimal(cash), **settings)
-        runners.append(runner)
-        return runner.run()
+        engine = runner(stripped, candles, starting_cash=Decimal(cash), **settings)
+        runners.append(engine)
+        return engine.run()
 
     try:
         records = prepare_v1(pack, [], len(candles) - 1, evaluate)
     except (DecimalException, OverflowError):
         raise ExperimentRefused(CODE_NUMERIC_OUT_OF_RANGE, NUMERIC_OUT_OF_RANGE_MESSAGE) from None
-    runner = runners[0]
+    engine = runners[0]
     legs = record_legs(records, starting_cash=Decimal(cash), **settings)
     if legs is None:
-        raise ValueError("Experiment fills do not reconcile with the ledger.")
-    reports = runner.protections or [None] * len(records)
-    rows, fees = [], Decimal(0)
-    for record, target, bar, report in zip(records, runner.targets, legs, reports, strict=True):
-        for leg in bar:
-            # Leg by leg, in the order a research run totals them.
-            fees += leg["fee"]
+        raise ValueError(_UNRECONCILED)
+    reports = engine.protections or [None] * len(records)
+    steps = []
+    for record, target, bar, report in zip(records, engine.targets, legs, reports, strict=True):
         if report is not None and report["status"] != "clear":
             status = report["status"]
         elif bar:
@@ -175,6 +186,17 @@ def _spot(pack, data, candles, cash, costs, holdout):
             status = "unfunded"
         else:
             status = "observed"
+        steps.append((record, target, bar, status))
+    return steps, engine
+
+
+def _spot(pack, data, candles, cash, costs, holdout):
+    steps, _ = _simulate(pack, candles, cash, costs)
+    rows, fees = [], Decimal(0)
+    for record, target, bar, status in steps:
+        for leg in bar:
+            # Leg by leg, in the order a research run totals them.
+            fees += leg["fee"]
         rows.append(
             {
                 "at_ms": record.ts_ms,

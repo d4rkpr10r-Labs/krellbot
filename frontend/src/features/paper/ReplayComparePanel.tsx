@@ -3,6 +3,7 @@ import { plainTime } from "../../components/format/timeFormat";
 import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
+import { RerunDecision, type ReplayReference } from "./RerunDecision";
 import "./ReplayComparePanel.signal.css";
 
 type Market = { venue: string; pair: string; pack: string };
@@ -33,7 +34,7 @@ type Answer = {
   venue: string; pair: string; pack_id: string; label: string;
   unavailable?: { message: string };
   window: { from_bar_ms: number; to_bar_ms: number };
-  replay: { pack_sha256: string; data_manifest_sha256: string };
+  replay: ReplayReference;
   research_run: { run_id: string; same_dataset: boolean } | null;
   comparison: {
     version: string;
@@ -215,6 +216,8 @@ function Window({ market, request, open, prefix, announce }: {
     <dl>{Object.entries(bar.attribution).map(([key, value]) =>
       <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{value.replaceAll("_", " ")}</dd></div>)}</dl>
     <Evidence bar={bar} anchor={anchor} rules={info.rules} />
+    {bar.replay && <RerunDecision key={JSON.stringify([market, identity, bar.bar_ts])} market={market}
+      replay={data.replay} bars={data.bars} start={page.start} index={index} stamp={bar.bar_ts} announce={announce} />}
     <details>
       <summary>All counts and model differences</summary>
       {Object.entries(data.counts).map(([name, count]) => <p key={name}>{labels[name] ?? name} · {count}</p>)}

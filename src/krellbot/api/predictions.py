@@ -66,6 +66,7 @@ _PUBLIC_MESSAGES = (
     "The recording does not match the strategy pack market.",
     "Polymarket token identity unavailable. Capture a new recording.",
     "Polymarket condition or outcome token mismatch.",
+    "Recorded settlement evidence contradicts the market state or observation time. Capture a new recording.",
     "Market identity changed during the recording.",
     "Recording SHA-256 does not match. Check the selected file.",
     "Unknown paper action.",
@@ -119,6 +120,20 @@ _PUBLIC_MESSAGES = (
     "The paper copy experiment could not run.",
     "Another copy experiment is still running.",
     "Check both sets of contracts and exclusions.",
+    # A joint pack 3 paper experiment (api/joint.py).
+    "Choose a joint pack of at most 64 KiB that passes lint.",
+    "This pack is not the revision you inspected. Inspect it again.",
+    "This revision is not saved. Save it as a draft again.",
+    (
+        "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. "
+        "If this answer stays the same a moment later, move <revision SHA-256>.json out of the drafts folder in the "
+        "Krellbot home, then save it again as a new draft."
+    ),
+    "Check the event recording and the spot history.",
+    "Supply exactly one event recording and one spot history.",
+    "The recorded contract terms are not the ones this pack names.",
+    "The local holdout locks could not be read.",
+    "The local files for this experiment could not be read or written.",
 )
 _FALLBACK_MESSAGES = {
     400: "Check the market, strategy and request fields.",
@@ -723,6 +738,10 @@ def register(app: FastAPI) -> None:
                 )
             )
 
+    from krellbot.api import watch_recording
+
+    watch_recording.register(app)
+
     @app.get("/api/v1/prediction-forecasts")
     def forecast_registry(request: Request):
         import sqlite3
@@ -929,3 +948,7 @@ def register(app: FastAPI) -> None:
             return _error(
                 PredictionReadError(503, "forecasts_unavailable", "The local forecast records could not be read.")
             )
+
+    from krellbot.api import joint
+
+    joint.register(app)

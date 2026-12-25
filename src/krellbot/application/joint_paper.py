@@ -1,6 +1,6 @@
 """Replay one joint pack 3 in isolated paper, through the frozen BTC study (ADR 1305).
 
-Library only: no route, page, run or command calls it yet. The pack's forecast is the
+Only the Markets joint paper routes (`api/joint.py`) call it, never a run or command. The pack's forecast is the
 study's `spot` alternative, its prior and the BTC probe averaged with equal weight, and
 its paper execution is that alternative's: main's exact prediction replay in its own
 temporary ledger, filled only from fresh depth strictly after the decision. Every clock,

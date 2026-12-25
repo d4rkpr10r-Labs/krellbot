@@ -1,6 +1,6 @@
 """Compare a spot-informed BTC forecast, the market midpoint and the same forecast without spot input (ADR 1302).
 
-Library only: no route, page, run or command calls it yet, and nothing it returns is a claim about
+Only `joint_paper` and `study_transfer` call it, never a run or command, and nothing it returns is a claim about
 market performance. The home is read for two things only, each once per study: the forecast registry's
 masked list, to see which contracts the frozen split withholds, and the spot holdout locks. Nothing is
 written to it. Each alternative runs main's exact prediction replay (`experiment_verifier.record`) in

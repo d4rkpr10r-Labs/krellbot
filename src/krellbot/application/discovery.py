@@ -11,7 +11,7 @@ from decimal import Context, Decimal, localcontext
 from krellbot.application import capture, watchlist
 from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import ObservationStore
-from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
+from krellbot.domain.event_contract import PRODUCTION, EventContractId, settlement_evidence_error, trading_eligibility
 from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.predictions import replay
 from krellbot.predictions.edge import MAX_AGE_MS
@@ -163,7 +163,8 @@ def _project(db, key, now, upto=_LAST):
     )
     if not _fresh(frame, now):
         return {**item, "reason": "stale"}, None
-    if not trading_eligibility(contract, now_ms=now).eligible:
+    # A replay refuses a capture whose settlement fields contradict it, so a trial never offers one.
+    if not trading_eligibility(contract, now_ms=now).eligible or settlement_evidence_error(contract):
         return {**item, "reason": "not_open"}, None
     if now - contract.open_ts_ms <= DAY:
         item["matches"].append("new")
@@ -203,6 +204,7 @@ def _project(db, key, now, upto=_LAST):
                 sample["source"] != current["source"]
                 or candidate.book["observed_at_ms"] >= older.book["observed_at_ms"]
                 or not trading_eligibility(candidate.market, now_ms=candidate.at_ms).eligible
+                or settlement_evidence_error(candidate.market)
             ):
                 break
         except _MALFORMED:

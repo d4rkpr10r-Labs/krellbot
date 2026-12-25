@@ -61,24 +61,28 @@ class FrameStore:
         self.stream.seek(self.offsets[index])
         return json.loads(self.stream.readline())
 
-    def digest(self, recording):
-        """Hash exactly the bytes of the canonical object, independent of chunk boundaries."""
-        digest = hashlib.sha256(b"{")
+    def chunks(self, recording):
+        """The same canonical bytes back the upload digest and the archive download."""
+        yield b"{"
         for index, key in enumerate(sorted(recording)):
             if index:
-                digest.update(b",")
-            digest.update(_canonical(key) + b":")
+                yield b","
+            yield _canonical(key) + b":"
             if key == "observations":
-                digest.update(b"[")
+                yield b"["
                 self.stream.seek(0)
                 for i, row in enumerate(self.stream):
-                    if i:
-                        digest.update(b",")
-                    digest.update(row[:-1])
-                digest.update(b"]")
+                    yield (b"," if i else b"") + row[:-1]
+                yield b"]"
             else:
-                digest.update(_canonical(recording[key]))
-        digest.update(b"}")
+                yield _canonical(recording[key])
+        yield b"}"
+
+    def digest(self, recording):
+        """Hash exactly the bytes of the canonical object, independent of chunk boundaries."""
+        digest = hashlib.sha256()
+        for chunk in self.chunks(recording):
+            digest.update(chunk)
         return digest.hexdigest()
 
 
