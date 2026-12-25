@@ -5,6 +5,7 @@ import { conditionSentence, explainPack } from "../strategies/explainPack";
 import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
 import { ALL_HELD, evidenceOf, heldParams, RefusalInspector, type Held } from "./RefusalInspector";
 import { RerunDecision, type ReplayReference } from "./RerunDecision";
+import { ScheduledDecisions } from "./ScheduledDecisions";
 import { SynchronizedModes, type BacktestBar, type BacktestLane } from "./SynchronizedModes";
 import "./ReplayComparePanel.signal.css";
 
@@ -35,7 +36,8 @@ type Bar = {
 type Answer = {
   schema_version: string; status: string; mode: string;
   venue: string; pair: string; pack_id: string; label: string;
-  unavailable?: { message: string };
+  unavailable?: { message: string; code?: string };
+  scheduled?: unknown;
   window: { from_bar_ms: number; to_bar_ms: number };
   replay: ReplayReference;
   research_run: { run_id: string; same_dataset: boolean } | null;
@@ -165,6 +167,14 @@ function Window({ market, request, open, prefix, announce, held, change }: {
   const data = response.value;
   if (data?.schema_version !== "1" || data.mode !== "paper" || data.pack_id !== market.pack ||
       data.venue !== market.venue || data.pair !== market.pair) return say("alert", cannotVerify);
+  if (data.status === "unavailable" && data.unavailable?.code === "scheduled_plan" && !link) {
+    // A recurring-buy plan is not replayed: its own receipts say what it did on each bar.
+    return <ScheduledDecisions served={data.scheduled} message={data.unavailable.message} notice={notice}
+      market={market} announce={announce} read={view => "/api/v1/paper/replay-compare?" + new URLSearchParams({
+        venue: market.venue, pair: market.pair, start: String(view.start), limit: "25",
+        ...(view.code ? { refusal_code: view.code } : {}),
+      })} />;
+  }
   if (data.status === "unavailable") return say(undefined, "Unavailable · " + (data.unavailable?.message ?? "Unknown reason"));
   const info = data.comparison;
   if (data.status !== "compared" || typeof data.label !== "string" || info?.version !== "1" ||
