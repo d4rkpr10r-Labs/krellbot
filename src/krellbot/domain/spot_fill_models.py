@@ -56,6 +56,25 @@ GRID_MODELS = MappingProxyType(
 )
 
 
+# Only the basket replay (``krellbot.application.basket``) declares this. Its stops differ from next_open's.
+BASKET_MODELS = MappingProxyType(
+    {
+        "basket_next_open": FillModel(
+            "bar",
+            "Signals from the signal market's closed bar act at the next open of every market. Each bar runs "
+            "in time order, its open first. At the open, a holding that opens at or below its stop sells at the "
+            "open, and a pack exit sells every other holding. When neither happens and drift at the open "
+            "exceeds the band, an entry signal rebalances: it sells excess before it buys shortfalls, and a "
+            "frozen bar refuses its purchases. During the bar, a holding whose low reaches its stop sells at the "
+            "stop, also on the bar that bought it. Each purchase sets a stop the pack's percentage below its own "
+            "fill price, rounded down to 12 decimals. A later purchase can raise the asset's stop but never "
+            "lowers it, and selling the whole holding clears it. A stopped asset can be bought again from the "
+            "next bar. Each fill pays the recording's fee. Size is unknown.",
+        ),
+    }
+)
+
+
 # Only the maker quote replay (``krellbot.application.market_maker``) declares this.
 MAKER_MODELS = MappingProxyType(
     {
