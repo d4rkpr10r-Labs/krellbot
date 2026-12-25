@@ -7,10 +7,14 @@ pinned here, beside ``test_strategy_review_decision_log.py``:
      history, ``evidence`` null and a plain reason, and a decision is refused.
      The failure is logged by its type, never its text.
   2. A last line that lost only its line break reads back whole: it is shown,
-     and the next decision adds the line break instead of deleting it.
+     and the next decision adds the line break instead of deleting it. A last
+     line that parses but is not a decision this log can show was not cut off
+     (a cut-off write never parses), so it marks the log damaged and is left
+     alone, as it is with its line break.
   3. The same decision sent again right after the log filled, as a retry after
      an interrupted answer would, answers that it is already recorded
-     (``appended`` false) instead of ``review_log_full``.
+     (``appended`` false) instead of ``review_log_full``. A damaged log still
+     refuses it: its last line that reads back need not be the last one written.
 
 Every candle is synthetic fixture data and every backtest figure a replay:
 none of it is live results or market performance.
@@ -25,8 +29,18 @@ from pathlib import Path
 import pytest
 
 from krellbot.application import strategy_review
-from tests.test_paper_vs_replay_attribution import _get
-from tests.test_strategy_review_decision_log import REASON, _decide, _log, _refused, _review
+from tests.test_paper_vs_replay_attribution import _get, _tree
+from tests.test_strategy_review_decision_log import (
+    REASON,
+    _another_pack,
+    _decide,
+    _edited_evidence,
+    _last_line,
+    _log,
+    _refused,
+    _repeated_key,
+    _review,
+)
 from tests.test_synchronized_modes import _with_backtest
 
 pytestmark = pytest.mark.usefixtures("fresh_keyring")
@@ -120,4 +134,49 @@ def test_the_same_decision_sent_again_right_after_the_log_fills_answers_that_it_
     # Any other decision is still refused: the log takes no more lines.
     _refused(*_decide(app, csrf, session, review, reason="Another reason."), 409, "review_log_full")
     _refused(*_decide(app, csrf, session, review, "retire"), 409, "review_log_full")
+    assert _log(home).read_bytes() == written
+
+
+def _newer_version(path: Path) -> None:
+    """The last line as a later Krellbot might write it, read back after a downgrade."""
+
+    def change(line: bytes) -> bytes:
+        entry = json.loads(line)
+        entry["version"] = 2
+        return json.dumps(entry).encode() + b"\n"
+
+    _last_line(path, change)
+
+
+@pytest.mark.parametrize("line_break", [b"\n", b""], ids=["with its line break", "without it"])
+@pytest.mark.parametrize("damage", [_another_pack, _newer_version, _edited_evidence, _repeated_key])
+def test_a_whole_last_line_that_is_not_a_decision_marks_the_log_damaged_with_or_without_its_line_break(
+    home: Path, damage, line_break: bytes
+) -> None:
+    app, csrf, session, _job = _with_backtest(home)
+    review = _review(app, session)
+    assert _decide(app, csrf, session, review)[0] == 200
+    assert _decide(app, csrf, session, review, "retire")[0] == 200
+    damage(_log(home))
+    _log(home).write_bytes(_log(home).read_bytes()[:-1] + line_break)
+    before = _tree(home)
+    body = _review(app, session)
+    assert [item["decision"] for item in body["history"]] == ["keep"]
+    assert body["history_status"] == "damaged"
+    assert body["history_problem"]["code"] == "review_log_damaged"
+    assert "1 line(s)" in body["history_problem"]["message"]
+    _refused(*_decide(app, csrf, session, review, "pause_entries"), 409, "review_log_damaged")
+    assert _tree(home) == before
+
+
+def test_the_same_decision_sent_again_to_a_damaged_log_is_still_refused(home: Path) -> None:
+    app, csrf, session, _job = _with_backtest(home)
+    review = _review(app, session)
+    assert _decide(app, csrf, session, review)[0] == 200
+    with _log(home).open("ab") as handle:
+        handle.write(b"not json\n")
+    written = _log(home).read_bytes()
+    # The last decision that reads back is this one, yet a line after it does not read back.
+    assert [item["reason"] for item in _review(app, session)["history"]] == [REASON]
+    _refused(*_decide(app, csrf, session, review), 409, "review_log_damaged")
     assert _log(home).read_bytes() == written

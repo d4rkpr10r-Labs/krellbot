@@ -47,17 +47,21 @@ recomputed, and a decision whose key no longer matches is refused. Lines
 are appended, fsynced and owner-only where the system allows, under
 `run/strategy-review.lock`, never the venue's tick lock. A repeat of the
 last decision adds nothing, even once the log is full, so a retry after a
-lost answer reads as recorded.
+lost answer reads as recorded. A damaged log still refuses it: a line
+after the last one that reads back may be a later decision.
 
-A last line that lost only its line break still reads back whole: it is
-shown, and the next decision adds the line break before its own line.
-A last line cut off sooner was never acknowledged: it is not shown and
-the next decision drops it. When other lines do not read back, the lines
-that do are shown, marked damaged. A log that is not a plain file, is
-reached through a link, or is over 4 MiB is shown as unreadable. One
-within 16 KiB of 4 MiB is shown as full. In each case no new decision
-is added and the file is left as it is. The answer says which file to move
-aside to start a new log, by its place in the home, never a full path.
+A write cut off before its line break never parses: such a last line was
+never acknowledged, so it is not shown and the next decision drops it.
+A last line that reads back whole lost only its line break: it is shown,
+and the next decision adds the line break before its own line. When
+other lines do not read back, including a last line that parses but is
+not a decision this log can show (another pack's, or a later version's
+after a downgrade), the lines that do are shown, marked damaged. A log
+that is not a plain file, is reached through a link, or is over 4 MiB
+is shown as unreadable. One within 16 KiB of 4 MiB is shown as full. In
+each case no new decision is added and the file is left as it is. The
+answer says which file to move aside to start a new log, by its place in
+the home, never a full path.
 
 A decision changes nothing else. It does not pause, stop, arm or change
 the run; the answer points to `paper.pause_entries` and `paper.disarm`,

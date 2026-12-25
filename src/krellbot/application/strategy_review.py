@@ -32,15 +32,17 @@ Rules:
 * Lines are appended and fsynced one at a time under the ``strategy-review``
   lock, never the venue's tick lock: a paper tick and a decision never wait on
   each other. The same decision sent again on the same evidence adds nothing,
-  even once the log is full.
-* A last line without its newline was cut off before the write returned. If it
-  still reads back whole, only its line break is missing: it is shown, and the
-  next decision adds the line break before its own line. Otherwise it was never
-  acknowledged: it is not shown, and the next decision drops it. Other lines
-  that do not read back leave only the lines that do shown, marked damaged. A
-  file that cannot be read at all, or within ``LINE_MAX_BYTES`` of
-  ``LOG_MAX_BYTES``, is shown as unreadable or full. In all three cases no new
-  decision is added until the file is moved aside, and the file is left as it is.
+  even once the log is full, though not while it is damaged.
+* A last line without its newline that does not parse was cut off before the
+  write returned, so it was never acknowledged: it is not shown, and the next
+  decision drops it. A cut-off write never parses. A last line that reads back
+  whole lost only its line break: it is shown, and the next decision adds the
+  line break before its own line. Any other line that does not read back,
+  including a last line that parses but is not a decision this log can show,
+  leaves only the lines that do shown, marked damaged. A file that cannot be
+  read at all, or within ``LINE_MAX_BYTES`` of ``LOG_MAX_BYTES``, is shown as
+  unreadable or full. In all three cases no new decision is added until the
+  file is moved aside, and the file is left as it is.
 * Times are the clock's own, kept as they are when they fit the range the log
   reads back. A clock set back can give a later line an earlier time; the order
   of the lines is the order of record.
@@ -396,6 +398,17 @@ def _entry(line: bytes, identity: tuple[str, str, str]) -> dict | None:
     return entry
 
 
+def _parses(data: bytes) -> bool:
+    """Whether ``data`` is a whole JSON document, whatever it holds. A line cut off while written never is."""
+    try:
+        json.loads(data)
+    except RecursionError:
+        return True  # Nested too deep to read to its end: no line Krellbot writes is, so it is never dropped.
+    except ValueError:
+        return False
+    return True
+
+
 def _status(complete: int, bad: int) -> str:
     if bad:
         return HISTORY_DAMAGED
@@ -436,11 +449,17 @@ def _read_log(home: Path, venue: str, pair: str, revision: str | None) -> _Log:
             bad += 1
         else:
             entries.append(entry)
-    # A last line that lost only its line break still reads back whole: it is kept, never dropped.
-    tail = _entry(data[complete:], (venue, pair, revision)) if complete < len(data) else None
-    if tail is not None:
-        entries.append(tail)
-        complete = len(data)
+    if complete < len(data):
+        # A write cut off before its line break never parses: only that is dropped. A last line that
+        # lost only its line break is shown, and one that parses but is not a decision is damage.
+        tail = data[complete:]
+        entry = _entry(tail, (venue, pair, revision))
+        if entry is not None:
+            entries.append(entry)
+            complete = len(data)
+        elif _parses(tail):
+            bad += 1
+            complete = len(data)
     status = _status(complete, bad)
     problem = None if status == HISTORY_COMPLETE else _problem(status, file, bad)
     return _Log(file, path, data, complete, entries, status, problem)
@@ -449,7 +468,7 @@ def _read_log(home: Path, venue: str, pair: str, revision: str | None) -> _Log:
 def _append(log: _Log, line: bytes) -> None:
     """Append ``line`` and fsync it, first dropping a cut-off last line that was never acknowledged.
 
-    A kept last line without its line break is not dropped: ``line`` then starts with that line break.
+    A last line shown without its line break is kept: ``line`` then starts with that line break.
     """
     path = log.path
     folder = path.parent
@@ -582,7 +601,8 @@ def record(
             decision,
             reason,
         )
-        # Every line of a full log read back, so its last decision is the last one recorded.
+        # Every line of a full log read back, so its last decision is the last one recorded. In a damaged
+        # log, a line after the last one that reads back may be a later decision.
         if log.problem is not None and (appended or log.status != HISTORY_FULL):
             raise ReviewRefused(409, log.problem["code"], log.problem["message"])
         if appended:

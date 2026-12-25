@@ -2456,12 +2456,12 @@ export type StrategyReviewEvidence = {
   window: { from_bar_ms: number; to_bar_ms: number; paper_ticks: number };
 };
 
-/** One recorded decision, with the evidence it rested on. */
+/** One recorded decision, with the evidence it rested on. `review_key` is compared, never shown. */
 export type StrategyReviewEntry = {
   recorded_ms: number;
   decision: StrategyReviewDecision;
   reason: string;
-  review_key: string;
+  review_key: string | null;
   evidence: StrategyReviewEvidence;
 };
 
@@ -2488,7 +2488,7 @@ export type StrategyReview = {
   review_key: string | null;
   history: StrategyReviewEntry[] | null;
   history_status: StrategyReviewHistoryStatus;
-  history_problem: { code: string; message: string } | null;
+  history_problem: { message: string } | null;
 };
 
 /**
@@ -2511,37 +2511,43 @@ export type StrategyReviewRecord = PaperStatusSelect & {
 const STRATEGY_REVIEW_PATH = "/api/v1/paper/strategy-review";
 const REVIEW_HASH = /^[0-9a-f]{64}$/;
 const REVIEW_DAY = /^\d{4}-\d\d-\d\d$/;
-// The dates a decision's time can take, as the log reads them back.
-const REVIEW_MS_MAX = 8_640_000_000_000_000;
-const REVIEW_REASON_MAX = 600;
 
 type ReviewRaw = Record<string, unknown>;
 const isReviewRaw = (value: unknown): value is ReviewRaw =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const isReviewHash = (value: unknown): value is string => typeof value === "string" && REVIEW_HASH.test(value);
 const isReviewText = (value: unknown): value is string => typeof value === "string" && value !== "";
+const isReviewNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const isReviewCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const isReviewDay = (value: unknown): value is string => typeof value === "string" && REVIEW_DAY.test(value);
 const isReviewDecision = (value: unknown): value is StrategyReviewDecision =>
   STRATEGY_REVIEW_DECISIONS.some((known) => known === value);
 
+// The server strips a reason as Python's str.strip() does, which also takes U+001C to U+001F and U+0085 for
+// space. Stripped the same way first, the reason sent is the one the log keeps.
+const REVIEW_SPACE = /[\s\x1c-\x1f\x85]/;
+function stripReviewReason(reason: string): string {
+  let start = 0;
+  let end = reason.length;
+  while (start < end && REVIEW_SPACE.test(reason[start])) start += 1;
+  while (end > start && REVIEW_SPACE.test(reason[end - 1])) end -= 1;
+  return reason.slice(start, end);
+}
+
+/** The backtest's figures, from the linked run: each is shown, so each is checked. */
 function adaptReviewExpected(raw: ReviewRaw): StrategyReviewExpected | null {
   const expected = raw.expected;
   if (
     !isReviewRaw(expected) ||
-    raw.expected_reason !== null ||
-    !isReviewHash(raw.run_id) ||
-    !isReviewHash(raw.receipt_sha256) ||
+    raw.run_id === null ||
     !isReviewDay(expected.from) ||
     !isReviewDay(expected.to) ||
     expected.from > expected.to ||
     typeof expected.same_dataset !== "boolean" ||
     !isReviewCount(expected.trade_count) ||
-    typeof expected.total_return_pct !== "number" ||
-    !Number.isFinite(expected.total_return_pct) ||
-    typeof expected.max_drawdown_pct !== "number" ||
-    !Number.isFinite(expected.max_drawdown_pct)
+    !isReviewNumber(expected.total_return_pct) ||
+    !isReviewNumber(expected.max_drawdown_pct)
   ) {
     return null;
   }
@@ -2555,17 +2561,19 @@ function adaptReviewExpected(raw: ReviewRaw): StrategyReviewExpected | null {
   };
 }
 
-/** The evidence of the paper run on `select` and pack revision `pack`; null when any part fails its check. */
+/**
+ * The evidence of the paper run on `select` and pack revision `pack`, or null
+ * when it is another run's or a part the card shows is out of shape. Its
+ * other digests, its arm and its receipt are never shown, so they are not
+ * checked here: the server binds them into the review key it checks before
+ * it records a decision.
+ */
 function adaptReviewEvidence(raw: unknown, select: PaperStatusSelect, pack: string): StrategyReviewEvidence | null {
   if (
     !isReviewRaw(raw) ||
     raw.venue !== select.venue ||
     raw.pair !== select.pair ||
     raw.pack_sha256 !== pack ||
-    !isReviewHash(raw.pack_file_sha256) ||
-    !isReviewHash(raw.data_manifest_sha256) ||
-    !(raw.arm_id === null || typeof raw.arm_id === "string") ||
-    !Number.isSafeInteger(raw.armed_at_ts) ||
     !(raw.run_id === null || isReviewHash(raw.run_id))
   ) {
     return null;
@@ -2583,19 +2591,15 @@ function adaptReviewEvidence(raw: unknown, select: PaperStatusSelect, pack: stri
   ) {
     return null;
   }
-  let expected: StrategyReviewExpected | null = null;
-  if (raw.expected !== null) {
-    expected = adaptReviewExpected(raw);
-    if (expected === null) {
-      return null;
-    }
-  } else if (raw.receipt_sha256 !== null || !isReviewText(raw.expected_reason)) {
+  const expected = raw.expected === null ? null : adaptReviewExpected(raw);
+  if (raw.expected !== null && expected === null) {
     return null;
   }
   return {
     run_id: raw.run_id,
     expected,
-    expected_reason: expected === null ? (raw.expected_reason as string) : null,
+    // An unknown reason reads as unknown; it never hides the review.
+    expected_reason: expected === null && typeof raw.expected_reason === "string" ? raw.expected_reason : null,
     observed: Object.fromEntries(STRATEGY_REVIEW_COUNTS.map((key) => [key, observed[key] as number])) as Record<
       StrategyReviewCount,
       number
@@ -2611,51 +2615,42 @@ function adaptReviewEvidence(raw: unknown, select: PaperStatusSelect, pack: stri
 function adaptReviewEntry(raw: unknown, select: PaperStatusSelect, pack: string): StrategyReviewEntry | null {
   if (
     !isReviewRaw(raw) ||
-    raw.version !== 1 ||
-    typeof raw.recorded_ms !== "number" ||
-    !Number.isSafeInteger(raw.recorded_ms) ||
-    Math.abs(raw.recorded_ms) > REVIEW_MS_MAX ||
+    !isReviewNumber(raw.recorded_ms) ||
     !isReviewDecision(raw.decision) ||
-    !isReviewText(raw.reason) ||
-    [...raw.reason].length > REVIEW_REASON_MAX ||
-    !isReviewHash(raw.review_key)
+    !isReviewText(raw.reason)
   ) {
     return null;
   }
   const evidence = adaptReviewEvidence(raw.evidence, select, pack);
-  return evidence === null
-    ? null
-    : { recorded_ms: raw.recorded_ms, decision: raw.decision, reason: raw.reason, review_key: raw.review_key, evidence };
+  if (evidence === null) {
+    return null;
+  }
+  const key = typeof raw.review_key === "string" ? raw.review_key : null;
+  return { recorded_ms: raw.recorded_ms, decision: raw.decision, reason: raw.reason, review_key: key, evidence };
 }
 
 /**
  * Check a review body for `select` before anything is drawn from it. A body
- * for another market, another contract, or with any part out of its shape
- * is null, never shown in part.
+ * for another market or contract, or with any part the card shows or sends
+ * back out of shape, is null, never shown in part. Fields the card never
+ * shows are not checked, so a change to one never hides the review.
  */
 export function adaptStrategyReview(raw: unknown, select: PaperStatusSelect): StrategyReview | null {
-  const decisions: unknown = isReviewRaw(raw) ? raw.decisions : null;
   if (
     !isReviewRaw(raw) ||
     raw.schema_version !== "1" ||
     raw.mode !== "paper" ||
     raw.venue !== select.venue ||
-    raw.pair !== select.pair ||
-    !Array.isArray(decisions) ||
-    decisions.length !== STRATEGY_REVIEW_DECISIONS.length ||
-    !STRATEGY_REVIEW_DECISIONS.every((decision, index) => decisions[index] === decision) ||
-    !isReviewRaw(raw.commands) ||
-    raw.commands.pause_entries !== "paper.pause_entries" ||
-    raw.commands.retire !== "paper.disarm" ||
-    !(raw.pack_sha256 === null || isReviewHash(raw.pack_sha256))
+    raw.pair !== select.pair
   ) {
     return null;
   }
-  const pack = raw.pack_sha256;
+  // The pack revision ties the evidence and every decision shown to this run.
+  const pack = isReviewText(raw.pack_sha256) ? raw.pack_sha256 : null;
   let evidence: StrategyReviewEvidence | null = null;
   let unavailable: StrategyReview["unavailable"] = null;
   if (raw.status === "compared") {
-    if (raw.unavailable !== null || !isReviewHash(raw.review_key) || pack === null) {
+    if (!isReviewText(raw.review_key) || pack === null) {
       return null;
     }
     evidence = adaptReviewEvidence(raw.evidence, select, pack);
@@ -2664,17 +2659,11 @@ export function adaptStrategyReview(raw: unknown, select: PaperStatusSelect): St
     }
   } else if (raw.status === "unavailable") {
     const why = raw.unavailable;
-    if (
-      raw.evidence !== null ||
-      raw.review_key !== null ||
-      !isReviewRaw(why) ||
-      !isReviewText(why.code) ||
-      !isReviewText(why.message) ||
-      !(why.refusal_code === null || isReviewText(why.refusal_code))
-    ) {
+    if (!isReviewRaw(why) || !isReviewText(why.code) || !isReviewText(why.message)) {
       return null;
     }
-    unavailable = { code: why.code, message: why.message, refusal_code: why.refusal_code };
+    const refusal = isReviewText(why.refusal_code) ? why.refusal_code : null;
+    unavailable = { code: why.code, message: why.message, refusal_code: refusal };
   } else {
     return null;
   }
@@ -2697,20 +2686,14 @@ export function adaptStrategyReview(raw: unknown, select: PaperStatusSelect): St
       history.push(entry);
     }
   }
-  const problem = raw.history_problem;
+  // Shown only while the log is not complete, and then it must say what to do.
   let historyProblem: StrategyReview["history_problem"] = null;
   if (status !== "complete") {
-    if (
-      !isReviewRaw(problem) ||
-      !isReviewText(problem.code) ||
-      !isReviewText(problem.message) ||
-      !(problem.path === null || isReviewText(problem.path))
-    ) {
+    const problem = raw.history_problem;
+    if (!isReviewRaw(problem) || !isReviewText(problem.message)) {
       return null;
     }
-    historyProblem = { code: problem.code, message: problem.message };
-  } else if (problem !== null) {
-    return null;
+    historyProblem = { message: problem.message };
   }
   return {
     venue: select.venue,
@@ -2765,13 +2748,14 @@ export function readStrategyReview(select: PaperStatusSelect, signal: AbortSigna
 /**
  * POST one decision. Only the body carries the reason. The answer counts
  * only when it is this market's review on the same evidence, with this
- * decision last in its history.
+ * decision and reason last in its history.
  */
 export function recordStrategyReview(
   request: StrategyReviewRecord,
   signal: AbortSignal,
 ): Promise<StrategyReviewAnswer> {
   const select = { venue: request.venue, pair: request.pair };
+  const reason = stripReviewReason(request.reason);
   return askStrategyReview(
     STRATEGY_REVIEW_PATH,
     {
@@ -2783,7 +2767,7 @@ export function recordStrategyReview(
         pair: request.pair,
         review_key: request.review_key,
         decision: request.decision,
-        reason: request.reason,
+        reason,
       }),
     },
     (body) => {
@@ -2794,7 +2778,8 @@ export function recordStrategyReview(
         typeof appended === "boolean" &&
         review.review_key === request.review_key &&
         last?.decision === request.decision &&
-        last.review_key === request.review_key
+        last.review_key === request.review_key &&
+        last.reason === reason
         ? { kind: "review", review, appended }
         : null;
     },

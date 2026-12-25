@@ -107,8 +107,9 @@ function recordFailure(answer: StrategyReviewAnswer): Failure {
   return { text: "Krellbot couldn't record this decision. Read the review again.", keepForm: false, focus: "notice" };
 }
 
-const recordable = (review: StrategyReview) =>
-  review.evidence !== null && review.review_key !== null && review.history !== null && review.history_status === "complete";
+/** A decision can be recorded only on a comparison that works (it has a key) and a log that is complete. */
+const recordable = (review: StrategyReview | null): review is StrategyReview & { review_key: string } =>
+  review !== null && review.review_key !== null && review.history_status === "complete";
 
 function readSaid(review: StrategyReview): string {
   const comparison = review.evidence === null ? " Comparison unavailable." : "";
@@ -116,8 +117,8 @@ function readSaid(review: StrategyReview): string {
   return `Strategy review read.${comparison}${decisions}`;
 }
 
-function Stamp({ ms }: { ms: number }) {
-  const shown = plainTime(ms);
+function Stamp({ ms, utc = false }: { ms: number; utc?: boolean }) {
+  const shown = plainTime(ms, utc ? { timeZone: "UTC" } : {});
   return <time dateTime={shown.iso ?? undefined}>{shown.text}</time>;
 }
 
@@ -171,7 +172,7 @@ function Observed({ evidence }: { evidence: StrategyReviewEvidence }) {
   return (
     <>
       <p>
-        Bars <Stamp ms={bars.from_bar_ms} /> to <Stamp ms={bars.to_bar_ms} /> ·{" "}
+        Bars (UTC) <Stamp ms={bars.from_bar_ms} utc /> to <Stamp ms={bars.to_bar_ms} utc /> ·{" "}
         {plural(bars.paper_ticks, "paper tick")}
       </p>
       <p className="kbot-strategy-review__note">Paper decisions against a replay on the same bars:</p>
@@ -212,7 +213,7 @@ function History({ review, heading }: { review: StrategyReview; heading: RefObje
             .map((entry, index) => (
               <li key={index}>
                 <p>
-                  <Stamp ms={entry.recorded_ms} /> · {DECISION_NAMES[entry.decision]}
+                  <Stamp ms={entry.recorded_ms} /> · Recorded: {DECISION_NAMES[entry.decision].toLowerCase()}
                 </p>
                 <p>{entry.reason}</p>
                 <p className="kbot-strategy-review__note">{thenText(entry.evidence)}</p>
@@ -229,8 +230,6 @@ export function StrategyReviewCard({ venue, pair }: PaperStatusSelect) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [review, setReview] = useState<StrategyReview | null>(null);
-  // An answer, or a failure, has come back since the card opened.
-  const [answered, setAnswered] = useState(false);
   const [busy, setBusy] = useState<Busy>(null);
   // Recording waits for a new read: what was shown may no longer hold.
   const [stale, setStale] = useState(false);
@@ -265,7 +264,6 @@ export function StrategyReviewCard({ venue, pair }: PaperStatusSelect) {
       if (ask.signal.aborted) return;
       request.current = null;
       setBusy(null);
-      setAnswered(true);
       if (answer.kind === "review") {
         setReview(answer.review);
         setStale(false);
@@ -291,7 +289,6 @@ export function StrategyReviewCard({ venue, pair }: PaperStatusSelect) {
     setOpen(false);
     setBusy(null);
     setReview(null);
-    setAnswered(false);
     setStale(false);
     setNotice(null);
     setInvalid(false);
@@ -300,7 +297,8 @@ export function StrategyReviewCard({ venue, pair }: PaperStatusSelect) {
 
   function record(decision: StrategyReviewDecision) {
     const text = reason.trim();
-    if (busy !== null || review === null || review.review_key === null || stale || !recordable(review) || !text) return;
+    // Busy buttons stay pressable (aria-disabled), so a second press while one is on its way sends nothing.
+    if (busy !== null || !recordable(review) || !text) return;
     const ask = new AbortController();
     request.current = ask;
     setBusy(decision);
@@ -331,7 +329,7 @@ export function StrategyReviewCard({ venue, pair }: PaperStatusSelect) {
 
   const saving = busy !== null && busy !== "read";
   const evidence = review?.evidence ?? null;
-  const formShown = review !== null && evidence !== null && !stale && recordable(review);
+  const formShown = !stale && recordable(review);
   return (
     <div className="kbot-strategy-review">
       <button
@@ -424,7 +422,7 @@ export function StrategyReviewCard({ venue, pair }: PaperStatusSelect) {
               {notice.text}
             </p>
           )}
-          {answered && (
+          {(review !== null || notice !== null) && (
             <div className="kbot-paper-status__actions">
               <button
                 type="button"

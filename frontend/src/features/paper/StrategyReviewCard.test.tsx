@@ -1,3 +1,6 @@
+// The viewer's zone is pinned, so a local time never reads the same as the UTC one beside it.
+process.env.TZ = "America/New_York";
+
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { StrategyReviewCard } from "./StrategyReviewCard";
@@ -140,6 +143,12 @@ it("shows the backtest and the paper run since it started apart, with no statist
   expect(expected.textContent).toContain(`Linked backtest ${RUN.slice(0, 12)}…`);
   expect(expected.textContent).not.toContain("Same decision");
   expect(observed.textContent).toContain("24 paper ticks");
+  // Bar times read in UTC, like the backtest's days beside them.
+  expect(observed.textContent).toContain("Bars (UTC) ");
+  const [from, to] = observed.querySelectorAll("time");
+  expect(from.getAttribute("dateTime")).toBe("2025-12-17T19:33:20.000Z");
+  expect(from.textContent).toMatch(/^Dec 17(, 2025)?, 7:33 PM$/);
+  expect(to.textContent).toMatch(/^Dec 18(, 2025)?, 6:33 PM$/);
   expect(observed.textContent).toContain("Same decision20");
   expect(observed.textContent).toContain("Unknown3");
   expect(observed.textContent).not.toContain("2.34%");
@@ -173,7 +182,7 @@ it("records one decision with the session token, sends the reason only in the bo
   });
   for (const [sent] of fetcher.mock.calls) expect(sent).not.toContain("fees");
   const decisions = within(card).getByRole("heading", { name: "Decisions" }).parentElement!;
-  expect(decisions.textContent).toContain("Pause new buys");
+  expect(decisions.textContent).toContain("Recorded: pause new buys");
   expect(decisions.textContent).toContain("Check fees first.");
   expect(decisions.textContent).toContain("Then: paper matched its replay on 20 of 24 bars · backtest return 2.34%");
   const reason = within(card).getByRole("textbox", { name: "Reason" });
@@ -275,6 +284,19 @@ it.each([
   ["no answer", () => new TypeError("Failed to fetch")],
   ["a server error", () => Response.json({ schema_version: "1", code: "review_unavailable", message: "x" }, { status: 500 })],
   ["an answer without the decision", () => Response.json({ ...review({ history: [entry("keep", "Other.")] }), appended: true })],
+  ["an answer with another reason", () => Response.json({ ...review({ history: [entry("retire", "Other.")] }), appended: true })],
+  [
+    "an answer on other evidence",
+    () => Response.json({ ...review({ review_key: "9".repeat(64), history: [entry("retire", "Done with it.")] }), appended: true }),
+  ],
+  [
+    "an answer whose last decision rested on other evidence",
+    () => Response.json({ ...review({ history: [entry("retire", "Done with it.", { review_key: "9".repeat(64) })] }), appended: true }),
+  ],
+  [
+    "an answer that doesn't say whether it added the decision",
+    () => Response.json({ ...review({ history: [entry("retire", "Done with it.")] }), appended: "true" }),
+  ],
 ])("asks to read the history again before a retry after %s", async (_name, interrupted) => {
   const saved = entry("retire", "Done with it.");
   stubFetch(Response.json(review()), interrupted(), Response.json(review({ history: [saved] })));
@@ -312,7 +334,6 @@ it.each([
   ["a full log without its message", review({ history_status: "full" })],
   ["a decision from another market", review({ history: [entry("keep", "Fine.", { evidence: evidence({ venue: "kraken" }) })] })],
   ["an unknown decision", review({ history: [entry("double_down", "Fine.")] })],
-  ["a review key that is not a digest", review({ review_key: "nope" })],
 ])("draws nothing from %s", async (_name, body) => {
   stubFetch(Response.json(body));
   const card = await openCard();
@@ -320,6 +341,66 @@ it.each([
     "Krellbot sent a reply this page can't read, so the review isn't shown. Try again.",
   );
   expect(within(card).queryByRole("heading", { name: "Decisions" })).toBeNull();
+});
+
+it("shows the review when only fields it never shows have changed", async () => {
+  const drifted = evidence({ pack_file_sha256: "next", data_manifest_sha256: null, arm_id: 7, armed_at_ts: "soon", receipt_sha256: 1 });
+  stubFetch(
+    Response.json(
+      review({
+        decisions: ["keep"],
+        commands: null,
+        review_key: "key:2",
+        evidence: drifted,
+        history: [entry("keep", "Holding.", { version: 2, review_key: 7, evidence: drifted })],
+        history_problem: { code: "note" },
+      }),
+    ),
+  );
+  const card = await openCard();
+  expect(within(card).queryByRole("alert")).toBeNull();
+  expect(card.textContent).toContain("Same decision20");
+  expect(card.textContent).toContain("Holding.");
+  expect(within(card).getByRole("button", { name: "Record keep" })).toBeTruthy();
+});
+
+it("lists the decisions newest first, each as a decision recorded, not an action taken", async () => {
+  const later = entry("pause_entries", "Fees rose.", { recorded_ms: 1_766_100_000_000 });
+  stubFetch(Response.json(review({ history: [entry("keep", "First look."), later] })));
+  const card = await openCard();
+  const items = within(card).getAllByRole("listitem");
+  expect(items).toHaveLength(2);
+  expect(items[0].textContent).toContain("Recorded: pause new buys");
+  expect(items[0].textContent).toContain("Fees rose.");
+  expect(items[1].textContent).toContain("Recorded: keep");
+  expect(items[1].textContent).toContain("First look.");
+});
+
+it("sends one decision when its button is pressed again while it is on its way", async () => {
+  let answer: (response: Response) => void = () => {};
+  const fetcher = stubFetch(Response.json(review()), new Promise<Response>((resolve) => (answer = resolve)));
+  const card = await openCard();
+  typeReason(card, "Keep.");
+  const keep = within(card).getByRole("button", { name: "Record keep" });
+  fireEvent.click(keep);
+  fireEvent.click(keep);
+  fireEvent.click(within(card).getByRole("button", { name: "Record retire" }));
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  await act(async () => answer(Response.json({ ...review({ history: [entry("keep", "Keep.")] }), appended: true })));
+  await within(card).findByText("Decision recorded. The paper run is unchanged.");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("confirms a decision whose reason ends in white space the server strips", async () => {
+  const fetcher = stubFetch(
+    Response.json(review()),
+    Response.json({ ...review({ history: [entry("keep", "Holding.")] }), appended: true }),
+  );
+  const card = await openCard();
+  typeReason(card, "Holding.\u0085\u001f ");
+  fireEvent.click(within(card).getByRole("button", { name: "Record keep" }));
+  await within(card).findByText("Decision recorded. The paper run is unchanged.");
+  expect(JSON.parse(fetcher.mock.calls[1][1]!.body as string).reason).toBe("Holding.");
 });
 
 it("says plainly when Krellbot doesn't answer the read", async () => {
@@ -356,6 +437,31 @@ it("drops a review that answers after the card closed", async () => {
   expect(signal.aborted).toBe(true);
   await act(async () => answer(Response.json(review({ history: [entry("keep", "Late.")] }))));
   expect(screen.queryByRole("region", { name: "Strategy review" })).toBeNull();
+  expect(screen.queryByText("Late.")).toBeNull();
+});
+
+it("drops a read that answers after the card was closed and opened again", async () => {
+  let first: (response: Response) => void = () => {};
+  let second: (response: Response) => void = () => {};
+  const fetcher = stubFetch(
+    new Promise<Response>((resolve) => (first = resolve)),
+    new Promise<Response>((resolve) => (second = resolve)),
+  );
+  render(<StrategyReviewCard {...market} />);
+  const toggle = screen.getByRole("button", { name: "Review strategy" });
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  expect(fetcher.mock.calls[0][1]!.signal!.aborted).toBe(true);
+  // The first read answers while the second is still on its way.
+  await act(async () => {
+    first(Response.json(review({ history: [entry("keep", "Late.")] })));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(screen.queryByText("Late.")).toBeNull();
+  expect(screen.getByText("Reading the review…")).toBeTruthy();
+  await act(async () => second(Response.json(review())));
+  await screen.findByText("None recorded yet.");
   expect(screen.queryByText("Late.")).toBeNull();
 });
 

@@ -32,6 +32,7 @@ test("A strategy review records a decision, keeps it across a reload and leaves 
   await expect(card).toContainText("No statistical test applied.");
   await expect(card).toContainText("never market performance");
   await expect(card).toContainText("Same decision23");
+  await expect(card).toContainText("Bars (UTC)");
   await expect(card).toContainText("24 paper ticks");
   await expect(card).toContainText("None recorded yet.");
 
@@ -42,7 +43,7 @@ test("A strategy review records a decision, keeps it across a reload and leaves 
   await expect(reason).toBeFocused();
   await expect(reason).toHaveValue("");
   const decisions = card.getByRole("heading", { name: "Decisions" }).locator("..");
-  await expect(decisions).toContainText("Retire");
+  await expect(decisions).toContainText("Recorded: retire");
   await expect(decisions).toContainText("Verify stop assumptions.");
   // The reason never reaches the page address or the browser's storage.
   expect(page.url()).not.toContain("Verify");

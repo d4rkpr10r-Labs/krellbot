@@ -1,12 +1,12 @@
 /**
  * The strategy review sits beside Why different? and belongs to the paper run
- * the status shows. It reads nothing until asked. Picking another run closes
- * an open review, and the earlier run's late answer never appears. Every
- * client is an in-memory fake.
+ * the status shows. It reads nothing until asked. Picking another run, or
+ * starting a new run on the same market, closes an open review, and the
+ * earlier run's late answer never appears. Every client is an in-memory fake.
  */
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { PaperClient, PaperCommandResult, PaperStatus, PaperStatusSelect } from "./client";
+import type { PaperArmDraftSummary, PaperClient, PaperCommandResult, PaperStatus, PaperStatusSelect } from "./client";
 import { StatusPanel } from "./StatusPanel";
 
 afterEach(() => {
@@ -22,6 +22,17 @@ type Market = typeof ETH;
 const pick = (select?: PaperStatusSelect): Market => (select?.pair === SOL.pair ? SOL : ETH);
 const OK: PaperCommandResult = {
   schema_version: "1", code: "ok", ok: true, message: "ok", effect: "changed", revision_before: "a", revision_after: "b",
+};
+const ETH_DRAFT: PaperArmDraftSummary = {
+  revision_id: "rev-eth", strategy_id: "strat-eth", state: "validated", runnable: true, label: "ETH range breakout",
+  pair: "ETH-USD", timeframe: "1h", markets: [{ venue: ETH.venue, pair: ETH.pair }],
+};
+const LATE_ETH = {
+  schema_version: "1", mode: "paper", venue: ETH.venue, pair: ETH.pair, status: "unavailable",
+  unavailable: { code: "no_ticks_since_arm", message: "Late ETH answer.", refusal_code: null },
+  pack_sha256: null, evidence: null, review_key: null, decisions: ["keep", "pause_entries", "retire"],
+  commands: { pause_entries: "paper.pause_entries", retire: "paper.disarm" }, history: null,
+  history_status: "unavailable", history_problem: { code: "review_revision_unknown", message: "x", path: null },
 };
 
 function client(): PaperClient {
@@ -44,7 +55,20 @@ function client(): PaperClient {
     pauseEntries: vi.fn().mockResolvedValue(OK),
     resumeEntries: vi.fn().mockResolvedValue(OK),
     disarm: vi.fn().mockResolvedValue(OK),
+    listOwnedDrafts: vi.fn().mockResolvedValue([ETH_DRAFT]),
+    arm: vi.fn().mockResolvedValue({ ...OK, code: "armed", message: "armed" }),
   };
+}
+
+/** Review fetches park until `answer` is called; every other request is refused. */
+function holdReviews() {
+  const held = { reviews: [] as string[], answer: (_body: object): void => undefined };
+  vi.stubGlobal("fetch", (url: string) => {
+    if (!url.startsWith("/api/v1/paper/strategy-review")) return Promise.resolve(new Response(null, { status: 404 }));
+    held.reviews.push(url);
+    return new Promise<Response>((resolve) => { held.answer = (body) => resolve(Response.json(body)); });
+  });
+  return held;
 }
 
 it("puts Review strategy right after Why different? and reads nothing until it is pressed", async () => {
@@ -64,13 +88,8 @@ it("puts Review strategy right after Why different? and reads nothing until it i
 });
 
 it("closes an open review when the status shows another run and drops the earlier answer", async () => {
-  let answer: (body: object) => void = () => undefined;
-  const reviews: string[] = [];
-  vi.stubGlobal("fetch", (url: string) => {
-    if (!url.startsWith("/api/v1/paper/strategy-review")) return Promise.resolve(new Response(null, { status: 404 }));
-    reviews.push(url);
-    return new Promise<Response>((resolve) => { answer = (body) => resolve(Response.json(body)); });
-  });
+  const held = holdReviews();
+  const { reviews } = held;
   const paper = client();
   const view = render(<StatusPanel client={paper} select={{ venue: ETH.venue, pair: ETH.pair }} />);
   fireEvent.click(await screen.findByRole("button", { name: "Review strategy" }));
@@ -82,15 +101,32 @@ it("closes an open review when the status shows another run and drops the earlie
     expect(screen.getByTestId("paper-status-pack").textContent).toBe(`${SOL.pack} on ${SOL.venue} ${SOL.pair}`),
   );
   expect(screen.getByRole("button", { name: "Review strategy" }).getAttribute("aria-expanded")).toBe("false");
-  answer({
-    schema_version: "1", mode: "paper", venue: ETH.venue, pair: ETH.pair, status: "unavailable",
-    unavailable: { code: "no_ticks_since_arm", message: "Late ETH answer.", refusal_code: null },
-    pack_sha256: null, evidence: null, review_key: null, decisions: ["keep", "pause_entries", "retire"],
-    commands: { pause_entries: "paper.pause_entries", retire: "paper.disarm" }, history: null,
-    history_status: "unavailable", history_problem: { code: "review_revision_unknown", message: "x", path: null },
-  });
+  held.answer(LATE_ETH);
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByText(/Late ETH answer/)).toBeNull();
   expect(screen.queryByRole("region", { name: "Strategy review" })).toBeNull();
   expect(reviews).toHaveLength(1);
+});
+
+it("closes an open review when a new run starts on the same market and drops the earlier answer", async () => {
+  const held = holdReviews();
+  const paper = client();
+  render(<StatusPanel client={paper} select={{ venue: ETH.venue, pair: ETH.pair }} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Review strategy" }));
+  expect(await screen.findByText("Reading the review…")).toBeDefined();
+
+  fireEvent.click(screen.getByTestId("paper-arm-another-disclosure-toggle"));
+  const submit = (await screen.findByTestId("paper-arm-submit")) as HTMLButtonElement;
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await waitFor(() => expect(paper.arm).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Review strategy" }).getAttribute("aria-expanded")).toBe("false"),
+  );
+  expect(screen.getByTestId("paper-status-pack").textContent).toBe(`${ETH.pack} on ${ETH.venue} ${ETH.pair}`);
+  held.answer(LATE_ETH);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(screen.queryByText(/Late ETH answer/)).toBeNull();
+  expect(screen.queryByRole("region", { name: "Strategy review" })).toBeNull();
+  expect(held.reviews).toHaveLength(1);
 });
