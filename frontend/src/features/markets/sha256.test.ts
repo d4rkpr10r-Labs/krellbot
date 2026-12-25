@@ -1,5 +1,5 @@
 import {createHash, randomBytes} from "node:crypto";
-import {expect, it} from "vitest";
+import {expect, it, vi} from "vitest";
 import {Sha256, blobSha256} from "./sha256";
 
 const reference = (bytes:Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -29,4 +29,16 @@ it("hashes a Blob larger than its one MiB reads, and stops once aborted", async 
   const stopped = new AbortController();
   stopped.abort();
   await expect(blobSha256(blob, stopped.signal)).rejects.toThrow();
+});
+
+it("reads no further one MiB part of a Blob once aborted", async () => {
+  const blob = new Blob([new Uint8Array(3 * 1024 * 1024)]);
+  const stop = new AbortController();
+  // The abort arrives while the first part is read.
+  const slice = vi.spyOn(blob, "slice").mockImplementation((...args) => {
+    stop.abort();
+    return Blob.prototype.slice.apply(blob, args);
+  });
+  await expect(blobSha256(blob, stop.signal)).rejects.toThrow();
+  expect(slice).toHaveBeenCalledTimes(1);
 });

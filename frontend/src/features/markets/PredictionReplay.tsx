@@ -68,6 +68,8 @@ export function PredictionReplay({ provider, market_id, saved }: {
   const previewButton = useRef<HTMLButtonElement>(null);
   const summary = useRef<HTMLElement>(null);
   const reveal = useRef(false);
+  // Whether the page filled in `expected` itself, from a watched recording.
+  const filled = useRef(false);
   useEffect(() => () => { request.current?.abort(); }, []);
   // A layout effect, so focus is on the checked summary in the commit that shows it.
   useLayoutEffect(() => {
@@ -105,9 +107,15 @@ export function PredictionReplay({ provider, market_id, saved }: {
       if (!signal.aborted) { setRecording({...next, observations}); setResult(null); }
     });
   }
+  // A digest the page filled in belongs to the watched recording another file replaces. One the person typed stays.
+  function forget() {
+    if (filled.current) setExpected("");
+    filled.current = false;
+  }
   function load(file: File) {
     // A large file is not read here, so nothing is busy and its replay can start at once.
     if (!request.current && file.size > MAX_FILE_BYTES - 65536 && file.size <= MAX_IMPORT_BYTES) {
+      forget();
       setError("");
       setRecording(null);
       setImported(file);
@@ -117,6 +125,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
     }
     void act(async signal => {
       // Another file replaces the last one and its check, even if it cannot be used.
+      forget();
       setPreview(null);
       setResult(null);
       if (imported !== null) {
@@ -207,10 +216,11 @@ export function PredictionReplay({ provider, market_id, saved }: {
     {saved && !busy && !recording && !imported &&
       <WatchRecording key={provider + ":" + market_id} provider={provider} market_id={market_id}
         onUse={(file, meta) => {
-          if (request.current) return;
+          // Shown only while nothing else runs: other work unmounts it, which stops its download before this call.
           // The received bytes carry the reviewed digest, so the replay checks that digest again. Focus moves to the
           // checked summary, as after a file preview.
           reveal.current = true;
+          filled.current = true;
           setError(""); setImported(file); setPreview(meta); setExpected(meta.sha256); setResult(null);
         }} />}
     <div className="market-controls market-recording">
@@ -232,7 +242,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
       : "The market and recording are checked during replay. 10,000 observations can take about half an hour. Keep this page open until the replay ends."}</p>}
     {(count >= 2 || (large && !preview)) && <form className="market-arm" onChange={() => setResult(null)} onSubmit={run}>
       <label>Expected recording SHA-256 (optional)
-        <input value={expected} onChange={event => setExpected(event.target.value.trim().toLowerCase())}
+        <input value={expected} onChange={event => { filled.current = false; setExpected(event.target.value.trim().toLowerCase()); }}
           disabled={busy} autoComplete="off" maxLength={64} pattern="[0-9a-f]{64}" />
       </label>
       <p className="market-note">Paste the recording hash from earlier evidence to detect changes.

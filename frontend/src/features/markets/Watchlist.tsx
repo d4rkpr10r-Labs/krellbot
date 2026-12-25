@@ -74,7 +74,7 @@ export function Watchlist({ watch, url }: { watch: Watch; url: (item: Item) => s
           </div>
           <button type="button" disabled={busy} aria-label={"Remove " + item.title}
             onClick={() => update({ action: "remove", provider: item.provider, market_id: item.market_id })}>Remove</button>
-          <WatchRecording provider={item.provider} market_id={item.market_id} />
+          <WatchRecording provider={item.provider} market_id={item.market_id} title={item.title} />
         </li>
       ))}</ul>
     </>}

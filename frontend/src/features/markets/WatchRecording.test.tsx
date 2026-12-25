@@ -33,9 +33,14 @@ function download(bytes:string, digest = sha256) {
 function Listing() {
   return <Watchlist watch={useWatchlist()} url={()=>"#"}/>;
 }
-function replay() {
+/** Opens a row's or a pack's watched recording. Its body renders only while it is open. */
+async function open(review = "Review range") {
+  fireEvent.click(await screen.findByText("Watched recording"));
+  await screen.findByRole("button", {name:review});
+}
+async function replay() {
   render(<PredictionReplay {...key} saved={{pack, pack_revision:"c".repeat(64)}}/>);
-  fireEvent.click(screen.getByText("Watched recording"));
+  await open();
 }
 function read(blob:Blob) {
   return new Promise<string>(resolve => {
@@ -59,8 +64,14 @@ it("captures only the chosen venue when pressed, never on opening, saving or rev
   }));
   render(<Listing/>);
   click("Open watchlist");
-  fireEvent.click(await screen.findByText("Watched recording"));
-  click("Review range");
+  // A closed row renders only its summary.
+  await screen.findByText("Watched recording");
+  expect(document.querySelector(".market-watch-recording button, .market-watch-recording input")).toBeNull();
+  await open("Review range for Question");
+  // Each row's controls name its contract for a screen reader.
+  expect(screen.getByText("Watched recording").textContent).toBe("Watched recording for Question");
+  expect(screen.getByLabelText("First sequence for Question")).toBeDefined();
+  click("Review range for Question");
   await screen.findByText(meta.native_sha256);
   expect(calls.map(([url]) => url)).toEqual(["/api/v1/prediction-watchlist", "/api/v1/prediction-watchlist/recording"]);
   expect(screen.queryByRole("button", {name:"Capture due Kalshi watches"})).toBeNull();
@@ -71,7 +82,7 @@ it("captures only the chosen venue when pressed, never on opening, saving or rev
     .toBe("Polymarket · 1 checked · 0 captured · 1 gap recorded · 0 still due");
   expect(new Headers(calls[2][1].headers).get("X-Krellbot-CSRF")).toBe("fixture");
   expect(JSON.parse(String(calls[2][1].body))).toEqual({polymarket:5});
-  click("Check local coverage");
+  click("Check local coverage for Question");
   await screen.findByText(/^Latest sequence 4 · the read failed · 1970-01-01T00:00:16\.000Z/);
   expect(calls).toHaveLength(4);
 });
@@ -101,10 +112,14 @@ it.each([
   expect((await screen.findByRole("alert")).textContent).toBe(words);
 });
 
-it("shows a capture answer it cannot check as unknown", async () => {
+it.each([
+  {attempts:{kalshi:0, polymarket:1}, captured:2, gaps:0},
+  {attempts:{kalshi:0, polymarket:6}, captured:0, gaps:0},
+  {attempts:{kalshi:1, polymarket:1}, captured:1, gaps:0},
+])("shows a capture answer it cannot check as unknown: %j", async answer => {
   vi.stubGlobal("fetch", vi.fn(async (url:string) => url.endsWith("/prediction-watchlist")
     ? Response.json({items:[{...key, title:"Question", saved_at_ms:1}], coverage:{kalshi:0, polymarket:1}})
-    : Response.json({attempts:{kalshi:0, polymarket:1}, captured:2, gaps:0, backlog:{kalshi:0, polymarket:0}})));
+    : Response.json({...answer, backlog:{kalshi:0, polymarket:0}})));
   render(<Listing/>);
   click("Open watchlist");
   fireEvent.click(await screen.findByRole("button", {name:"Capture due Polymarket watches"}));
@@ -114,18 +129,27 @@ it("shows a capture answer it cannot check as unknown", async () => {
 
 it.each([{native_sha256:null}, {rules_sha256:true}, {book_count:3}, {first_sequence:2}, {latest_sequence:2},
   {market_id:"124"}, {boundary:"unknown"}, {boundary:["capture_gap"]}, {bytes:0}, {bytes:256 * 1024 * 1024},
-  {gaps_over_60s:1}, {last_ms:31000}])("refuses a review that does not match its request: %j", async invalid => {
+  {gaps_over_60s:1}, {last_ms:31000}, {boundary:"archive_start"}, {boundary:"recent_limit"},
+  {first_sequence:1, last_sequence:101, latest_sequence:101, observation_count:101, boundary:"archive_start"},
+])("refuses a review that does not match its request: %j", async invalid => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({...meta, ...invalid})));
-  replay();
+  await replay();
   click("Review range");
   expect((await screen.findByRole("alert")).textContent).toMatch(/could not be checked, so nothing from it is shown/);
   expect(screen.queryByRole("button", {name:"Use in paper replay"})).toBeNull();
   expect(screen.queryByRole("button", {name:"Download recording"})).toBeNull();
 });
 
+it.each([[1536, "1.5 KiB"], [3 * 1024 * 1024, "3.00 MiB"]])("states a %i byte file as %s", async (bytes, size) => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({...meta, bytes})));
+  await replay();
+  click("Review range");
+  expect(await screen.findByText(new RegExp("^The file is "+size+", within"))).toBeDefined();
+});
+
 it("accepts a latest range that starts after an observation replay refuses", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({...meta, boundary:"observation_refused"})));
-  replay();
+  await replay();
   click("Review range");
   expect(await screen.findByText(/starts after an observation that replay refuses/)).toBeDefined();
 });
@@ -143,10 +167,11 @@ it("downloads the reviewed range only once its received bytes hash to the review
   }));
   render(<Listing/>);
   click("Open watchlist");
-  fireEvent.click(await screen.findByText("Watched recording"));
-  click("Review range");
+  await open("Review range for Question");
+  click("Review range for Question");
   await screen.findByText(meta.native_sha256);
-  click("Download recording");
+  expect(screen.getByText(/^The file is 4 bytes, within the replay import limit/)).toBeDefined();
+  click("Download recording for Question");
   expect((await screen.findByText(/^Downloaded/)).textContent)
     .toBe("Downloaded polymarket-123-3-4.json · its bytes match the reviewed SHA-256.");
   expect(bodies).toEqual([key, {...key, first_sequence:3, last_sequence:4, sha256}]);
@@ -165,7 +190,7 @@ it("sends the checked bytes to the saved pack's replay with the reviewed digest,
     calls.push([url, body]);
     return body.sha256 ? download(BYTES) : Response.json(meta);
   }));
-  replay();
+  await replay();
   const review = screen.getByRole("button", {name:"Review range"});
   review.focus();
   fireEvent.click(review);
@@ -203,7 +228,7 @@ it.each([
     .mockResolvedValueOnce(Response.json(meta))
     .mockResolvedValueOnce(download(bytes, header));
   vi.stubGlobal("fetch", fetcher);
-  replay();
+  await replay();
   click("Review range");
   await screen.findByText(meta.native_sha256);
   const pressed = screen.getByRole("button", {name:action});
@@ -218,12 +243,67 @@ it.each([
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
+it("drops a watched recording whose download ends after the replay started other work", async () => {
+  let deliver:(blob:Blob) => void = () => {};
+  let signal:AbortSignal | undefined;
+  const urls:string[] = [];
+  vi.stubGlobal("fetch", vi.fn((url:string, options:RequestInit) => {
+    urls.push(url);
+    if (url.includes("/observation?")) return new Promise<Response>(() => {});
+    if (!JSON.parse(String(options.body)).sha256) return Promise.resolve(Response.json(meta));
+    signal = options.signal ?? undefined;
+    const response = new Response(null, {headers:{"X-Recording-SHA256":sha256}});
+    Object.defineProperty(response, "blob", {value:() => new Promise<Blob>(resolve => { deliver = resolve; })});
+    return Promise.resolve(response);
+  }));
+  await replay();
+  click("Review range");
+  await screen.findByText(meta.native_sha256);
+  click("Use in paper replay");
+  expect(await screen.findByText("Receiving the recording and checking its SHA-256…")).toBeDefined();
+  await waitFor(() => expect(signal).toBeDefined());
+  click("Capture observation");
+  expect(urls.at(-1)).toMatch(/\/observation\?/);
+  expect(signal?.aborted).toBe(true);
+  // Every read of the page's Blob settles before the next task, so the whole late answer is handled here.
+  await act(async () => {
+    deliver(new Blob([BYTES]));
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  expect(screen.queryByLabelText(/Expected recording SHA/)).toBeNull();
+  expect(screen.queryByRole("region", {name:"Recording preview"})).toBeNull();
+  expect(screen.queryByText(/polymarket-123-3-4\.json/)).toBeNull();
+});
+
+it("forgets the digest it filled in once another file is chosen, but keeps one the person typed", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (_url:string, options:RequestInit) =>
+    JSON.parse(String(options.body)).sha256 ? download(BYTES) : Response.json(meta)));
+  const recording = {format:"krellbot.prediction-recording.v1", ...key, source:"Fixture",
+    observations:[{captured_at_ms:1796256000002}, {captured_at_ms:1796256000003}]};
+  const choose = () => fireEvent.change(screen.getByLabelText("Import recording"),
+    {target:{files:[{size:600, text:async () => JSON.stringify(recording)}]}});
+  const expected = () => screen.getByLabelText(/Expected recording SHA/) as HTMLInputElement;
+  await replay();
+  for (const typed of ["", "d".repeat(64)]) {
+    click("Review range");
+    await screen.findByText(meta.native_sha256);
+    click("Use in paper replay");
+    await waitFor(() => expect(expected().value).toBe(sha256));
+    if (typed) fireEvent.change(expected(), {target:{value:typed}});
+    choose();
+    await screen.findByText(/^Imported file · declared source Fixture/);
+    expect(expected().value).toBe(typed);
+    click("Clear recording");
+    await open();
+  }
+});
+
 it("shows the route's own message when the archive changed between review and download", async () => {
   const fetcher = vi.fn()
     .mockResolvedValueOnce(Response.json(meta))
     .mockResolvedValueOnce(refused(409, "recording_changed"));
   vi.stubGlobal("fetch", fetcher);
-  replay();
+  await replay();
   click("Review range");
   await screen.findByText(meta.native_sha256);
   click("Use in paper replay");
@@ -249,7 +329,7 @@ it.each([
   [409, "export_stopped", "Try again."],
   [409, "capture_busy", "Try again in a few seconds."],
   [409, "capture_interrupted", "Capture the venue once to clear it"],
-  [503, "capture_unavailable", "Try again shortly."],
+  [503, "capture_unavailable", "If a capture stopped part way, capture its venue once to clear the unfinished write"],
   [503, "storage_error", "Free some disk space"],
   [503, "workstation_stopping", "Start it again"],
   [400, "invalid_request", "Enter whole sequence numbers"],
@@ -262,7 +342,7 @@ it.each([
 ])("puts a %i %s refusal in plain words with the next step", async (status, code, words) => {
   vi.stubGlobal("fetch", vi.fn(async () => status === 403 && !code ? Response.json({detail:"csrf required"}, {status})
     : code === "remote_read_only" ? Response.json({code, message:"server text"}, {status}) : refused(status, code)));
-  replay();
+  await replay();
   click("Review range");
   const alert = (await screen.findByRole("alert")).textContent;
   expect(alert).toContain(words);
@@ -271,15 +351,32 @@ it.each([
 
 it("says the workstation did not answer when it is offline", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
-  replay();
+  await replay();
   click("Check local coverage");
   expect((await screen.findByRole("alert")).textContent)
     .toBe("The workstation did not answer. Check that it is running, then try again.");
 });
 
+it("shows a coverage answer due before its own capture as unknown", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({items:[{...key,
+    latest:{sequence:4, observed_ms:16000, next_due_ms:15999, gap:null}}]})));
+  await replay();
+  click("Check local coverage");
+  expect((await screen.findByRole("alert")).textContent).toMatch(/what happened is unknown/);
+  expect(screen.queryByText(/^Latest sequence/)).toBeNull();
+});
+
+it("sends a market no longer watched to Markets to check its coverage", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({items:[]})));
+  await replay();
+  click("Check local coverage");
+  expect(await screen.findByText("This market is not on the watchlist. Watch it under Markets to check its coverage."))
+    .toBeDefined();
+});
+
 it("keeps an empty capture history unknown", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({items:[{...key, latest:null}]})));
-  replay();
+  await replay();
   click("Check local coverage");
   expect(await screen.findByText(/so its coverage is unknown\. Capture its venue to start\./)).toBeDefined();
 });
@@ -295,21 +392,21 @@ it("drops a late answer once its watch is gone", async () => {
   }));
   render(<Listing/>);
   click("Open watchlist");
-  fireEvent.click(await screen.findByText("Watched recording"));
-  click("Review range");
+  await open("Review range for Question");
+  click("Review range for Question");
   await waitFor(() => expect(signal).toBeDefined());
   click("Close watchlist");
   expect(signal?.aborted).toBe(true);
   await act(async () => answer(Response.json(meta)));
   click("Open watchlist");
-  fireEvent.click(await screen.findByText("Watched recording"));
+  await open("Review range for Question");
   expect(screen.queryByText(meta.native_sha256)).toBeNull();
 });
 
 it("never silently substitutes another explicit sequence range and forgets a review once a sequence changes", async () => {
   const fetcher = vi.fn(async (_url:string, _init:RequestInit) => Response.json(meta));
   vi.stubGlobal("fetch", fetcher);
-  replay();
+  await replay();
   click("Review range");
   await screen.findByText(meta.native_sha256);
   fireEvent.change(screen.getByLabelText("First sequence"), {target:{value:"1"}});

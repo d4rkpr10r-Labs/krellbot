@@ -22,6 +22,7 @@ const digest = (v:unknown):v is string => typeof v==="string" && /^[a-f0-9]{64}$
 const count = (v:unknown):v is number => Number.isSafeInteger(v) && (v as number)>=0;
 const time = (v:number) => new Date(v).toISOString();
 const plural = (n:number, word:string) => n+" "+word+(n===1?"":"s");
+const size = (n:number) => n<1024 ? plural(n, "byte") : n<1024*1024 ? (n/1024).toFixed(1)+" KiB" : (n/1024/1024).toFixed(2)+" MiB";
 const isObject = (v:unknown):v is Record<string,unknown> => typeof v==="object" && v!==null && !Array.isArray(v);
 
 /** A refusal or failure, in fixed plain words. The text of the server's answer or of a browser error never shows. */
@@ -54,7 +55,7 @@ const WORDS:Record<string,string> = {
   export_stopped:"The check stopped because its request ended. Try again.",
   capture_busy:"A capture pass is using the local archive. Try again in a few seconds.",
   capture_interrupted:"The local archive has an unfinished write. Capture the venue once to clear it, then try again.",
-  capture_unavailable:"The local capture archive could not be read. Try again shortly.",
+  capture_unavailable:"The local capture archive could not be read. If a capture stopped part way, capture its venue once to clear the unfinished write, then try again. Otherwise try again shortly.",
   storage_error:"The workstation has no temporary storage for this file. Free some disk space, then try again.",
   workstation_stopping:"The workstation is stopping. Start it again, then try again.",
   prediction_offline:"Capture needs public provider data. Offline sample mode is on, so nothing was captured.",
@@ -186,7 +187,7 @@ async function coverage(signal:AbortSignal, key:Key) {
   const items = isObject(data) && Array.isArray(data.items) ? data.items as unknown[] : null;
   if(!items) throw new Refused(UNKNOWN);
   const row = items.find(item=>isObject(item) && item.provider===key.provider && item.market_id===key.market_id);
-  if(!isObject(row)) return "This market is not on the watchlist, so the archive keeps nothing for it.";
+  if(!isObject(row)) return "This market is not on the watchlist. Watch it under Markets to check its coverage.";
   if(row.latest===null) return "No capture of this market is archived in this home, so its coverage is unknown. Capture its venue to start.";
   const latest = isObject(row.latest) ? row.latest : {};
   const {sequence, observed_ms, next_due_ms, gap} = latest;
@@ -196,7 +197,12 @@ async function coverage(signal:AbortSignal, key:Key) {
   return "Latest sequence "+sequence+" · "+state+" · "+time(observed_ms)+" · next due "+time(next_due_ms);
 }
 
-export function WatchRecording({provider, market_id, onUse}:Key & {onUse?:(file:File, meta:Preview)=>void}) {
+/** `title` names a watchlist row's controls for a screen reader, so each row's are told apart. */
+export function WatchRecording({provider, market_id, title, onUse}:Key & {
+  title?:string; onUse?:(file:File, meta:Preview)=>void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [doing, setDoing] = useState("");
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [info, setInfo] = useState("");
@@ -215,7 +221,17 @@ export function WatchRecording({provider, market_id, onUse}:Key & {onUse?:(file:
     setDone("");
   }
 
+  function check() {
+    setDoing("Checking the local archive…");
+    void act(async signal=>{
+      setInfo("");
+      const text = await coverage(signal, key);
+      if(!signal.aborted) setInfo(text);
+    });
+  }
+
   function review() {
+    setDoing("Checking the local archive…");
     void act(async signal=>{
       setMeta(undefined);
       setDone("");
@@ -232,6 +248,7 @@ export function WatchRecording({provider, market_id, onUse}:Key & {onUse?:(file:
   }
 
   function transfer(reviewed:Reviewed, use:boolean) {
+    setDoing("Receiving the recording and checking its SHA-256…");
     void act(async signal=>{
       setDone("");
       try {
@@ -260,44 +277,44 @@ export function WatchRecording({provider, market_id, onUse}:Key & {onUse?:(file:
     });
   }
 
-  return <details className="market-watch-recording">
-    <summary>Watched recording</summary>
-    <p className="market-note">Reads only this computer's capture archive for {PROVIDERS[provider]} · {market_id}. Nothing
-      is captured or sent to a venue. Leave both fields blank to review up to the latest 100 unbroken observations, or
-      enter the first and last sequence numbers of up to 10,000.</p>
-    <button type="button" disabled={busy} onClick={()=>void act(async signal=>{
-      setInfo("");
-      const text = await coverage(signal, key);
-      if(!signal.aborted) setInfo(text);
-    })}>Check local coverage</button>
-    {info && <p role="status">{info}</p>}
-    <div className="market-controls market-recording">
-      <label className="market-field">First sequence<input disabled={busy} inputMode="numeric" maxLength={16}
-        autoComplete="off" value={start} onChange={e=>edit(setStart, e.target.value)}/></label>
-      <label className="market-field">Last sequence<input disabled={busy} inputMode="numeric" maxLength={16}
-        autoComplete="off" value={end} onChange={e=>edit(setEnd, e.target.value)}/></label>
-      <button type="button" ref={again} disabled={busy} onClick={review}>Review range</button>
-    </div>
-    {busy && <p role="status">Checking the local archive…</p>}
-    {error && <p role="alert">{error}</p>}
-    {done && <p role="status">{done}</p>}
-    {meta && <>
-      <p>Sequences {meta.first_sequence}–{meta.last_sequence} · {starts[meta.boundary]} · latest at review {meta.latest_sequence}</p>
-      <RecordingPreview ref={summary} data={meta}/>
-      <p>Contract terms SHA-256 · <code>{meta.rules_sha256}</code></p>
-      {meta.native_sha256 && <p>Condition and outcome tokens SHA-256 · <code>{meta.native_sha256}</code></p>}
-      <p className="market-note">The file is {(meta.bytes/1024/1024).toFixed(2)} MiB, within the replay import limit of 256 MiB
-        less 64 KiB. Your browser holds it while it checks the SHA-256{onUse ? " and while a replay runs" : ""}. The network
-        transport of each observation is unknown. Check the venue's redistribution rules before sharing the file.</p>
-      {onUse && <p className="market-note">A replay is a paper simulation on these recorded prices, with a separate
-        simulated balance. It is not market performance. 10,000 observations can take about half an hour.</p>}
-      {meta.observation_count===1 && <p className="market-note">Replay needs at least two observations. Capture again,
-        then review a longer range.</p>}
-      <div className="market-controls">
-        <button type="button" disabled={busy} onClick={()=>transfer(meta, false)}>Download recording</button>
-        {onUse && meta.observation_count>=2 &&
-          <button type="button" disabled={busy} onClick={()=>transfer(meta, true)}>Use in paper replay</button>}
+  const named = title && <>{" "}<span className="market-watch-name">for {title}</span></>;
+  return <details className="market-watch-recording" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>Watched recording{named}</summary>
+    {open && <>
+      <p className="market-note">Reads only this computer's capture archive for {PROVIDERS[provider]} · {market_id}.
+        Nothing is captured or sent to a venue. Leave both fields blank to review up to the latest 100 unbroken
+        observations, or enter the first and last sequence numbers of up to 10,000.</p>
+      <button type="button" disabled={busy} onClick={check}>Check local coverage{named}</button>
+      {info && <p role="status">{info}</p>}
+      <div className="market-controls market-recording">
+        <label className="market-field">First sequence{named}<input disabled={busy} inputMode="numeric" maxLength={16}
+          autoComplete="off" value={start} onChange={e=>edit(setStart, e.target.value)}/></label>
+        <label className="market-field">Last sequence{named}<input disabled={busy} inputMode="numeric" maxLength={16}
+          autoComplete="off" value={end} onChange={e=>edit(setEnd, e.target.value)}/></label>
+        <button type="button" ref={again} disabled={busy} onClick={review}>Review range{named}</button>
       </div>
+      {busy && <p role="status">{doing}</p>}
+      {error && <p role="alert">{error}</p>}
+      {done && <p role="status">{done}</p>}
+      {meta && <>
+        <p>Sequences {meta.first_sequence}–{meta.last_sequence} · {starts[meta.boundary]} · latest at
+          review {meta.latest_sequence}</p>
+        <RecordingPreview ref={summary} data={meta}/>
+        <p>Contract terms SHA-256 · <code>{meta.rules_sha256}</code></p>
+        {meta.native_sha256 && <p>Condition and outcome tokens SHA-256 · <code>{meta.native_sha256}</code></p>}
+        <p className="market-note">The file is {size(meta.bytes)}, within the replay import limit of 256 MiB less 64 KiB.
+          Your browser holds it while it checks the SHA-256{onUse ? " and while a replay runs" : ""}. The network transport
+          of each observation is unknown. Check the venue's redistribution rules before sharing the file.</p>
+        {onUse && <p className="market-note">A replay is a paper simulation on these recorded prices, with a separate
+          simulated balance. It is not market performance. 10,000 observations can take about half an hour.</p>}
+        {meta.observation_count===1 && <p className="market-note">Replay needs at least two observations. Capture again,
+          then review a longer range.</p>}
+        <div className="market-controls">
+          <button type="button" disabled={busy} onClick={()=>transfer(meta, false)}>Download recording{named}</button>
+          {onUse && meta.observation_count>=2 &&
+            <button type="button" disabled={busy} onClick={()=>transfer(meta, true)}>Use in paper replay</button>}
+        </div>
+      </>}
     </>}
   </details>;
 }
