@@ -4625,7 +4625,7 @@ class PaperService:
             pair = _resolve_pair(pack_path, venue)
             config = kb_config.load_config(self._home)
             armed = kb_config.find_armed(config, venue, pair)
-            if armed is not None:
+            if armed is not None or kb_config.unread_market(config, venue, pair):
                 return self._refusal(
                     CODE_ALREADY_ARMED,
                     f"already armed: {venue} {pair}",

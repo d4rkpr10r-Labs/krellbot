@@ -414,7 +414,7 @@ def arm_pack(
     pair, pack_id, pack_version, cap, stop = terms.pair, terms.pack_id, terms.pack_version, terms.cap, terms.stop
 
     config = kb_config.load_config(home)
-    if kb_config.find_armed(config, venue, pair) is not None:
+    if kb_config.find_armed(config, venue, pair) is not None or kb_config.unread_market(config, venue, pair):
         print(f"already armed: {venue} {pair}", flush=True)
         return 1
 
@@ -4223,6 +4223,23 @@ def _same_run(a: kb_config.ArmedPack, b: kb_config.ArmedPack) -> bool:
     )
 
 
+def _may_have_live_arm(home: Path, venue: str) -> bool:
+    """Release a venue only if the remaining records rule out a live arm."""
+    try:
+        config = kb_config.load_config(home)
+    except (OSError, ArithmeticError, ValueError, RecursionError):
+        return True
+    if config.loaded is None or not isinstance(config.loaded.raw.get("armed", []), list):
+        return True
+    for entry in config.unread:
+        name = entry.get("venue") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or (name not in kb_secrets.VENUES and name not in PUBLIC_MARKETS):
+            return True
+        if name == venue and entry.get("mode") != "paper":
+            return True
+    return any(a.venue == venue and a.mode == "live" for a in config.armed)
+
+
 def _settle_live_state(home: Path, venue: str) -> None:
     """List ``venue``'s live state again from durable records; the marker clears once none remains.
 
@@ -4254,7 +4271,7 @@ def _settle_live_state(home: Path, venue: str) -> None:
             if not isinstance(marker, live_marker.Marker) or venue not in marker.venues:
                 return
             reasons: set[str] = set()
-            if any(a.venue == venue and a.mode == "live" for a in kb_config.load_config(home).armed):
+            if _may_have_live_arm(home, venue):
                 reasons.add(live_marker.REASON_ARM)
             view = kb_obligations.read_obligations(home)
             if not view.available or any(o.mode != "paper" and o.venue in (None, venue) for o in view.unresolved):
