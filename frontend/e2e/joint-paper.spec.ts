@@ -26,7 +26,8 @@ test("inspect, save and replay the documented joint pack in isolated paper witho
   await panel.getByRole("button", { name: "Save as draft" }).click();
   await expect(panel.getByText("Saved as a draft. A joint pack never arms.")).toBeFocused();
   // Nothing here arms, deploys or opens the draft in Run.
-  await expect(panel.getByRole("button")).toHaveText(["Joint BTC paper experiment", "Inspect pack", "Replay decision"]);
+  // A file field also has the button role, so count the buttons themselves.
+  await expect(panel.locator("button")).toHaveText(["Joint BTC paper experiment", "Inspect pack", "Replay decision"]);
   await expect(panel.getByRole("link")).toHaveCount(0);
 
   const inputs = panel.getByLabel("Event recording and spot history");
