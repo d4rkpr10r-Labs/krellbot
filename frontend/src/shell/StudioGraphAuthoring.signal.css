@@ -23,7 +23,7 @@
   margin: 0;
   color: var(--muted, #abc4d8);
   font-family: var(--font-ui, Manrope, sans-serif);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -33,7 +33,7 @@
   margin: 0;
   color: var(--muted, #abc4d8);
   font-family: var(--font-ui, Manrope, sans-serif);
-  font-size: 0.9rem;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
 }
 
@@ -50,7 +50,7 @@
   border-radius: 7px;
   border: 1px solid transparent;
   font-family: var(--font-ui, Manrope, sans-serif);
-  font-size: 0.95rem;
+  font-size: var(--control-font-size);
   font-weight: 600;
   cursor: pointer;
 }

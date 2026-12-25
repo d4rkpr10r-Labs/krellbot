@@ -128,6 +128,29 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
         return f"user policy refused: {code}{suffix}"
 
     if kind == "tick":
+        slot = detail.get("installment")
+        if isinstance(slot, dict) and slot.get("reason") == "limit_waiting":
+            limit = slot.get("limit")
+            price = limit.get("price") if isinstance(limit, dict) else None
+            return f"{head} waiting for limit {price or 'unknown'}"
+        if isinstance(slot, dict) and slot.get("reason") == "time_exit":
+            if qty("exit_qty") in ("0", "0.0"):
+                # The tick held the exit, for example while an earlier one is unsettled.
+                return f"{head} time exit due, holding {qty('owned_qty_after')}"
+            return f"{head} time exit, sold {qty('exit_qty')}, remaining {qty('owned_qty_after')}"
+        if isinstance(slot, dict) and slot.get("reason") == "take_profit":
+            # A sale reconciled from the wallet's receipt has no remaining quantity on record.
+            rest = f", remaining {qty('owned_qty_after')}" if "owned_qty_after" in detail else ""
+            return f"{head} take-profit sale {qty('exit_qty')}{rest}"
+        if isinstance(slot, dict) and slot.get("outcome") == "filled":
+            return f"{head} recurring buy {qty('entry_qty')}, spent {slot.get('debit', '?')}, allocated {slot.get('allocated', '?')} of {slot.get('cap', '?')}"
+        if (
+            isinstance(slot, dict)
+            and slot.get("outcome") == "skipped"
+            and reason != "exit"
+            and qty("stop_qty") in ("0", "0.0")
+        ):
+            return f"{head} installment skipped ({str(slot.get('reason', 'unknown')).replace('_', ' ')})"
         if reason == "entry" and qty("entry_qty") not in ("0", "0.0"):
             return f"{head} bought {qty('entry_qty')}, protective stop resting"
         if reason == "exit" and qty("exit_qty") not in ("0", "0.0"):
@@ -286,7 +309,7 @@ def read_records_lenient(home: Path) -> list[dict]:
             continue
         models = _models(path)
         end = 0
-        for line in data.splitlines(keepends=True):
+        for line in io.BytesIO(data):
             end += len(line)
             try:
                 record = json.loads(line.decode("utf-8"))

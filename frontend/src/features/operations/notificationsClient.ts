@@ -7,7 +7,24 @@ export type NotificationEmailSettings = {
   smtp_port: number;
 };
 
+export const chatDestinations = {
+  telegram: ["Telegram", "KRELLBOT_TELEGRAM_BOT_TOKEN and KRELLBOT_TELEGRAM_CHAT_ID"],
+  discord: ["Discord", "KRELLBOT_DISCORD_WEBHOOK"],
+  slack: ["Slack", "KRELLBOT_SLACK_WEBHOOK"],
+} as const;
+type ChatName = keyof typeof chatDestinations;
+export type ChatEvents = Record<ChatName, string[]>;
+export const chatNames = Object.keys(chatDestinations) as ChatName[];
+
+function chatMap<T>(value: (name: ChatName) => T): Record<ChatName, T> {
+  return { telegram: value("telegram"), discord: value("discord"), slack: value("slack") };
+}
+
 export type NotificationSettings = {
+  chat_revision?: number;
+  chat_events?: ChatEvents;
+  chat_event_labels?: Record<string, string>;
+  chat_configured?: Record<ChatName, boolean>;
   schema_version: string;
   desktop_enabled: boolean;
   email_enabled: boolean;
@@ -18,6 +35,8 @@ export type NotificationSettings = {
 };
 
 export type NotificationSettingsPatch = {
+  chat_revision?: number;
+  chat_events?: ChatEvents;
   desktop_enabled?: boolean;
   email_enabled?: boolean;
   email?: Partial<NotificationEmailSettings>;
@@ -38,6 +57,7 @@ export type NotificationChannelDelivery = {
 };
 
 export type NotificationDelivery = {
+  chat_channels?: Record<ChatName, NotificationChannelDelivery>;
   schema_version: string;
   retry_seconds: number;
   channels: {
@@ -100,6 +120,9 @@ export function adaptNotificationDelivery(raw: unknown): NotificationDelivery {
     schema_version:
       typeof obj.schema_version === "string" ? obj.schema_version : "1",
     retry_seconds: retry !== null && retry > 0 ? retry : DEFAULT_RETRY_SECONDS,
+    chat_channels: chatMap((name) =>
+      adaptChannelDelivery((obj.chat_channels as Record<string, unknown>)?.[name]),
+    ),
     channels: {
       desktop: adaptChannelDelivery(channels.desktop),
       email: adaptChannelDelivery(channels.email),
@@ -126,7 +149,20 @@ function adaptEmail(raw: unknown): NotificationEmailSettings {
 
 export function adaptNotificationSettings(raw: unknown): NotificationSettings {
   const obj = (raw ?? {}) as Record<string, unknown>;
+  const labels = Object.fromEntries(
+    Object.entries(obj.chat_event_labels ?? {}).filter(
+      (row): row is [string, string] => typeof row[1] === "string",
+    ),
+  );
   return {
+    chat_revision: typeof obj.chat_revision === "number" && Number.isSafeInteger(obj.chat_revision)
+      ? obj.chat_revision : undefined,
+    chat_event_labels: labels,
+    chat_configured: chatMap((name) => (obj.chat_configured as Record<string, unknown>)?.[name] === true),
+    chat_events: chatMap((name) => {
+      const events = (obj.chat_events as Record<string, unknown>)?.[name];
+      return Array.isArray(events) ? events.filter((id) => Object.hasOwn(labels, id)) : [];
+    }),
     schema_version:
       typeof obj.schema_version === "string" ? obj.schema_version : "1",
     desktop_enabled: obj.desktop_enabled === true,
