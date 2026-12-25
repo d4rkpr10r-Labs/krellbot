@@ -8,6 +8,7 @@ All candles are synthetic test data, not market data.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from decimal import Context, Decimal, localcontext
@@ -119,6 +120,13 @@ def test_research_exponent_spellings_become_the_plain_amounts_a_json_file_holds(
     app, headers = workstation(tmp_path)
     status, _, made = post(app, headers, "export", spot(_pack(), text))
     assert (status, made["draft"]["input_sha256"]) == (200, manifest.digest(data))
+    # However long its exponent, a zero held with a positive one writes out as 0.
+    data["candles"][1]["volume"] = "0"
+    held = bars(data)
+    held[1] = dataclasses.replace(held[1], volume=Decimal("0E+100"))
+    text = _render_csv(held).decode("ascii")
+    assert ",0E+100\n" in text
+    assert csv_attachment(_pack(), text) == data
 
 
 def test_the_callers_decimal_settings_cannot_change_how_an_exponent_reads():
@@ -168,9 +176,10 @@ def test_a_csv_not_as_research_saves_it_is_refused_in_fixed_words_before_anythin
         lines(head, *rows[:-1], rows[-1] + "," + CANARY),
         lines(head, rows[0].rsplit(",", 1)[0], *rows[1:]),
         *map(amount, ['"100"', "=100", "+100", "-100", "@SUM(1)", "100 ", " 100", "\t100", ".5", "5.", "1,0"]),
-        *map(amount, ["", "NaN", "Infinity", "inf", "0x64", "1_00", "\uff11\uff10\uff10", "1e-8", "10E-9", "1E-999"]),
-        *map(amount, ["1.00000000000000000000000000000000000E-8", "1E+1000", CANARY]),
-        *map(stamp, ["00", "+0", "-0", "0.0", "1E+3", "1" * 16, " 0", "\u0660"]),
+        *map(amount, ["", "NaN", "Infinity", "inf", "0x64", "1_00", "\uff11\uff10\uff10", "1e-8", "10E-9", CANARY]),
+        # `str()` never spells these so: it writes 0.1, 15, 1E-7, 1, 0, 0.000001 and 1E-999.
+        *map(amount, ["1E-1", "1.5E+1", "1E-07", "1E+0", "0E+0", "1E-6", "1E-0999"]),
+        *map(stamp, ["00", "+0", "-0", "0.0", "1E+3", " 0", "\u0660"]),
         lines(head, *rows[:3]) + lines(*rows[3:], end="\r\n"),
         lines(head, end="\r\n") + lines(*rows),
         good.replace("\n", "\r"),
@@ -208,6 +217,11 @@ def test_missing_repeated_unsorted_or_mixed_bars_are_refused_as_the_same_rows_in
         ([{**rows[0], "volume": "0.00000000000000001"}, *rows[1:]], CANDLE),
         ([{**rows[0], "volume": "10000000000000000"}, *rows[1:]], CANDLE),
         ([{**row, "ts_ms": row["ts_ms"] + 253402300800000} for row in rows], CANDLE),
+        ([{**row, "ts_ms": row["ts_ms"] + 10**15} for row in rows], CANDLE),
+        # Research writes these as 1E-999, 0E-999 and 1.00000000000000000000000000000000000E-8.
+        ([{**rows[0], "volume": "0." + "0" * 998 + "1"}, *rows[1:]], CANDLE),
+        ([{**rows[0], "volume": "0." + "0" * 999}, *rows[1:]], CANDLE),
+        ([{**rows[0], "volume": "0.00000001" + "0" * 35}, *rows[1:]], CANDLE),
         # A high below the low fails the candle check itself, whose words the route does not pass on.
         ([{**rows[2], "high": "80"}, *rows[3:]], unchecked),
     ):
@@ -215,6 +229,17 @@ def test_missing_repeated_unsorted_or_mixed_bars_are_refused_as_the_same_rows_in
         as_json = post(app, headers, "export", spot(_pack(), json.dumps(data)))[::2]
         as_csv = post(app, headers, "export", spot(_pack(), written(data)))[::2]
         assert as_csv == as_json == (400, refused("invalid_experiment", words)), changed
+    # A Decimal held with a large exponent, which no JSON amount can spell.
+    held = bars(candles())
+    held[0] = dataclasses.replace(held[0], volume=Decimal("1E+100"))
+    text = _render_csv(held).decode("ascii")
+    assert ",1E+100\n" in text
+    as_json = {**candles(), "candles": [{**rows[0], "volume": "1" + "0" * 100}, *rows[1:]]}
+    assert post(app, headers, "export", spot(_pack(), text))[::2] == (400, refused("invalid_experiment", CANDLE))
+    assert post(app, headers, "export", spot(_pack(), json.dumps(as_json)))[::2] == (
+        400,
+        refused("invalid_experiment", CANDLE),
+    )
     empty = written(candles(()))
     assert post(app, headers, "export", spot(_pack(), empty))[::2] == (
         400,
@@ -244,7 +269,7 @@ def test_size_and_rows_past_the_limits_are_refused_before_any_row_is_read(tmp_pa
     text = written(candles())
     monkeypatch.setattr(verifier, "_csv_amount", lambda *_args: pytest.fail("a row was read"))
     with monkeypatch.context() as patched:
-        patched.setattr(manifest, "MAX_STEPS", 5)
+        patched.setattr(manifest, "MAX_STEPS", len(candles()["candles"]) - 1)
         assert post(app, headers, "export", spot(_pack(), text))[::2] == (
             400,
             refused("invalid_experiment", "Invalid experiment data."),
@@ -253,6 +278,43 @@ def test_size_and_rows_past_the_limits_are_refused_before_any_row_is_read(tmp_pa
         patched.setitem(api._LIMITS, "data", len(text) - 1)
         patched.setattr(api, "csv_attachment", lambda *_args: pytest.fail("a CSV was read"))
         assert post(app, headers, "export", spot(_pack(), text))[::2] == (413, TOO_LARGE)
+
+
+def test_a_csv_of_exactly_the_most_bars_v1_holds_is_read_in_full(tmp_path, monkeypatch):
+    data = candles()
+    monkeypatch.setattr(manifest, "MAX_STEPS", len(data["candles"]))
+    text = written(data)
+
+    assert csv_attachment(_pack(), text) == data == csv_attachment(_pack(), text.replace("\n", "\r\n"))
+    app, headers = workstation(tmp_path)
+    assert post(app, headers, "export", spot(_pack(), text))[0] == 200
+
+
+def test_times_up_to_the_last_millisecond_v1_holds_are_read_as_whole_numbers():
+    data = candles()
+    shift = 253402300799999 - data["candles"][-1]["ts_ms"]
+    data["candles"] = [{**row, "ts_ms": row["ts_ms"] + shift} for row in data["candles"]]
+
+    assert csv_attachment(_pack(), written(data)) == data
+
+
+def test_a_draft_made_at_another_timeframe_than_its_packs_takes_its_json_not_a_csv(tmp_path):
+    # The pack is hourly. A CSV stands for candles at the pack's timeframe, so these four-hour bars differ from it.
+    data = candles(timeframe="4h", spacing=4)
+    producer, sender = workstation(tmp_path / "producer")
+    receiver, headers = workstation(tmp_path / "receiver")
+    made = post(producer, sender, "export", spot(_pack(), json.dumps(data)))[2]
+
+    def check(attached):
+        body = {"document": made["document"], "pack": json.dumps(_pack()), "data": attached}
+        return post(receiver, headers, "verify", body)[::2]
+
+    assert check(json.dumps(data))[1]["result"]["status"] == "verified"
+    assert check(written(data)) == (400, refused("invalid_draft", "The original pack or data hash does not match."))
+    assert post(producer, sender, "export", spot(_pack(), written(data)))[::2] == (
+        400,
+        refused("invalid_experiment", CANDLE),
+    )
 
 
 def test_holdout_locks_meet_a_csv_exactly_as_they_meet_its_json(tmp_path):

@@ -17,6 +17,7 @@ const NOT_TEXT = "Choose a JSON file saved as UTF-8 text.";
 // A spot pack's candles can also be the dataset CSV Research saved. The workstation knows it by its first line.
 const CANDLE_FILES = ".json,application/json,.csv,text/csv";
 const NOT_CANDLE_TEXT = "Choose a JSON or CSV file saved as UTF-8 text.";
+const CSV_MARKET = "Krellbot can't tell which market or timeframe a CSV holds: it uses the pack's.";
 const UNREADABLE = "Krellbot could not read that file. Choose it again.";
 const NO_FILES = "Choose the pack and the data files.";
 const UNAVAILABLE = "The answer could not be checked, so nothing is shown. Try again.";
@@ -467,7 +468,8 @@ function MakeDraft({ panel }: { panel: Panel }) {
             hint={
               source === "spot"
                 ? "A krellbot.candles.v1 file: one row per bar, with no gaps, for one of the pack's markets. If the pack" +
-                  " lists one market, the dataset CSV Research saved for it at the pack's timeframe works too."
+                  " lists one market, the dataset CSV Research saved for it at the pack's timeframe works too. " +
+                  CSV_MARKET
                 : "A prediction recording. The contract runs without a queue assumption."
             }
           />
@@ -745,8 +747,9 @@ function CheckDraft({ panel }: { panel: Panel }) {
                 accept={read.draft.kind === "spot" ? CANDLE_FILES : undefined}
                 hint={
                   read.draft.kind === "spot"
-                    ? "The same bars as when the draft was made: a krellbot.candles.v1 file, or the dataset CSV" +
-                      " Research saved."
+                    ? "The bars the draft was made from: a krellbot.candles.v1 file, or the dataset CSV Research saved" +
+                      " if the pack lists one market and the draft was made at the pack's timeframe. " +
+                      CSV_MARKET
                     : undefined
                 }
               />

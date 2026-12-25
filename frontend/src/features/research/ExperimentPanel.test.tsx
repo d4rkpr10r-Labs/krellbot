@@ -437,6 +437,7 @@ const CSV = "ts_ms,open,high,low,close,volume\r\n0,1E-8,2E-8,1E-8,2E-8,0E-8\r\n"
 const JSON_FILES = ".json,application/json";
 const CANDLE_FILES = ".json,application/json,.csv,text/csv";
 const NOT_CANDLE_TEXT = "Choose a JSON or CSV file saved as UTF-8 text.";
+const CSV_MARKET = "Krellbot can't tell which market or timeframe a CSV holds: it uses the pack's.";
 
 it("offers a CSV only where a spot pack's candles go, and sends its exact text without its name", async () => {
   const sent = await workstation(exported(DOCUMENT, local));
@@ -445,7 +446,8 @@ it("offers a CSV only where a spot pack's candles go, and sends its exact text w
   expect([accept("Pack file"), accept("Data file")]).toEqual([JSON_FILES, JSON_FILES]);
   fireEvent.change(within(make()).getByLabelText("Experiment"), { target: { value: "spot" } });
   expect([accept("Pack file"), accept("Data file")]).toEqual([JSON_FILES, CANDLE_FILES]);
-  expect(make().textContent).toContain("the dataset CSV Research saved for it at the pack's timeframe");
+  expect(make().textContent).toContain("If the pack lists one market, the dataset CSV Research saved for it at");
+  expect(make().textContent).toContain(CSV_MARKET);
   choose(make(), "Pack file", '{"id":"mine"}');
   // Its line breaks and a byte order mark reach the workstation as they are, for its own checks.
   choose(make(), "Data file", "\ufeff" + CSV, "kraken-SUIUSD-1h.csv");
@@ -465,7 +467,10 @@ it("takes a spot draft's original candles as JSON or CSV, and a prediction draft
   );
   const accept = (label: string) => within(check()).getByLabelText(label).getAttribute("accept");
   expect([accept("Original pack file"), accept("Original data file")]).toEqual([JSON_FILES, CANDLE_FILES]);
-  expect(check().textContent).toContain("or the dataset CSV Research saved");
+  expect(check().textContent).toContain(
+    "or the dataset CSV Research saved if the pack lists one market and the draft was made at the pack's timeframe.",
+  );
+  expect(check().textContent).toContain(CSV_MARKET);
   choose(check(), "Original pack file", '{"id":"mine"}');
   choose(check(), "Original data file", new Uint8Array([0x74, 0xff, 0x0a]), "data.csv");
   press(check(), "Verify draft");

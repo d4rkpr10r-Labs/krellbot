@@ -33,10 +33,13 @@ _PRICE = re.compile(r"(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,16})?")
 _LAST_MS = 253402300799999
 # A Research CSV row, as `data.cache` writes it: the time as `str()` of an int, then each amount as `str()` of its
 # Decimal. That writes an amount below 0.000001, or one held with a positive exponent, with an exponent: 1E-8, 1E+2.
-# The exponent form is bounded, so writing one out stays short.
-_CSV_STAMP = re.compile(r"0|[1-9][0-9]{0,14}")
+# The exponent form is bounded, so writing one out stays short. Past the bound, a zero with a positive exponent is
+# still 0. Any other amount there is longer than v1 holds, as is a time of more than 15 digits: each stays text,
+# unconverted, and `_candles` refuses it as it does in JSON.
+_CSV_STAMP = re.compile(r"0|[1-9][0-9]*")
 _CSV_PLAIN = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _CSV_EXPONENT = re.compile(r"[0-9](?:\.[0-9]{1,32})?E[+-][0-9]{1,2}")
+_CSV_LONG_EXPONENT = re.compile(r"(?:[1-9](?:\.[0-9]+)?|0)E[+-][1-9][0-9]*")
 _CSV_LAYOUT = (
     "Use the CSV exactly as Research saved it: its first line ts_ms,open,high,low,close,volume, then one row per bar,"
     " each ending in a line break."
@@ -123,9 +126,11 @@ def _csv_amount(text):
         return text
     if _CSV_EXPONENT.fullmatch(text):
         value = Decimal(text)
-        # Only a spelling `str()` itself writes, such as 1E-8 but never 10E-9. `_candles` then checks its size.
+        # Only a spelling `str()` writes, such as 1E-8 but never 1E-08 or 1.5E+1. `_candles` then checks its size.
         if str(value) == text:
             return format(value, "f")
+    elif _CSV_LONG_EXPONENT.fullmatch(text):
+        return "0" if text.startswith("0E+") else text
     raise ValueError(_CSV_LAYOUT)
 
 
@@ -136,7 +141,8 @@ def csv_attachment(pack, text: str):
     and a pack with several markets is refused. Each row keeps its time and its amounts' text, with an exponent
     written out, so the same candles as JSON have the same digest. Lines end in LF or CRLF, one kind throughout,
     the last line too. The lines are counted before any row is read. `record` and `verify` then check the pack
-    and the rows as they check any attachment. Raises ValueError in fixed words. Reads no path and runs nothing.
+    and the rows as they check any attachment, and a time or amount too long for v1 stays text for them to refuse.
+    Raises ValueError in fixed words. Reads no path and runs nothing.
     """
     pack = pack if isinstance(pack, dict) else {}
     markets = pack.get("markets")
@@ -158,7 +164,8 @@ def csv_attachment(pack, text: str):
             stamp, *amounts = row.split(",", len(_FIELDS))
             if len(amounts) != len(_FIELDS) or not _CSV_STAMP.fullmatch(stamp):
                 raise ValueError(_CSV_LAYOUT)
-            candles.append({"ts_ms": int(stamp), **dict(zip(_FIELDS, map(_csv_amount, amounts)))})
+            ts_ms = int(stamp) if len(stamp) <= 15 else stamp
+            candles.append({"ts_ms": ts_ms, **dict(zip(_FIELDS, map(_csv_amount, amounts)))})
     return {
         "format": CANDLES_FORMAT,
         "venue": market.get("venue"),
