@@ -49,18 +49,19 @@ you share it. It refuses:
 - credentials: a password in an address (`https://user:password@…`), Slack,
   Discord and Telegram webhook addresses, a label named for a credential such
   as `client_secret=`, `api key:`, `Password:` or `seed phrase:`, and a long
-  key-like value after `Bearer` or a name ending in `token`, `key`, `secret`
-  or `credentials`;
+  key-like value after `Bearer`, a name ending in `token` or `key`, or a name
+  holding `secret` or `credential`;
 - private notes: a label such as `private notes:`.
 
 An ordinary word after `token`, `secret` or `Bearer` ("Token = SOL", "My
 secret: patience"), a slash between words or numbers ("SMA 10 / 30") and a
 Reddit name such as `/r/algotrading/` still export. It still lets through, for
-example, an ordinary-looking password after a bare label (`secret: hunter2`),
-a relative path (`../data/x.csv`) and a key far from its label, and it refuses
-by mistake, for example, "Password: none needed" and words between slashes
-("Plan B: /buy/ dips"). [ADR 1010](adr/1010-pack-export-and-routing.md) gives
-the full rule and more examples of both; neither list is complete.
+example, an ordinary-looking password after a bare label (`secret: hunter2`), a
+relative path (`../data/x.csv`), a key far from its label and a label of more
+than two words (`API key (read only): …`), and it refuses by mistake, for
+example, "Password: none needed" and words between slashes ("Plan B: /buy/
+dips"). [ADR 1010](adr/1010-pack-export-and-routing.md) gives the full rule and
+more examples of both; neither list is complete.
 
 ## Spot execution plans (1.1)
 

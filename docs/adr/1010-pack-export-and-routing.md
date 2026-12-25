@@ -40,10 +40,13 @@ Option 3.
   still download as typed.
 - A strategy file is refused with `holds_private_text` when any revision,
   saved date or research result holds private text, by the rule below. Every
-  value of a repeated key is read. A strategy too large for one file is
-  refused (`strategy_too_large`) before any of its text is checked, and a 1.1
-  plan's own stricter metadata rule and its refusal, `unsafe_spot_plan`, come
-  before this one.
+  value of a repeated key is read. The size bounds count each revision's saved
+  bytes as it is read, so a strategy with too many revisions or saved bytes is
+  refused (`strategy_too_large`) before any of its text is checked, and its
+  research results are counted before they are checked. A strategy just under
+  those bounds is read and checked in full, and can still be refused for the
+  size of the file it would make. A 1.1 plan's own stricter metadata rule and
+  its refusal, `unsafe_spot_plan`, come before this one.
 - A refusal names the newest revision that holds private text by its first 12
   hex digits and saved date, and the field, when it is one of the pack's own
   in its own place (`label`, `origin`, a prediction pack's `source`, a joint
@@ -77,21 +80,21 @@ Text is private when it holds:
 - a private note: a label named for private notes.
 
 A label is one or two words, quoted or not, before `=`, `:=`, `:` or `：`. Its
-name is read as its lowercased letters, two words joined, so `API key`,
-`api_key` and `apiKey` all read `apikey`. A name that holds `password`,
-`passwd`, `passphrase`, `apikey`, `apisecret`, `apitoken`, `secretkey`,
-`privatekey`, `clientsecret`, `accesstoken`, `accesskey`, `authtoken`,
-`refreshtoken`, `bottoken`, `privatenote`, `seedphrase`, `recoveryphrase` or
-`mnemonic` makes what follows private, whatever it is. A name that ends in
-`token`, `key`, `keys`, `secret`, `secrets`, `credential` or `credentials` does
-so only when what follows looks like a key: the next word, or for a field a
-word in its first 256 characters, holds an unbroken run of 20 or more letters
-and digits with both in it (`0x` and 64 hex digits, a wallet's private key, is
-one) or is a UUID. An Ethereum address (`0x` and 40 hex digits) does not count,
-and a word with `://` is judged as an address. A field name is checked as text,
-and a field is private by its name as such a label is, unless it holds an
-object, `true`, `false`, `null`, `""` or `[]`: a v1 indicator may be called
-`token`.
+name is read as its lowercased letters, digits and marks dropped and two words
+joined, so `API key`, `api_key` and `apiKey` all read `apikey`, and `token2`
+reads `token`. A name that holds `password`, `passwd`, `passphrase`, `apikey`,
+`apisecret`, `apitoken`, `secretkey`, `privatekey`, `clientsecret`,
+`accesstoken`, `accesskey`, `authtoken`, `refreshtoken`, `bottoken`,
+`privatenote`, `seedphrase`, `recoveryphrase`, `secretphrase` or `mnemonic`
+makes what follows private, whatever it is. A name that ends in `token`, `key`
+or `keys`, or holds `secret` or `credential` anywhere, does so only when what
+follows looks like a key: the next word, or for a field a word in its first 256
+characters, holds an unbroken run of 20 or more letters and digits with both in
+it (`0x` and 64 hex digits, a wallet's private key, is one) or is a UUID. An
+Ethereum address (`0x` and 40 hex digits) does not count, and a word with `://`
+is judged as an address. A field name is checked as text, and a field is
+private by its name as such a label is, unless it holds an object, `true`,
+`false`, `null`, `""` or `[]`: a v1 indicator may be called `token`.
 
 So "Token = SOL", "My secret: patience", "Session key: London open" and
 "Bearer market rally" export, while `client_secret=…`, `Seed phrase: …` and
@@ -113,6 +116,8 @@ It still lets through:
   `~alice/notes.txt`;
 - a key far from its label, or with no label: `Secret: my key is …`, a bare
   `AKIA…` key;
+- a label of more than two words before the colon: `API key (read only): …`,
+  `API key 2: …`;
 - labels with none of the words above (`pwd:`, `pin=`, a label in another
   language), a `credentials` object holding a user and a pass, and private
   prose such as a name or an email address.

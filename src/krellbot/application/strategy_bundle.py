@@ -918,8 +918,8 @@ def _write_planned_drafts(home: Path, plan: _Plan, now: float) -> dict:
 #   - a private note: a label named for private notes.
 # A label is one or two words before "=", ":=", ":" or "：". Its name is read as its lowercased letters, two words
 # joined ("API key" reads apikey). A name that holds one of _ALWAYS_PRIVATE_WORDS makes what follows it private,
-# whatever that is; a name that ends in token, key(s), secret(s) or credential(s) does so only when what follows looks
-# like a key. A field name is checked as text, and a field is private by its name as such a label is, unless it holds
+# whatever that is; a name that ends in token, key or keys, or holds secret or credential anywhere, does so only when
+# what follows looks like a key. A field name is checked as text, and a field is private by its name as such a label is, unless it holds
 # an object, true, false, null, "" or []. The 1.1 and joint formats keep their stricter rule for their own metadata
 # (``krellbot.pack.spot_plan``). Private keys and license tokens are ``_detect_secret``'s. Every quantifier is
 # bounded, so hostile text is searched in time linear in its length.
@@ -964,9 +964,11 @@ _ALWAYS_PRIVATE_WORDS = (
     "privatenote",
     "seedphrase",
     "recoveryphrase",
+    "secretphrase",
     "mnemonic",
 )
-_KEY_NAME_ENDINGS = ("token", "key", "keys", "secret", "secrets", "credential", "credentials")
+_KEY_NAME_ENDINGS = ("token", "key", "keys")
+_KEY_NAME_WORDS = ("secret", "credential")
 _KEY_RUN = re.compile(r"[A-Za-z0-9]{20,}")
 _KEY_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _ETH_ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
@@ -1003,7 +1005,9 @@ def _name_strength(name: str) -> int:
     letters = _NOT_A_LETTER.sub("", name.lower())
     if any(word in letters for word in _ALWAYS_PRIVATE_WORDS):
         return _ALWAYS
-    return _IF_KEY_LIKE if letters.endswith(_KEY_NAME_ENDINGS) else _NOT_PRIVATE
+    if letters.endswith(_KEY_NAME_ENDINGS) or any(word in letters for word in _KEY_NAME_WORDS):
+        return _IF_KEY_LIKE
+    return _NOT_PRIVATE
 
 
 def _key_like(text: str) -> bool:
@@ -1230,7 +1234,7 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
             text = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        # The bounds come before every check below, so a strategy too large for one file is refused at once.
+        # Counted as each revision is read, so too many revisions or saved bytes are refused before any check below.
         total += len(raw)
         if len(revisions) == MAX_REVISIONS or len(raw) > MAX_REVISION_BYTES or total > MAX_BUNDLE_BYTES:
             raise BundleRefused("strategy_too_large")

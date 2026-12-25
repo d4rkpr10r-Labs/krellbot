@@ -9,6 +9,7 @@ classes. Every value is synthetic: no credential, path or note here belongs to a
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ WALLET_KEY = "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318
 ETH_ADDRESS = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"  # 0x and 40 hex digits
 SOL_MINT = "So11111111111111111111111111111111111111112"  # a token's public address on Solana
 KEY = "demo0123456789abcdefgh"  # 22 letters and digits
+KRAKEN_SECRET = base64.b64encode(b"demo" * 16).decode()  # shaped like a Kraken API secret: 64 bytes in base64
 
 REFUSED_TEXT = [
     # Local paths.
@@ -69,6 +71,7 @@ REFUSED_TEXT = [
     "Private notes: call the desk",
     "Seed phrase: abandon ability able",
     "recovery phrase: abandon ability able",
+    "Secret phrase: abandon ability able",
     "mnemonic: abandon ability able",
     # The same words inside longer names, read as their letters, and each way a label may end.
     "KRAKEN_API_SECRET=demo",
@@ -78,16 +81,23 @@ REFUSED_TEXT = [
     "telegramBotToken: 1:demo",
     '"api_key": "demo"',
     "password：demo",
-    # A name that ends in token, key(s), secret(s) or credential(s), before a key-like value.
+    # A name that ends in token, key or keys, its digits dropped, or holds secret or credential anywhere, before a
+    # key-like value.
     f"token={KEY}",
     f"token := {KEY}",
+    f"token2: {KEY}",
     "key: AKIAIOSFODNN7EXAMPLE",
     f"BINANCE_KEY={KEY}",
     f"keys: {KEY}",
     "Secret: kQH5HW8p1uGOVjbgWA7FunAmGO8lsSUX",
     f"secrets: {KEY}",
+    f"SECRET_VALUE: {KRAKEN_SECRET}",
+    f"kraken_secret_b64={KEY}",
+    f"secret_id: {KEY}",
+    f"secretValue: {KEY}",
     f"credential: {KEY}",
     f"Kraken credentials: {KEY}",
+    f"credentials_json: {KEY}",
     "token: 123e4567-e89b-12d3-a456-426614174000",
     f"wallet_key: {WALLET_KEY}",
 ]
@@ -159,7 +169,8 @@ EXPORTED_TEXT = [
 ]
 
 # Examples of what is still let through (ADR 1010): an ordinary-looking password after a bare label or "Bearer", a
-# relative path, a key far from its label or with none, and labels the rule has no word for.
+# relative path, a key far from its label or with none, labels of more than two words before the colon, and labels
+# the rule has no word for.
 KNOWN_MISSES = [
     "secret: hunter2",
     "secret: correct horse battery staple",
@@ -173,6 +184,8 @@ KNOWN_MISSES = [
     "~alice/notes.txt",
     "Secret: my key is kQH5HW8p1uGOVjbgWA7FunAmGO8lsSUX",
     "AKIAIOSFODNN7EXAMPLE",
+    f"API key (read only): {KEY}",
+    f"API key 2: {KEY}",
     "pwd: hunter2",
     "Passwort: geheim123",
 ]
@@ -204,6 +217,8 @@ REFUSED_FIELDS = [
     {"token": "rotation note " * 6 + KEY},
     {"secret": [KEY]},
     {"wallet_key": WALLET_KEY},
+    {"kraken_secret_b64": KRAKEN_SECRET},
+    {"credentials_json": KEY},
     {"/home/demo/x": 1},
     {"extra": [{"password": "demo"}]},
     {"extra": {"notes": "see C:\\demo\\x"}},
