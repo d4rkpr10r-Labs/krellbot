@@ -826,6 +826,11 @@ def settlement_evidence_error(market: EventContractMarket) -> str | None:
     return None
 
 
+# Every code settlement_evidence_error returns. Each describes one read that contradicts itself,
+# not the result, so a strictly newer coherent read of the market supersedes it.
+SETTLEMENT_EVIDENCE_ERRORS = frozenset({"future_settlement", "open_with_outcome"})
+
+
 # ---- trading eligibility ------------------------------------------------------------------
 
 

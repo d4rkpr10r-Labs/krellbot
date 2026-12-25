@@ -21,6 +21,7 @@ from krellbot.domain.event_contract import (
     FINALIZED,
     LOCAL_PAPER,
     OPEN,
+    SETTLEMENT_EVIDENCE_ERRORS,
     UNKNOWN,
     AccountRef,
     EventContractMarket,
@@ -751,10 +752,18 @@ class PredictionPaperLedger:
             p.update(evidence=evidence, observed_ms=stamp, lifecycle=market.lifecycle)
             settled_qty = Decimal(p["settled_quantity"])
             delta = ZERO
-            if conflicting or isinstance(result, SettlementUnresolved):
-                p.update(status="unresolved", reason="conflicting_observations" if conflicting else result.reason)
+            if conflicting:
+                p.update(status="unresolved", reason="conflicting_observations")
+            elif isinstance(result, SettlementUnresolved):
+                # A contradictory read never replaces another reason the position is unresolved for.
+                kept = problem and p["status"] == "unresolved" and p.get("reason") not in SETTLEMENT_EVIDENCE_ERRORS
+                p.update(status="unresolved", reason=p.get("reason") if kept else result.reason)
             elif isinstance(result, SettlementPending):
-                if settled_qty or p["status"] == "unresolved":
+                # A position that only contradictory reads left unresolved, and that was never settled,
+                # takes this read's ordinary state. The read is strictly newer: an older one returned
+                # above, and a different one at the same time is conflicting.
+                contradicted = p["status"] == "unresolved" and p.get("reason") in SETTLEMENT_EVIDENCE_ERRORS
+                if settled_qty or (p["status"] == "unresolved" and not contradicted):
                     p.update(status="unresolved", reason="awaiting_final_correction")
                 else:
                     p.update(status="open" if market.lifecycle == "open" else "pending", reason=None)

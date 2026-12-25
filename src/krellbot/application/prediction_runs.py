@@ -393,7 +393,10 @@ class PredictionRuns:
         eligible = trading_eligibility(market, now_ms=self.now())
         problem = settlement_evidence_error(market)
         if problem:
-            # A decision made before this contradictory read never fills after it.
+            # This run's retained decision never fills after this run reads a contradiction. Another
+            # run's retained decision on the market is not dropped here: the ledger refuses it against
+            # any read observed at or before this one, so it fills only on a strictly newer coherent
+            # open read, as after any other run's non-open read.
             run.pop("signal", None)
         if not eligible.eligible:
             return {"status": "refused", "reason": eligible.reasons[0]}

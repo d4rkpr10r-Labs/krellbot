@@ -478,21 +478,42 @@ entry freeze remains available in its own temporary ledger.
 A paper position reads **unresolved** with `future_settlement` when the
 provider reports a final settled more than five seconds after its own
 observation. It reads `open_with_outcome` when an open contract reports a
-result, a settlement value, even zero, or a settlement time. Cash,
-inventory and any earlier payout stay unchanged. Check the public contract
-again. A later read of the final, observed within five seconds of its
-settlement time, settles the position once, even under an entry freeze. A
-closed, determined, disputed or amended result stays pending until the
-final.
+result, a settlement value, even zero, or a settlement time. A position
+already unresolved for another reason keeps that reason. Cash, inventory
+and any earlier payout stay unchanged. While the position is unresolved,
+its strategy buys nothing.
+
+Each check reads the contract again. A check that reads the contradiction
+again leaves the position unresolved. If the position was never settled and
+only such reads left it unresolved, the first newer non-final read without
+a contradiction gives it that read's ordinary state: open while the
+contract is open, otherwise pending. A pending position waits for the
+final. Only a final pays, once, even under an entry freeze, and only if it
+was read no more than five seconds before any settlement time it reports. A
+position settled before, even at a zero payout, or unresolved for another
+reason, stays unresolved until a final.
+
+With a paper loss limit set, an unresolved position has no value, so the
+check that reads it freezes every new entry on the workstation, as for any
+position that cannot be valued. The freeze stays after the position
+recovers or its final pays. Release it with
+**Operations → Release entry freeze**. While the position is still
+unresolved, the next check freezes entries again. An event family limit
+that covers the event refuses entries with `family_risk_unknown` while the
+position is unresolved.
 
 The five seconds cover Kalshi's HTTP Date, which rounds a read down to
 whole seconds, and a small difference between clocks. If this computer's
-clock trails by more than five seconds, `krellbot doctor` warns, and
-settlement waits for the excess.
+clock trails by more than five seconds, `krellbot doctor` warns. A run
+then waits for the excess before it settles. A recording made with that
+clock can hold a final dated after its observation. Such a recording is
+refused whole, and its settlement window cannot be captured again. Correct
+the clock before you record a settlement.
 
 A run makes no entry on an open contract that reports an outcome and drops
-its waiting decision. The contract page shows the reason. Discovery offers
-no trial over such a capture.
+its own waiting decision. Another run's waiting decision on that contract
+fills only on a newer read without a contradiction. The contract page shows
+the reason. Discovery offers no trial over such a capture.
 
 Preview and replay refuse a recording if any observation holds such
 evidence, judged by the market's own observation time, not the capture

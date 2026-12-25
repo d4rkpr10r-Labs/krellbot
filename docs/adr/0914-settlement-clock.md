@@ -30,10 +30,13 @@ settlement time is more than five seconds after its observation, and
 `open_with_outcome` for an open read with any settlement field.
 `trading_eligibility` is unchanged. The paper ledger refuses an order on an
 open read with an outcome. It already refused a final as `not_open`. A run
-gives an eligibility reason first, then this one, and drops a retained
-signal. The Kalshi contract page lists the code among the reasons paper
-trading is unavailable. Discovery treats such a capture as `not_open` and
-ends a window at an older one, so it never offers a trial that a replay
+gives an eligibility reason first, then this one, and drops its own
+retained signal. Another run's signal on the market survives. The ledger
+refuses it against any read observed at or before the contradiction, so it
+fills only on a strictly newer coherent open read, as after any other
+non-open read. The Kalshi contract page lists the code among the reasons
+paper trading is unavailable. Discovery treats such a capture as `not_open`
+and ends a window at an older one, so it never offers a trial that a replay
 would refuse. Preview and replay check every observation and refuse the
 whole recording with a public message.
 
@@ -45,18 +48,39 @@ outcome also marks the market not open at its observation time, which
 cancels older reservations on it. A later final within the tolerance
 reconciles once, including a correction and under an entry freeze.
 
+Each code describes one read, not the result, and never replaces another
+reason the position is unresolved for. If nothing was ever settled on the
+position and only such reads left it unresolved, a strictly newer coherent
+non-final read gives it the state it gives any position: open, or pending
+for a closed, determined, disputed, amended or paused market. Only a
+coherent final pays. A position settled before, a zero payout included, or
+unresolved for any other reason still waits for a final. Reservations the
+read cancelled stay cancelled, and the ledger keeps the contradictory
+report in its history.
+
 ## Consequences and reversal
 
 A final read up to five seconds before its settlement time pays at once,
 and its recording replays with the same decisions, cash and digests as
-before. A final further ahead stays unresolved until a read within five
-seconds of its settlement time. A recording that holds one is refused.
-Capture a new window. A clock that trails the provider's by more than five
-seconds, where `krellbot doctor` warns of skew, delays settlement by the
-excess. Coherent recordings and homes keep their receipts and digests, and
-the ledger format is unchanged. No existing home changes without a further
-public read. As with any unresolved position, the strategy buys nothing
-more until that market's final arrives.
+before. A final further ahead pays nothing. Its position is unresolved
+until a final read no more than five seconds before its settlement time
+pays it, or, under the rule above, a newer coherent non-final read restores
+it. A recording that holds one is refused. Capture a new window. A clock
+that trails the provider's by more than five seconds, where
+`krellbot doctor` warns of skew, delays a run's payout by the excess. A
+recording made through that clock can hold such a final, so it is refused
+whole, and its settlement window cannot be captured again. Coherent
+recordings and homes keep their receipts and digests, and the ledger format
+is unchanged. No existing home changes without a further public read.
+
+While a position is unresolved, its strategy buys nothing, and an event
+family limit that covers its event refuses entries. With a paper loss
+limit set, the position has no value, so either code freezes every new
+entry on the workstation, as main does for any position it cannot value.
+The freeze stays after the position recovers or its final pays, until
+someone releases it.
 
 To reverse, remove the callers of `settlement_evidence_error`. Positions it
-left unresolved then settle at their next final read.
+left unresolved then settle at their next final read. A build without the
+recovery gives such a position `awaiting_final_correction` at its next
+coherent non-final read, so after rolling forward it waits for its final.

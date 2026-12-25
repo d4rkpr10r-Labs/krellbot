@@ -1,10 +1,12 @@
 """Only coherent public settlement evidence can change paper cash, admit an order or enter a replay."""
 
 import json
+import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 from email.utils import formatdate
+from unittest import mock
 
 import pytest
 
@@ -14,6 +16,7 @@ from krellbot.application.prediction_runs import PredictionRuns
 from krellbot.domain.event_contract import SETTLEMENT_CLOCK_TOLERANCE_MS as TOLERANCE
 from krellbot.predictions.kalshi import KalshiPublic
 from krellbot.predictions.replay import recording_preview, replay
+from krellbot.storage import outbox
 from tests import test_prediction_run_recovery as recovery
 from tests.fakes.fake_kalshi import FakeKalshi, binary_market
 from tests.test_event_paper_ledger import NOW as CLOCK
@@ -37,6 +40,21 @@ def funded(home):
     wallet.fund(OWNER, D(10))
     assert execute(wallet)["filled"] == "1.75"
     return ledger(home)
+
+
+UNVERIFIED = {
+    "open_with_outcome": lambda stamp: market(result="no", observed_at_ms=stamp),
+    "future_settlement": lambda stamp: replace(
+        official("finalized", stamp, "yes"), settled_ts_ms=stamp + TOLERANCE + 1
+    ),
+}
+
+
+def loss_limit(home, clock, monkeypatch):
+    """A paper loss limit valued at the fixture's clock, as the workstation fixture values it."""
+    monkeypatch.setattr(time, "time", lambda: clock.ms / 1000)
+    monkeypatch.setattr(time, "time_ns", lambda: clock.ms * 1_000_000)
+    live_gate.check_paper_loss(home, update={"revision": 0, "limits": {"USD": "100"}, "max_age_seconds": 3600})
 
 
 def iso(ms):
@@ -144,6 +162,82 @@ def test_an_open_contract_with_a_result_is_unverifiable_and_blocks_stale_sibling
     with pytest.raises(ValueError, match="market_observation_superseded"):
         execute(ledger(tmp_path), "3", OTHER)
     assert wallet.observe(official("finalized", CLOCK + 4, "yes"), owner=OWNER)["payout"] == "1.75"
+
+
+@pytest.mark.parametrize("cause", sorted(UNVERIFIED))
+@pytest.mark.parametrize("state, status", [("active", "open"), ("closed", "pending"), ("determined", "pending")])
+def test_a_newer_coherent_read_returns_a_never_settled_position_to_its_ordinary_state(tmp_path, cause, state, status):
+    wallet = funded(tmp_path)
+    cash = wallet.snapshot(OWNER)["cash"]
+    assert wallet.observe(UNVERIFIED[cause](CLOCK + 2), owner=OWNER)["reason"] == cause
+    restored = ledger(tmp_path).observe(official(state, CLOCK + 3), owner=OWNER)
+    assert (restored["status"], restored["reason"], restored["quantity"]) == (status, None, "1.75")
+    assert restored["evidence"] == {
+        "result": "",
+        "value": None,
+        "lifecycle": restored["lifecycle"],
+        "observed_ms": CLOCK + 3,
+    }
+    assert wallet.snapshot(OWNER)["cash"] == cash
+    # The strategy can buy again. Only a coherent final pays the position, once.
+    assert execute(wallet, "new", market=market("OTHER"))["filled"] == "1.75"
+    before = D(wallet.snapshot(OWNER)["cash"])
+    assert ledger(tmp_path).observe(official("finalized", CLOCK + 5, "yes"), owner=OWNER)["payout"] == "1.75"
+    assert ledger(tmp_path).observe(official("finalized", CLOCK + 6, "yes"), owner=OWNER)["payout"] == "1.75"
+    assert D(wallet.snapshot(OWNER)["cash"]) == before + D("1.75")
+
+
+def test_an_older_or_same_time_clean_read_does_not_restore_the_position(tmp_path):
+    wallet = funded(tmp_path)
+    assert wallet.observe(market(result="no", observed_at_ms=CLOCK + 5), owner=OWNER)["reason"] == "open_with_outcome"
+    older = wallet.observe(official("active", CLOCK + 4), owner=OWNER)
+    assert (older["status"], older["reason"]) == ("unresolved", "open_with_outcome")
+    # Two different reports at one observation time stay disputed until the final, as before.
+    same = wallet.observe(official("active", CLOCK + 5), owner=OWNER)
+    assert (same["status"], same["reason"]) == ("unresolved", "conflicting_observations")
+    later = ledger(tmp_path).observe(official("active", CLOCK + 6), owner=OWNER)
+    assert (later["status"], later["reason"]) == ("unresolved", "awaiting_final_correction")
+
+
+@pytest.mark.parametrize("cause", sorted(UNVERIFIED))
+@pytest.mark.parametrize("first", ["yes", "no", "missing_result", "conflicting_observations"])
+def test_a_position_once_settled_or_unresolved_for_another_reason_still_waits_for_the_final(tmp_path, first, cause):
+    wallet = funded(tmp_path)
+    if first == "missing_result":
+        assert wallet.observe(official("finalized", CLOCK + 2), owner=OWNER)["reason"] == first
+    elif first == "conflicting_observations":
+        assert wallet.observe(official("active", CLOCK + 2), owner=OWNER)["status"] == "open"
+        assert wallet.observe(UNVERIFIED["open_with_outcome"](CLOCK + 2), owner=OWNER)["reason"] == first
+    else:
+        assert wallet.observe(official("finalized", CLOCK + 2, first), owner=OWNER)["status"] == "settled"
+    cash = wallet.snapshot(OWNER)["cash"]
+    contradicted = ledger(tmp_path).observe(UNVERIFIED[cause](CLOCK + 3), owner=OWNER)
+    # A contradiction never replaces another reason the position is already unresolved for.
+    want = cause if first in ("yes", "no") else first
+    assert (contradicted["status"], contradicted["reason"]) == ("unresolved", want)
+    held = ledger(tmp_path).observe(official("active", CLOCK + 4), owner=OWNER)
+    assert (held["status"], held["reason"]) == ("unresolved", "awaiting_final_correction")
+    assert wallet.snapshot(OWNER)["cash"] == cash
+
+
+def test_a_reservation_the_contradiction_cancelled_stays_cancelled_after_the_position_recovers(tmp_path):
+    wallet = funded(tmp_path)
+    with mock.patch.object(outbox.Outbox, "dispatch", lambda *a, **k: None):
+        reserved = execute(
+            wallet,
+            "2",
+            market=market(observed_at_ms=CLOCK + 1),
+            created_ms=CLOCK + 1,
+            book_observed_ms=CLOCK + 2,
+            now_ms=CLOCK + 2,
+        )
+    assert reserved["status"] == "needs_reconcile"
+    wallet.observe(UNVERIFIED["open_with_outcome"](CLOCK + 3), owner=OWNER)
+    restored = ledger(tmp_path).observe(official("active", CLOCK + 4), owner=OWNER)
+    account = ledger(tmp_path).snapshot(OWNER)
+    assert (restored["status"], restored["quantity"]) == ("open", "1.75")
+    assert [order["status"] for order in account["orders"]] == ["partial", "cancelled"]
+    assert D(account["reserved"]) == 0
 
 
 @pytest.mark.parametrize("action", [recording_preview, lambda tape: replay(tape, strategy())])
@@ -284,3 +378,120 @@ def test_a_paused_frozen_run_holds_a_future_final_until_its_clock_catches_up_the
     again = restarted.command("tick", {**request, "request_id": "again"})
     assert D(again["account"]["cash"]) == cash + D("2.31")
     assert len(again["account"]["orders"]) == 1 and live_gate.freeze_state(tmp_path).engaged
+
+
+def test_a_released_freeze_stays_released_once_a_newer_clean_read_restores_the_position(fixture, tmp_path, monkeypatch):
+    service, clock, client, config = fixture
+    loss_limit(tmp_path, clock, monkeypatch)
+    service.command("arm", config)
+    request = {"run_id": config["run_id"]}
+    cash = D(service.command("tick", {**request, "request_id": "buy"})["account"]["cash"])
+    official_read = client.get_paper_market
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "get_paper_market", lambda key: replace(official_read(key), result="no"))
+        clock.ms += 100
+        held = service.command("tick", {**request, "request_id": "contradiction"})
+    assert held["last_decision"]["position"]["reason"] == "open_with_outcome"
+    # A position nobody can value freezes entries, as main does for any such position.
+    assert live_gate.freeze_state(tmp_path).engaged
+    live_gate.release_kill(tmp_path)
+    for request_id in ("clean", "again"):
+        clock.ms += 100
+        restarted = PredictionRuns(tmp_path, service.providers, clock_ms=clock)
+        clean = restarted.command("tick", {**request, "request_id": request_id})
+        assert clean["last_decision"]["position"]["status"] == "open"
+        assert not live_gate.freeze_state(tmp_path).engaged
+    client.final = True
+    for request_id in ("final", "repeat"):
+        clock.ms += 100
+        paid = service.command("tick", {**request, "request_id": request_id})
+        assert D(paid["account"]["cash"]) == cash + D("2.31")
+
+
+@pytest.mark.parametrize("cause", sorted(UNVERIFIED))
+def test_a_paused_frozen_run_restores_its_position_on_a_newer_clean_read_and_pays_once(
+    fixture, tmp_path, monkeypatch, cause
+):
+    service, clock, client, config = fixture
+    service.command("arm", config)
+    request = {"run_id": config["run_id"]}
+    cash = D(service.command("tick", {**request, "request_id": "buy"})["account"]["cash"])
+    service.command("pause", request)
+    live_gate.engage_kill(tmp_path, reason="test", now=clock.ms // 1000)
+    official_read = client.get_paper_market
+
+    def unverified(key):
+        clean = official_read(key)
+        return replace(UNVERIFIED[cause](clean.observed_at_ms), id=clean.id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "get_paper_market", unverified)
+        clock.ms += 100
+        held = service.command("tick", {**request, "request_id": "unverified"})
+    assert held["last_decision"]["position"]["reason"] == cause
+    clock.ms += 100
+    restarted = PredictionRuns(tmp_path, service.providers, clock_ms=clock)
+    restored = restarted.command("tick", {**request, "request_id": "clean"})
+    assert restored["last_decision"]["position"]["status"] == "open"
+    assert D(restored["account"]["cash"]) == cash
+    client.final = True
+    for request_id in ("final", "repeat"):
+        clock.ms += 100
+        paid = restarted.command("tick", {**request, "request_id": request_id})
+        assert D(paid["account"]["cash"]) == cash + D("2.31")
+    assert len(paid["account"]["orders"]) == 1 and live_gate.freeze_state(tmp_path).engaged
+
+
+def test_a_future_final_keeps_entries_frozen_until_released_by_hand_after_it_pays(fixture, tmp_path, monkeypatch):
+    service, clock, client, config = fixture
+    loss_limit(tmp_path, clock, monkeypatch)
+    service.command("arm", config)
+    request = {"run_id": config["run_id"]}
+    cash = D(service.command("tick", {**request, "request_id": "buy"})["account"]["cash"])
+    client.final = True
+    official_read = client.get_paper_market
+    settled = clock.ms + 100 + TOLERANCE + 1
+    monkeypatch.setattr(client, "get_paper_market", lambda key: replace(official_read(key), settled_ts_ms=settled))
+    clock.ms += 100
+    held = service.command("tick", {**request, "request_id": "future"})
+    assert held["last_decision"]["position"]["reason"] == "future_settlement"
+    assert live_gate.freeze_state(tmp_path).engaged
+    clock.ms += 1
+    paid = service.command("tick", {**request, "request_id": "final"})
+    assert D(paid["account"]["cash"]) == cash + D("2.31")
+    # Paying the final does not release the freeze. A person does.
+    assert live_gate.freeze_state(tmp_path).engaged
+    live_gate.release_kill(tmp_path)
+    clock.ms += 100
+    service.command("tick", {**request, "request_id": "after"})
+    assert not live_gate.freeze_state(tmp_path).engaged
+
+
+@pytest.mark.parametrize("newer", [True, False])
+def test_another_runs_waiting_decision_fills_only_on_its_own_newer_coherent_read(fixture, monkeypatch, newer):
+    service, clock, client, config = fixture
+    service.command("arm", config)
+    service.command("arm", {**config, "run_id": "second"})
+    client.frozen = True
+
+    def tick(run_id, key):
+        clock.ms += 10
+        return service.command("tick", {"run_id": run_id, "request_id": key})
+
+    assert tick(config["run_id"], "decide")["last_decision"]["status"] == "waiting"
+    official_read = client.get_paper_market
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "get_paper_market", lambda key: replace(official_read(key), result="no"))
+        assert tick("second", "contradiction")["last_decision"]["reason"] == "open_with_outcome"
+    contradicted = clock.ms
+    with monkeypatch.context() as patch:
+        if not newer:
+            patch.setattr(
+                client, "get_paper_market", lambda key: replace(official_read(key), observed_at_ms=contradicted)
+            )
+        later = tick(config["run_id"], "fill")
+    if newer:
+        assert later["account"]["orders"][0]["provenance"]["decision_id"] == "decide"
+    else:
+        assert later["last_decision"]["reason"] == "market_observation_superseded"
+        assert later["account"]["orders"] == []
