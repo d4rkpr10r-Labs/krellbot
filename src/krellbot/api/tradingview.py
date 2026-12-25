@@ -1,6 +1,10 @@
-"""Signed paper activations from a paired session on this computer."""
+"""Signed TradingView entry alerts from a paired session on this computer, for paper only.
 
-import hmac
+Each route runs main's session gate first; the alert checks only add to it.
+Registered only while Tailscale Serve is off.
+"""
+
+import asyncio
 import ipaddress
 import re
 import time
@@ -8,18 +12,32 @@ from collections import deque
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from starlette.concurrency import run_in_threadpool
 
 from krellbot.application.live_gate import freeze_state
 from krellbot.application.tradingview import MAX_ALERT_BYTES
-from krellbot.application.tradingview_delivery import deliver, mapping
+from krellbot.application.tradingview_delivery import deliver, mapping, refusal
 
-_PATH = "/api/v1/alerts/tradingview"
+PATH = "/api/v1/alerts/tradingview"
+ATTEMPTS_PER_MINUTE = 12
 _HEADERS = {"Cache-Control": "no-store"}
+_SIGNATURE = re.compile("[0-9a-f]{64}")
+_monotonic = time.monotonic  # tests replace it: no wall-clock races
 
 
-def _answer(status, code):
-    return JSONResponse({"code": code, "mode": "paper"}, status_code=status, headers=_HEADERS)
+def _answer(status, code, message=None):
+    body = {"code": code, "mode": "paper"}
+    if message is not None:
+        body["message"] = message
+    return JSONResponse(body, status_code=status, headers=_HEADERS)
+
+
+def _refused(code):
+    return _answer(*refusal(code))
+
+
+def _no_store(response):
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _local(request):
@@ -39,18 +57,25 @@ def _local(request):
 def register(app: FastAPI):
     from krellbot.api.app import _app_now, _gate_get, _gate_state_change
 
-    route = mapping()
     attempts = deque()
 
-    @app.get(_PATH)
+    def _status(home, allow_fake):
+        return mapping(allow_injected_fake_backend=allow_fake), freeze_state(home)
+
+    @app.get(PATH)
     async def status(request: Request):
         state = request.app.state.krellbot
         denied = _gate_get(request, state)
         if denied is not None:
-            return denied
-        if not _local(request) or not route:
-            return _answer(403, "alerts_disabled")
-        freeze = freeze_state(state.home)
+            return _no_store(denied)
+        if not _local(request):
+            return _refused("alerts_disabled")
+        try:
+            route, freeze = await asyncio.to_thread(_status, state.home, state.keys_allow_fake_backend)
+        except Exception:  # noqa: BLE001 — no paths, payloads or keychain text in answers
+            return _refused("check_paper_status")
+        if route is None:
+            return _refused("alerts_disabled")
         return JSONResponse(
             {
                 "mode": "paper",
@@ -63,43 +88,41 @@ def register(app: FastAPI):
             headers=_HEADERS,
         )
 
-    @app.post(_PATH)
+    @app.post(PATH)
     async def receive(request: Request):
         state = request.app.state.krellbot
         denied = _gate_state_change(request, state)
         if denied is not None:
-            return denied
-        if not _local(request) or not route:
-            return _answer(403, "alerts_disabled")
-        now = time.monotonic()
+            return _no_store(denied)
+        if not _local(request):
+            return _refused("alerts_disabled")
+        # Every request past the session gate counts, accepted or refused.
+        now = _monotonic()
         while attempts and attempts[0] <= now - 60:
             attempts.popleft()
-        if len(attempts) >= 12:
-            return _answer(429, "alert_rate_limit")
+        if len(attempts) >= ATTEMPTS_PER_MINUTE:
+            return _refused("alert_rate_limit")
         attempts.append(now)
-        freeze = freeze_state(state.home)
+        try:
+            route = await asyncio.to_thread(mapping, allow_injected_fake_backend=state.keys_allow_fake_backend)
+        except Exception:  # noqa: BLE001
+            return _refused("check_paper_status")
+        if route is None:
+            return _refused("alerts_disabled")
         signatures = request.headers.getlist("x-krellbot-signature")
-        if len(signatures) != 1 or not re.fullmatch("[a-f0-9]{64}", signatures[0]) or freeze.generation is None:
-            return _answer(403, "signature_required")
+        if len(signatures) != 1 or not _SIGNATURE.fullmatch(signatures[0]):
+            return _refused("signature_required")
         if request.headers.getlist("content-type") != ["application/json"]:
-            return _answer(400, "expected_json")
+            return _refused("expected_json")
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > MAX_ALERT_BYTES:
-                return _answer(413, "alert_too_large")
+                return _refused("alert_too_large")
             raw.extend(chunk)
-        if not hmac.compare_digest(route.signature(freeze.generation, raw), signatures[0]):
-            return _answer(403, "invalid_signature")
         try:
-            return _answer(
-                *await run_in_threadpool(
-                    deliver,
-                    state.home,
-                    route,
-                    None if freeze.engaged else freeze.generation,
-                    bytes(raw),
-                    lambda: _app_now(state),
-                )
+            outcome = await asyncio.to_thread(
+                deliver, state.home, route, signatures[0], bytes(raw), lambda: _app_now(state)
             )
         except Exception:  # noqa: BLE001 — no local state, paths, payloads or credentials in errors
-            return _answer(503, "check_paper_status")
+            return _refused("check_paper_status")
+        return _answer(*outcome)

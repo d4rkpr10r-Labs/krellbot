@@ -1,0 +1,1169 @@
+{
+  "capture_busy": {
+    "body": {
+      "error": {
+        "code": "capture_busy",
+        "message": "The local capture archive is busy. Try again shortly."
+      }
+    },
+    "retry_after": "1",
+    "status": 409
+  },
+  "capture_interrupted": {
+    "body": {
+      "error": {
+        "code": "capture_interrupted",
+        "message": "The local capture archive has an unfinished write. The next capture pass clears it. Then try again."
+      }
+    },
+    "retry_after": "1",
+    "status": 409
+  },
+  "capture_unavailable": {
+    "body": {
+      "error": {
+        "code": "capture_unavailable",
+        "message": "The local capture archive could not be read. Repair or move it before freezing a split."
+      }
+    },
+    "retry_after": null,
+    "status": 503
+  },
+  "check_not_found": {
+    "body": {
+      "error": {
+        "code": "prediction_not_found",
+        "message": "The requested market or run could not be found."
+      }
+    },
+    "retry_after": null,
+    "status": 404
+  },
+  "check_offline": {
+    "body": {
+      "error": {
+        "code": "prediction_offline",
+        "message": "This prediction operation is unavailable."
+      }
+    },
+    "retry_after": null,
+    "status": 403
+  },
+  "check_rate_limited": {
+    "body": {
+      "error": {
+        "code": "prediction_rate_limited",
+        "message": "The provider is busy. Try again shortly."
+      }
+    },
+    "retry_after": "7",
+    "status": 429
+  },
+  "check_unavailable": {
+    "body": {
+      "error": {
+        "code": "prediction_unavailable",
+        "message": "Public market data is unavailable."
+      }
+    },
+    "retry_after": null,
+    "status": 503
+  },
+  "check_unknown": {
+    "body": {
+      "error": {
+        "code": "invalid_observation",
+        "message": "Check the market, strategy and request fields."
+      }
+    },
+    "retry_after": null,
+    "status": 400
+  },
+  "checked": {
+    "checked": true
+  },
+  "holdout_unavailable": {
+    "body": {
+      "error": {
+        "code": "holdout_unavailable",
+        "message": "Check the frozen split or eligible event coverage."
+      }
+    },
+    "retry_after": null,
+    "status": 409
+  },
+  "list_locked": {
+    "forecasts": [
+      {
+        "as_of_ms": 1020402,
+        "decided_ms": null,
+        "declared_ms": 1020402,
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "PENDING",
+        "not_open_ms": null,
+        "outcome": "withheld",
+        "outcome_ms": null,
+        "pack_revision": null,
+        "probability_yes": "0.55",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": null
+      },
+      {
+        "as_of_ms": 1000620,
+        "decided_ms": null,
+        "declared_ms": 1000620,
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "SKIPPED",
+        "not_open_ms": null,
+        "outcome": "withheld",
+        "outcome_ms": null,
+        "pack_revision": null,
+        "probability_yes": null,
+        "provider": "kalshi",
+        "run_id": null,
+        "skip_reason": "no_data",
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": null
+      },
+      {
+        "as_of_ms": 1020000,
+        "decided_ms": null,
+        "declared_ms": 1020000,
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TEST-A",
+        "not_open_ms": null,
+        "outcome": "withheld",
+        "outcome_ms": null,
+        "pack_revision": null,
+        "probability_yes": "0.7",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": null
+      },
+      {
+        "as_of_ms": 1020201,
+        "decided_ms": null,
+        "declared_ms": 1020201,
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TEST-VOID",
+        "not_open_ms": null,
+        "outcome": "withheld",
+        "outcome_ms": null,
+        "pack_revision": null,
+        "probability_yes": "0.5",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": null
+      },
+      {
+        "as_of_ms": 1000017,
+        "close_ms": 1000118,
+        "decided_ms": 1000118,
+        "declared_ms": 1000017,
+        "event_ticker": "TRAIN-A",
+        "events": [
+          "TRAIN-A"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-A",
+        "not_open_ms": 1000118,
+        "outcome": "settled",
+        "outcome_ms": 1000118,
+        "pack_revision": null,
+        "probability_yes": "0.8",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1000018
+      },
+      {
+        "as_of_ms": 1000218,
+        "close_ms": 1000319,
+        "decided_ms": 1000319,
+        "declared_ms": 1000218,
+        "event_ticker": "TRAIN-B",
+        "events": [
+          "TRAIN-B"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-B",
+        "not_open_ms": 1000319,
+        "outcome": "settled",
+        "outcome_ms": 1000319,
+        "pack_revision": null,
+        "probability_yes": "0.3",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "0",
+        "undecided_ms": 1000219
+      },
+      {
+        "as_of_ms": 1000419,
+        "close_ms": 1000520,
+        "decided_ms": 1000520,
+        "declared_ms": 1000419,
+        "event_ticker": "TRAIN-C",
+        "events": [
+          "TRAIN-C"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-C",
+        "not_open_ms": 1000520,
+        "outcome": "settled",
+        "outcome_ms": 1000520,
+        "pack_revision": null,
+        "probability_yes": "0.6",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1000420
+      }
+    ]
+  },
+  "list_revealed": {
+    "forecasts": [
+      {
+        "as_of_ms": 1020402,
+        "decided_ms": null,
+        "declared_ms": 1020402,
+        "events": [
+          "EVENT"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "PENDING",
+        "not_open_ms": null,
+        "outcome": "pending",
+        "outcome_ms": null,
+        "pack_revision": null,
+        "probability_yes": "0.55",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": 1020403
+      },
+      {
+        "as_of_ms": 1000620,
+        "decided_ms": null,
+        "declared_ms": 1000620,
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "SKIPPED",
+        "not_open_ms": null,
+        "outcome": "pending",
+        "outcome_ms": null,
+        "pack_revision": null,
+        "probability_yes": null,
+        "provider": "kalshi",
+        "run_id": null,
+        "skip_reason": "no_data",
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": null
+      },
+      {
+        "as_of_ms": 1020000,
+        "close_ms": 1020101,
+        "decided_ms": 1020101,
+        "declared_ms": 1020000,
+        "event_ticker": "TEST-A",
+        "events": [
+          "TEST-A"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TEST-A",
+        "not_open_ms": 1020101,
+        "outcome": "settled",
+        "outcome_ms": 1020101,
+        "pack_revision": null,
+        "probability_yes": "0.7",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1020001
+      },
+      {
+        "as_of_ms": 1020201,
+        "close_ms": 1020302,
+        "decided_ms": 1020302,
+        "declared_ms": 1020201,
+        "event_ticker": "TEST-VOID",
+        "events": [
+          "TEST-VOID"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TEST-VOID",
+        "not_open_ms": 1020302,
+        "outcome": "void",
+        "outcome_ms": 1020302,
+        "pack_revision": null,
+        "probability_yes": "0.5",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": 1020202
+      },
+      {
+        "as_of_ms": 1000017,
+        "close_ms": 1000118,
+        "decided_ms": 1000118,
+        "declared_ms": 1000017,
+        "event_ticker": "TRAIN-A",
+        "events": [
+          "TRAIN-A"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-A",
+        "not_open_ms": 1000118,
+        "outcome": "settled",
+        "outcome_ms": 1000118,
+        "pack_revision": null,
+        "probability_yes": "0.8",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1000018
+      },
+      {
+        "as_of_ms": 1000218,
+        "close_ms": 1000319,
+        "decided_ms": 1000319,
+        "declared_ms": 1000218,
+        "event_ticker": "TRAIN-B",
+        "events": [
+          "TRAIN-B"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-B",
+        "not_open_ms": 1000319,
+        "outcome": "settled",
+        "outcome_ms": 1000319,
+        "pack_revision": null,
+        "probability_yes": "0.3",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "0",
+        "undecided_ms": 1000219
+      },
+      {
+        "as_of_ms": 1000419,
+        "close_ms": 1000520,
+        "decided_ms": 1000520,
+        "declared_ms": 1000419,
+        "event_ticker": "TRAIN-C",
+        "events": [
+          "TRAIN-C"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-C",
+        "not_open_ms": 1000520,
+        "outcome": "settled",
+        "outcome_ms": 1000520,
+        "pack_revision": null,
+        "probability_yes": "0.6",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1000420
+      }
+    ]
+  },
+  "list_unavailable": {
+    "body": {
+      "error": {
+        "code": "forecasts_unavailable",
+        "message": "The local forecast records could not be read."
+      }
+    },
+    "retry_after": null,
+    "status": 503
+  },
+  "list_unlocked": {
+    "forecasts": [
+      {
+        "as_of_ms": 1020402,
+        "decided_ms": null,
+        "declared_ms": 1020402,
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "PENDING",
+        "not_open_ms": null,
+        "outcome": "pending",
+        "outcome_ms": null,
+        "pack_revision": null,
+        "probability_yes": "0.55",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": null
+      },
+      {
+        "as_of_ms": 1000620,
+        "decided_ms": null,
+        "declared_ms": 1000620,
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "SKIPPED",
+        "not_open_ms": null,
+        "outcome": "pending",
+        "outcome_ms": null,
+        "pack_revision": null,
+        "probability_yes": null,
+        "provider": "kalshi",
+        "run_id": null,
+        "skip_reason": "no_data",
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": null
+      },
+      {
+        "as_of_ms": 1020000,
+        "close_ms": 1020101,
+        "decided_ms": 1020101,
+        "declared_ms": 1020000,
+        "event_ticker": "TEST-A",
+        "events": [
+          "TEST-A"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TEST-A",
+        "not_open_ms": 1020101,
+        "outcome": "settled",
+        "outcome_ms": 1020101,
+        "pack_revision": null,
+        "probability_yes": "0.7",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1020001
+      },
+      {
+        "as_of_ms": 1020201,
+        "close_ms": 1020302,
+        "decided_ms": 1020302,
+        "declared_ms": 1020201,
+        "event_ticker": "TEST-VOID",
+        "events": [
+          "TEST-VOID"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TEST-VOID",
+        "not_open_ms": 1020302,
+        "outcome": "void",
+        "outcome_ms": 1020302,
+        "pack_revision": null,
+        "probability_yes": "0.5",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": 1020202
+      },
+      {
+        "as_of_ms": 1000017,
+        "close_ms": 1000118,
+        "decided_ms": 1000118,
+        "declared_ms": 1000017,
+        "event_ticker": "TRAIN-A",
+        "events": [
+          "TRAIN-A"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-A",
+        "not_open_ms": 1000118,
+        "outcome": "settled",
+        "outcome_ms": 1000118,
+        "pack_revision": null,
+        "probability_yes": "0.8",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1000018
+      },
+      {
+        "as_of_ms": 1000218,
+        "close_ms": 1000319,
+        "decided_ms": 1000319,
+        "declared_ms": 1000218,
+        "event_ticker": "TRAIN-B",
+        "events": [
+          "TRAIN-B"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-B",
+        "not_open_ms": 1000319,
+        "outcome": "settled",
+        "outcome_ms": 1000319,
+        "pack_revision": null,
+        "probability_yes": "0.3",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "0",
+        "undecided_ms": 1000219
+      },
+      {
+        "as_of_ms": 1000419,
+        "close_ms": 1000520,
+        "decided_ms": 1000520,
+        "declared_ms": 1000419,
+        "event_ticker": "TRAIN-C",
+        "events": [
+          "TRAIN-C"
+        ],
+        "expires_at_ms": 4600000,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-C",
+        "not_open_ms": 1000520,
+        "outcome": "settled",
+        "outcome_ms": 1000520,
+        "pack_revision": null,
+        "probability_yes": "0.6",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1000420
+      }
+    ]
+  },
+  "lock": {
+    "counts": {
+      "held": 4,
+      "train": 3
+    },
+    "sha256": "32c9a89fb354b744dc2ff9f557d051fdc12d3616ae32b8aee1915b84ad8b588a",
+    "train": [
+      {
+        "as_of_ms": 1000017,
+        "baseline": {
+          "captured_at_ms": 1000016,
+          "frame_sha256": "a66f82aacfae2a4270969d22d0f8c6711f2347d50005bde48292bccd216aadc2",
+          "midpoint": "0.45",
+          "spread": "0.1"
+        },
+        "close_ms": 1000118,
+        "decided_ms": 1000118,
+        "declared_ms": 1000017,
+        "event_ticker": "TRAIN-A",
+        "events": [
+          "TRAIN-A"
+        ],
+        "expires_at_ms": 4600000,
+        "group": "kalshi:TRAIN-A",
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-A",
+        "not_open_ms": 1000118,
+        "outcome": "settled",
+        "outcome_ms": 1000118,
+        "pack_revision": null,
+        "probability_yes": "0.8",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1000018
+      },
+      {
+        "as_of_ms": 1000218,
+        "baseline": {
+          "captured_at_ms": 1000217,
+          "frame_sha256": "f87976a29a89ffc6a5d58d6f160a737da2e0cb87fa82d6b2c9269f7bfd42e877",
+          "midpoint": "0.45",
+          "spread": "0.1"
+        },
+        "close_ms": 1000319,
+        "decided_ms": 1000319,
+        "declared_ms": 1000218,
+        "event_ticker": "TRAIN-B",
+        "events": [
+          "TRAIN-B"
+        ],
+        "expires_at_ms": 4600000,
+        "group": "kalshi:TRAIN-B",
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-B",
+        "not_open_ms": 1000319,
+        "outcome": "settled",
+        "outcome_ms": 1000319,
+        "pack_revision": null,
+        "probability_yes": "0.3",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "0",
+        "undecided_ms": 1000219
+      },
+      {
+        "as_of_ms": 1000419,
+        "baseline": null,
+        "close_ms": 1000520,
+        "decided_ms": 1000520,
+        "declared_ms": 1000419,
+        "event_ticker": "TRAIN-C",
+        "events": [
+          "TRAIN-C"
+        ],
+        "expires_at_ms": 4600000,
+        "group": "kalshi:TRAIN-C",
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-C",
+        "not_open_ms": 1000520,
+        "outcome": "settled",
+        "outcome_ms": 1000520,
+        "pack_revision": null,
+        "probability_yes": "0.6",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1000420
+      }
+    ]
+  },
+  "reveal": {
+    "cutoff_ms": 1020000,
+    "embargo_ms": 0,
+    "family_revision": 0,
+    "purged": [
+      {
+        "as_of_ms": 1020402,
+        "decided_ms": null,
+        "declared_ms": 1020402,
+        "events": [
+          "EVENT"
+        ],
+        "expires_at_ms": 4600000,
+        "group": null,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "PENDING",
+        "not_open_ms": null,
+        "outcome": "pending",
+        "outcome_ms": null,
+        "pack_revision": null,
+        "probability_yes": "0.55",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": 1020403
+      },
+      {
+        "as_of_ms": 1000620,
+        "decided_ms": null,
+        "declared_ms": 1000620,
+        "expires_at_ms": 4600000,
+        "group": null,
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "SKIPPED",
+        "not_open_ms": null,
+        "outcome": "pending",
+        "outcome_ms": null,
+        "pack_revision": null,
+        "probability_yes": null,
+        "provider": "kalshi",
+        "run_id": null,
+        "skip_reason": "no_data",
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": null
+      },
+      {
+        "as_of_ms": 1020201,
+        "close_ms": 1020302,
+        "decided_ms": 1020302,
+        "declared_ms": 1020201,
+        "event_ticker": "TEST-VOID",
+        "events": [
+          "TEST-VOID"
+        ],
+        "expires_at_ms": 4600000,
+        "group": "kalshi:TEST-VOID",
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TEST-VOID",
+        "not_open_ms": 1020302,
+        "outcome": "void",
+        "outcome_ms": 1020302,
+        "pack_revision": null,
+        "probability_yes": "0.5",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": null,
+        "undecided_ms": 1020202
+      }
+    ],
+    "sha256": "32c9a89fb354b744dc2ff9f557d051fdc12d3616ae32b8aee1915b84ad8b588a",
+    "test": [
+      {
+        "as_of_ms": 1020000,
+        "baseline": {
+          "captured_at_ms": 1019999,
+          "frame_sha256": "6bf68fed2bff679cf9980398627b8e5255a54469a5f6d9677101107d8bd8a3d2",
+          "midpoint": "0.45",
+          "spread": "0.1"
+        },
+        "close_ms": 1020101,
+        "decided_ms": 1020101,
+        "declared_ms": 1020000,
+        "event_ticker": "TEST-A",
+        "events": [
+          "TEST-A"
+        ],
+        "expires_at_ms": 4600000,
+        "group": "kalshi:TEST-A",
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TEST-A",
+        "not_open_ms": 1020101,
+        "outcome": "settled",
+        "outcome_ms": 1020101,
+        "pack_revision": null,
+        "probability_yes": "0.7",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1020001
+      }
+    ],
+    "train": [
+      {
+        "as_of_ms": 1000017,
+        "baseline": {
+          "captured_at_ms": 1000016,
+          "frame_sha256": "a66f82aacfae2a4270969d22d0f8c6711f2347d50005bde48292bccd216aadc2",
+          "midpoint": "0.45",
+          "spread": "0.1"
+        },
+        "close_ms": 1000118,
+        "decided_ms": 1000118,
+        "declared_ms": 1000017,
+        "event_ticker": "TRAIN-A",
+        "events": [
+          "TRAIN-A"
+        ],
+        "expires_at_ms": 4600000,
+        "group": "kalshi:TRAIN-A",
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-A",
+        "not_open_ms": 1000118,
+        "outcome": "settled",
+        "outcome_ms": 1000118,
+        "pack_revision": null,
+        "probability_yes": "0.8",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1000018
+      },
+      {
+        "as_of_ms": 1000218,
+        "baseline": {
+          "captured_at_ms": 1000217,
+          "frame_sha256": "f87976a29a89ffc6a5d58d6f160a737da2e0cb87fa82d6b2c9269f7bfd42e877",
+          "midpoint": "0.45",
+          "spread": "0.1"
+        },
+        "close_ms": 1000319,
+        "decided_ms": 1000319,
+        "declared_ms": 1000218,
+        "event_ticker": "TRAIN-B",
+        "events": [
+          "TRAIN-B"
+        ],
+        "expires_at_ms": 4600000,
+        "group": "kalshi:TRAIN-B",
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-B",
+        "not_open_ms": 1000319,
+        "outcome": "settled",
+        "outcome_ms": 1000319,
+        "pack_revision": null,
+        "probability_yes": "0.3",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "0",
+        "undecided_ms": 1000219
+      },
+      {
+        "as_of_ms": 1000419,
+        "baseline": null,
+        "close_ms": 1000520,
+        "decided_ms": 1000520,
+        "declared_ms": 1000419,
+        "event_ticker": "TRAIN-C",
+        "events": [
+          "TRAIN-C"
+        ],
+        "expires_at_ms": 4600000,
+        "group": "kalshi:TRAIN-C",
+        "horizon": "resolution",
+        "input_version": "fit-1",
+        "market_id": "TRAIN-C",
+        "not_open_ms": 1000520,
+        "outcome": "settled",
+        "outcome_ms": 1000520,
+        "pack_revision": null,
+        "probability_yes": "0.6",
+        "provider": "kalshi",
+        "run_id": null,
+        "source": "declared model",
+        "target_yes": "1",
+        "undecided_ms": 1000420
+      }
+    ],
+    "version": 1
+  },
+  "scores_locked": {
+    "counts": {
+      "held": 4,
+      "train": 3
+    },
+    "cutoff_ms": 1020000,
+    "embargo_ms": 0,
+    "sha256": "32c9a89fb354b744dc2ff9f557d051fdc12d3616ae32b8aee1915b84ad8b588a",
+    "state": "locked",
+    "train": {
+      "brier": "0.0966666666666666666666666666666666666666666666667",
+      "clusters": 2,
+      "deciles": [
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": "0.3",
+          "n": 1,
+          "observed": "0"
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": "0.6",
+          "n": 1,
+          "observed": "1"
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": "0.8",
+          "n": 1,
+          "observed": "1"
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        }
+      ],
+      "difference": "0.1875",
+      "interval": [
+        "0.1125",
+        "0.2625"
+      ],
+      "midpoint_brier": "0.2525",
+      "n": 3,
+      "paired": 2,
+      "paired_brier": "0.065",
+      "seed": 4703,
+      "spreads": [
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": "0.065",
+          "midpoint_brier": "0.2525",
+          "n": 2
+        }
+      ],
+      "unmatched": 1
+    }
+  },
+  "scores_revealed": {
+    "counts": {
+      "held": 4,
+      "purged": 3,
+      "test": 1,
+      "train": 3
+    },
+    "cutoff_ms": 1020000,
+    "embargo_ms": 0,
+    "sha256": "32c9a89fb354b744dc2ff9f557d051fdc12d3616ae32b8aee1915b84ad8b588a",
+    "state": "revealed",
+    "test": {
+      "brier": "0.09",
+      "clusters": 1,
+      "deciles": [
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": "0.7",
+          "n": 1,
+          "observed": "1"
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        }
+      ],
+      "difference": "0.2125",
+      "interval": null,
+      "midpoint_brier": "0.3025",
+      "n": 1,
+      "paired": 1,
+      "paired_brier": "0.09",
+      "seed": 4703,
+      "spreads": [
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": "0.09",
+          "midpoint_brier": "0.3025",
+          "n": 1
+        }
+      ],
+      "unmatched": 0
+    },
+    "train": {
+      "brier": "0.0966666666666666666666666666666666666666666666667",
+      "clusters": 2,
+      "deciles": [
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": "0.3",
+          "n": 1,
+          "observed": "0"
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": "0.6",
+          "n": 1,
+          "observed": "1"
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": "0.8",
+          "n": 1,
+          "observed": "1"
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        }
+      ],
+      "difference": "0.1875",
+      "interval": [
+        "0.1125",
+        "0.2625"
+      ],
+      "midpoint_brier": "0.2525",
+      "n": 3,
+      "paired": 2,
+      "paired_brier": "0.065",
+      "seed": 4703,
+      "spreads": [
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": "0.065",
+          "midpoint_brier": "0.2525",
+          "n": 2
+        }
+      ],
+      "unmatched": 1
+    }
+  },
+  "scores_unavailable": {
+    "body": {
+      "error": {
+        "code": "forecasts_unavailable",
+        "message": "The local forecast records could not be read."
+      }
+    },
+    "retry_after": null,
+    "status": 503
+  },
+  "scores_unlocked": {
+    "state": "unlocked"
+  }
+}

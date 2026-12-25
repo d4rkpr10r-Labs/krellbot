@@ -7,7 +7,7 @@ import type { PaperLeftInPlaceRun } from "./leftInPlace";
 /**
  * After Stop paper run, the stop note also says what the stopped run left in
  * its paper wallet: the strategy-owned position and its resting stop, which
- * nothing manages now. Numbers are fixture data, not market performance.
+ * remain under exit management. Numbers are synthetic.
  */
 
 afterEach(() => {
@@ -75,7 +75,7 @@ describe("StatusPanel stop note: what a stopped run leaves in place", () => {
     expect(note.getAttribute("data-testid")).toBe("paper-status-stopped-note");
     expect(note.textContent).toBe(
       "Stopped pack-ETH-USD on coinbase ETH-USD. " +
-        "Left in place when you stopped this run: 0.16856 ETH, stop at 1634.10. Nothing manages it now.",
+        "Left in place when you stopped this run: 0.16856 ETH, stop at 1634.10. The strategy keeps managing exits on paper ticks until this position is sold.",
     );
     expect(document.activeElement).toBe(note);
     // Read once, for the stopped market, after the stop was confirmed.
@@ -87,7 +87,7 @@ describe("StatusPanel stop note: what a stopped run leaves in place", () => {
     const note = await stopEth(client);
     expect(note.textContent).toBe(
       "Stopped pack-ETH-USD on coinbase ETH-USD. " +
-        "Left in place when you stopped this run: 0.16856 ETH, stop at 1634.10. Nothing manages it now. " +
+        "Left in place when you stopped this run: 0.16856 ETH, stop at 1634.10. The strategy keeps managing exits on paper ticks until this position is sold. " +
         "Showing pack-BTC-USD on coinbase BTC-USD, still running.",
     );
     expect(document.activeElement).toBe(note);
@@ -98,7 +98,7 @@ describe("StatusPanel stop note: what a stopped run leaves in place", () => {
     const note = await stopEth(client);
     expect(note.textContent).toBe(
       "Stopped pack-ETH-USD on coinbase ETH-USD. " +
-        "Left in place when you stopped this run: 0.16856 ETH, with no stop. Nothing manages it now.",
+        "Left in place when you stopped this run: 0.16856 ETH, with no stop. The strategy keeps managing exits on paper ticks until this position is sold.",
     );
   });
 
