@@ -210,12 +210,12 @@ The test skips the addresses cited in that `SOURCES` tuple
 changing the test, but only while no code in `src/krellbot` reads the tuple
 by name: the name `SOURCES` used in that file other than to assign the
 tuple; an import of `SOURCES`, or of everything with `*`, from that module;
-or, anywhere, a `.SOURCES` attribute or a string other than a docstring
-that holds the word `SOURCES`, as `getattr` would need. Once one of these
-appears, the test checks the cited addresses like any other. Code that
-reaches the tuple another way, through the module's namespace (`vars`,
-`globals`, `__dict__` or `dir`) or by a name put together while it runs, is
-not seen.
+or, anywhere, a `.SOURCES` attribute, a `SOURCES=` match pattern or a
+string other than a docstring that holds the word `SOURCES`, as `getattr`
+would need. Once one of these appears, the test checks the cited addresses
+like any other. Code that reaches the tuple another way, through the
+module's namespace (`vars`, `globals`, `__dict__`, `inspect.getmembers` and
+the like) or by a name put together while it runs, is not seen.
 
 Unless a row says otherwise, a request follows a redirect its host answers
 with, to whatever host the redirect names. A POST is sent on as a GET
@@ -339,7 +339,7 @@ before it reads a key.
 | `krellbot run <pack>` for a catalogue pack, when `~/.krellbot/state.json` still holds a Kraken key | `demo-futures.kraken.com` | One public `GET /derivatives/api/v3/tickers`, with no key. No order is sent and no redirect is followed. |
 | `krellbot community install <id>` | `raw.githubusercontent.com` | As for community packs above. `krellbot community list` reads only this computer. |
 | `krellbot mcp`, when a local MCP client calls Krell's tools | `api.hollaex.com`, `api.hyperliquid.xyz`, every candles host in the first table, `external-api.kalshi.com`, `gamma-api.polymarket.com` | The same requests as `load_candles`, `prediction_markets` and `prediction_market` in the workstation, with no card to confirm from Krellbot: the MCP client decides whether to ask you first. No key, no account. The Kalshi and Polymarket requests follow no redirect. |
-| `python -m krellbot.application.observation_scheduler`, the observation scheduler (nothing in the workstation starts it) | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com`, and only with a spot budget above 0, `api.exchange.coinbase.com`, `api.kraken.com` | On every pass, one second apart until you stop it (a single pass with `--once`): the public reads that check up to two of your due prediction paper runs for each provider, and, for each provider, the details, fee terms and, while it trades, the order book of one due market on your watchlist. No key, no account, and no redirect is followed. With `--spot-budget N` (default 0, which reads no spot book), each pass also reads up to N due order books for each exchange from the spot pairs you watch, at least a second apart on one exchange: the market and book depth or level, with no account credentials and no redirect. |
+| `python -m krellbot.application.observation_scheduler`, the observation scheduler (nothing in the workstation starts it) | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com`, and only with a spot budget above 0, `api.exchange.coinbase.com`, `api.kraken.com` | On every pass, one second apart until you stop it (a single pass with `--once`): the public reads that check up to two of your due prediction paper runs for each provider, and, for each provider, the details and, while it trades, the fee terms and order book of one due market on your watchlist. No key, no account, and no redirect is followed. No more than 10 requests to each provider start in any one second, unless you change `--kalshi-reads` or `--polymarket-reads`. With `--spot-budget N` (0 to 10, default 0, which reads no spot book), each exchange also gets its own passes, one second apart, each reading up to N due order books from the spot pairs you watch, at least a second apart: the market and book depth or level, with no account credentials and no redirect. |
 
 ### Hosts you choose
 

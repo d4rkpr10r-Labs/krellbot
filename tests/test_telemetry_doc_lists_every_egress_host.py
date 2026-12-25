@@ -398,9 +398,10 @@ def _fee_citations(trees: dict[str, ast.Module]) -> tuple[set[ast.Constant], lis
     The guard skips those literals only while no place reads the tuple. A request
     nested in it still counts. A read is any use of the name ``SOURCES`` in the
     fee model besides the assignment of the tuple; an import of that name, or of
-    everything (``*``), from the fee model; a ``.SOURCES`` attribute anywhere; or
-    a string, other than a docstring, holding the word ``SOURCES`` (as ``getattr``
-    needs). Code that reaches the tuple without writing its name is not seen.
+    everything (``*``), from the fee model; a ``.SOURCES`` attribute or a
+    ``SOURCES=`` match pattern anywhere; or a string, other than a docstring,
+    holding the word ``SOURCES`` (as ``getattr`` needs). Code that reaches the
+    tuple without writing its name is not seen.
     """
     fees = "src/krellbot/predictions/fees.py"
     statements = trees[fees].body if fees in trees else []
@@ -425,8 +426,10 @@ def _fee_citations(trees: dict[str, ast.Module]) -> tuple[set[ast.Constant], lis
                 read = bool(imported) and _imported_from(relative, node) == "krellbot.predictions.fees"
             elif isinstance(node, ast.Attribute):
                 read = node.attr == "SOURCES"
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
-                read = re.search(r"\bSOURCES\b", node.value) is not None
+            elif isinstance(node, ast.MatchClass):
+                read = "SOURCES" in node.kwd_attrs
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str | bytes) and id(node) not in docstrings:
+                read = re.search(r"\bSOURCES\b", str(node.value)) is not None
             else:
                 read = False
             if read:
@@ -518,6 +521,11 @@ def test_fee_citations_do_not_exempt_requests_to_the_same_host(tmp_path, monkeyp
             "agent/feed.py",
             "import importlib\nurlopen(getattr(importlib.import_module('krellbot.predictions.fees'), 'SOURCES')[-1])\n",
         ),
+        (
+            "agent/feed.py",
+            "match fees:\n    case Module(SOURCES=cited):\n        urlopen(cited[-1])\n",
+        ),
+        ("agent/feed.py", "urlopen(getattr(fees, b'SOURCES'.decode())[-1])\n"),
     ],
 )
 def test_fee_citations_count_once_code_in_src_can_read_them(tmp_path, monkeypatch, module: str, code: str) -> None:
@@ -528,7 +536,12 @@ def test_fee_citations_count_once_code_in_src_can_read_them(tmp_path, monkeypatc
     fees.write_text('SOURCES = ("An offline reference", "https://feed.example.org/live")\n', encoding="utf-8")
     other = SOURCE / "agent" / "other.py"
     other.parent.mkdir(parents=True)
-    other.write_text("SOURCES = ['its own list']\nprint(SOURCES, _EXPORT_FEE_SOURCES)\n", encoding="utf-8")
+    # None of these reads the fee model's tuple.
+    other.write_text(
+        '"""Keeps its own SOURCES."""\nfrom krellbot.agent.lists import SOURCES\nNAME = "FEE_SOURCES"\n'
+        "SOURCES = ['its own list']\nprint(SOURCES, _EXPORT_FEE_SOURCES)\n",
+        encoding="utf-8",
+    )
     assert _hosts_in_source() == ({}, {})
     reader = SOURCE / module
     reader.parent.mkdir(parents=True, exist_ok=True)
