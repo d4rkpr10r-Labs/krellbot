@@ -29,7 +29,7 @@ const DEPLOY_CONTENTS = "The live preflight form and the live arm.";
 /** The arm's own heading: "Kraken live arm" until M46.F17 renamed it "Live arm". */
 const ARM_HEADING = /^(Kraken live arm|Live arm)$/;
 const OPS_SUB_GROUPED =
-  "Live status, kill switch, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
+  "Live status, entry freeze, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
 /** What Operations' Live status leads with while Krellbot is checking. */
 const STATUS_CHECKING = "Live trading stays off until Krellbot confirms what this release allows.";
 
@@ -143,6 +143,20 @@ async function expectSectionTitle(toggle: Locator, title: string, summary: strin
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
 }
 
+/** The paper entry freeze stays available outside the collapsed live controls. */
+async function expectFreezeControls(page: Page): Promise<void> {
+  await expect(page.locator(".kbot-ops__pagesub")).toHaveText(OPS_SUB_GROUPED);
+  const freeze = page.getByTestId("ops-kill");
+  await expect(freeze.getByRole("heading", { name: "Freeze new entries", exact: true })).toBeVisible();
+  const engage = freeze.getByRole("button", { name: "Freeze new entries", exact: true });
+  await expect(engage).toBeVisible();
+  await expect(engage).toBeDisabled();
+  await expect(freeze.getByRole("textbox", { name: "Reason", exact: true })).toHaveValue("");
+  await expect(freeze.locator(".kbot-ops__kill-helper")).toHaveText(
+    "Blocks arms, resumes and buys across spot, Kalshi and Polymarket. Protective exits, manual close, settlement, reconciliation, recording and research continue. Earlier fills stand.",
+  );
+}
+
 /** Operations' live-only controls sit, collapsed, in the one section. */
 async function expectOperationsGrouped(page: Page, title: string, summary: string, width: number): Promise<void> {
   await clickNav(page, "Operations");
@@ -155,7 +169,7 @@ async function expectOperationsGrouped(page: Page, title: string, summary: strin
   await expect(body.getByTestId("ops-open-deploy")).toHaveCount(1);
   await expect(page.getByTestId("ops-open-deploy")).toHaveCount(1);
   await expect(page.getByTestId("ops-live-authorization-panel")).toHaveCount(0);
-  await expect(page.locator(".kbot-ops__pagesub")).toHaveText(OPS_SUB_GROUPED);
+  await expectFreezeControls(page);
   for (const id of LIVE_AUTH_CONTROLS) {
     await expect(page.getByTestId(id)).toBeDisabled();
   }
@@ -219,7 +233,7 @@ for (const viewport of VIEWPORTS) {
       "Live trading is disabled in this paper-only release.",
     );
     await expect(page.getByTestId("ops-live-authorization-panel")).toHaveCount(0);
-    await expect(page.locator(".kbot-ops__pagesub")).toHaveText(OPS_SUB_GROUPED);
+    await expectFreezeControls(page);
 
     const toggle = page.getByTestId("ops-live-section-toggle");
     const body = page.getByTestId("ops-live-section-body");

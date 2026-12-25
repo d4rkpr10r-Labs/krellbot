@@ -1,0 +1,130 @@
+/* KRELL-SIGNAL-20261010 */
+.kbot-replay-compare {
+  display: grid;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+  margin-top: var(--space-3);
+}
+.kbot-replay-compare :is(h3, h4, h5, p, dd, dl) { margin: 0; }
+.kbot-replay-compare :is(h4, h5) { font-size: var(--font-size-md); }
+.kbot-replay-compare :is(section, details) {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-3);
+  scroll-margin-block: var(--space-5);
+}
+.kbot-replay-compare :is(nav, dl) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+.kbot-replay-compare dt { color: var(--muted); }
+.kbot-replay-compare select { display: block; width: 100%; min-width: 0; }
+.kbot-replay-compare :is(section, label) { min-width: 0; }
+.kbot-replay-compare section:target { border-color: var(--focus-ring); }
+.kbot-replay-compare summary { cursor: pointer; }
+/* Spoken when a comparison loads; the bar heading shows the same words. */
+.kbot-replay-compare__said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (max-width: 640px) {
+  .kbot-replay-compare summary {
+    padding-block: var(--space-2);
+    min-height: var(--control-height);
+  }
+  /* The evidence links are whole 44px targets, as the run-health links are. */
+  .kbot-replay-compare nav a[href] {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
+/* Decision markers: one column per bar, scrolled inside the panel, never widening it. */
+.kbot-decision-track {
+  position: relative;
+  display: grid;
+  grid-auto-columns: 13rem;
+  grid-auto-flow: column;
+  gap: var(--space-2);
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 0 var(--space-2);
+  list-style: none;
+}
+.kbot-decision-track > li {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 2px solid var(--line);
+}
+.kbot-decision-track > li[aria-current] { border-top-color: var(--accent); }
+.kbot-decision-track__time { color: var(--muted); }
+.kbot-decision-track ul {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kbot-decision-track button {
+  display: block;
+  width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-2);
+  text-align: start;
+  white-space: normal;
+  font-size: var(--font-size-sm);
+}
+/* A refusal is a caution callout: a coloured rule on the left, never a success colour. */
+.kbot-decision-track button[data-kind="refusal"] { border-left: 2px solid var(--caution-text); }
+
+/* Rerun the other rule: the toggle, then both rules side by side, stacked when narrow. */
+.kbot-stop-rerun {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-3);
+}
+.kbot-stop-rerun > :not(button) { justify-self: stretch; }
+.kbot-stop-rules { display: grid; gap: var(--space-3); min-width: 0; }
+.kbot-stop-rules h6 { margin: 0; font-size: var(--font-size-md); }
+.kbot-stop-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: var(--space-3);
+  font-variant-numeric: tabular-nums;
+}
+.kbot-stop-pair section { display: grid; align-content: start; gap: var(--space-2); }
+
+/* Three modes: one lane per mode on the page's bar times, and one shared cursor, the selected bar. */
+.kbot-sync { display: grid; gap: var(--space-2); }
+.kbot-sync__lane { display: grid; gap: var(--space-1); min-width: 0; }
+.kbot-sync__lane p { font-variant-numeric: tabular-nums; }
+/* Marks keep their size at every width; only the spacing between bars follows the lane's width.
+   The margin holds the first and last bar's marks, so they never widen the panel. */
+.kbot-sync__track {
+  display: block;
+  width: calc(100% - 2 * var(--space-3));
+  height: var(--control-height);
+  margin-inline: var(--space-3);
+  overflow: visible;
+  cursor: pointer;
+}
+.kbot-sync__cursor { display: grid; gap: var(--space-1); }
+/* The slider is the lanes' control: a whole 44px target at every width. */
+.kbot-sync__cursor input {
+  display: block;
+  width: 100%;
+  height: var(--control-height);
+  margin: 0;
+  accent-color: var(--accent);
+}

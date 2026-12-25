@@ -86,7 +86,6 @@ from krellbot.application.strategy import StrategyDraftService
 from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
 from krellbot.pack import lint as pack_lint
 from krellbot.pack.formats import pack_format
-from krellbot.pack.spot_plan import _PRIVATE
 from krellbot.storage.home_backup import _detect_secret
 from krellbot.strategy_ir.v1 import strip_editor
 
@@ -144,9 +143,7 @@ _REFUSALS: dict[str, tuple[int, str]] = {
         "A strategy id is 1 to 32 lowercase letters, digits or hyphens, and starts with a letter or digit.",
     ),
     "strategy_not_found": (404, "No saved strategy has this id."),
-    "not_a_spot_strategy": (409, "Export requires a spot, event or joint revision."),
-    "unsafe_revision": (409, "Check the saved revision, validation and public metadata before downloading."),
-    "unsafe_joint": (409, "Correct invalid or nonportable joint packs before exporting."),
+    "not_a_spot_strategy": (409, "Only spot strategies can be exported, and this one has no spot revision."),
     "unsafe_spot_plan": (409, "Correct invalid or nonportable spot plans before exporting."),
     "strategy_too_large": (
         409,
@@ -197,7 +194,7 @@ _REVISION_REASONS: dict[str, str] = {
         "drafts folder in the Krellbot home lets an import save it."
     ),
     "holds_a_secret": "It holds what looks like a private key or license token, so it is not saved.",
-    "unsupported_format": "Import requires a supported spot, event or joint revision.",
+    "unsupported_format": "Only spot strategies can be imported, and this revision is in another format.",
     "lint_failed": "It does not pass the strategy checks.",
     "parent_not_in_bundle": "Its parent revision is not in the file.",
     "parent_left_out": "Its parent revision is left out.",
@@ -492,62 +489,6 @@ def _parents_first(entries: list[_Revision]) -> list[_Revision]:
     return order
 
 
-_SUPPORTED = {"spot", "spot_plan", "event_contract", "joint"}
-
-
-def _private_fields(value) -> bool:
-    if isinstance(value, str):
-        return bool(_PRIVATE.search(value))
-    if isinstance(value, dict):
-        return any(
-            re.fullmatch(r"private[_ -]?notes?|password|secret|api[_ -]?key|token", key, re.IGNORECASE)
-            or _PRIVATE.search(key)
-            or _private_fields(item)
-            for key, item in value.items()
-        )
-    return isinstance(value, list) and any(_private_fields(item) for item in value)
-
-
-def _checked_pack(raw: bytes, revision: str) -> dict:
-    """Check each sibling independently before releasing its exact bytes."""
-    if len(raw) > MAX_REVISION_BYTES:
-        raise BundleRefused("strategy_too_large")
-    if hashlib.sha256(raw).hexdigest() != revision:
-        raise BundleRefused("unsafe_revision")
-    if _detect_secret(raw):
-        raise BundleRefused("secret_detected")
-    try:
-        pack = _strict_loads(raw.decode("utf-8"))
-        kind = pack_format(pack)
-        if (
-            kind in _SUPPORTED
-            and _is_unicode(pack)
-            and not _too_deep(pack, MAX_JSON_DEPTH)
-            and _store_canonical(pack) == raw
-            and not _private_fields(pack)
-            and not pack_lint.check_document(pack)
-        ):
-            return pack
-    except (ValueError, TypeError, ArithmeticError, RecursionError):
-        raise BundleRefused("unsafe_revision") from None
-    raise BundleRefused({"joint": "unsafe_joint", "spot_plan": "unsafe_spot_plan"}.get(kind, "unsafe_revision"))
-
-
-def validated_bytes(home: Path, revision: str) -> bytes:
-    """Download a validated revision only, independent of any unusable sibling."""
-    if not _is_digest(revision):
-        raise BundleRefused("unsafe_revision")
-    drafts = StrategyDraftService(home)
-    summary = drafts.get(revision)
-    if not summary or summary["state"] not in ("validated", "deployed"):
-        raise BundleRefused("unsafe_revision")
-    raw = drafts.canonical_bytes(revision)
-    pack = _checked_pack(raw, revision)
-    if pack["id"] != summary["strategy_id"]:
-        raise BundleRefused("unsafe_revision")
-    return raw
-
-
 def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> None:
     """Decide what an import does with one revision, without writing anything."""
 
@@ -586,9 +527,6 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
     if pack.get("id") != strategy_id:
         entry.leave_out("strategy_id_mismatch")
         return
-    if _private_fields(pack):
-        entry.leave_out("holds_a_secret")
-        return
     if _store_canonical(pack) != raw:
         entry.leave_out("not_canonical")
         return
@@ -603,7 +541,7 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
             return
         entry.action = ACTION_EXISTS
         return
-    if pack_format(pack) not in _SUPPORTED:
+    if pack_format(pack) not in ("spot", "spot_plan"):
         entry.leave_out("unsupported_format")
         return
     try:
@@ -611,10 +549,7 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
     except Exception:  # noqa: BLE001 — a check that cannot run leaves the revision out, never in.
         errors = [dict(_LINT_UNAVAILABLE)]
     if errors:
-        if pack_format(pack) == "event_contract":
-            entry.leave_out("unsupported_format")
-        else:
-            entry.leave_out("lint_failed", errors)
+        entry.leave_out("lint_failed", errors)
         return
     entry.action = ACTION_CREATE
 
@@ -996,7 +931,7 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
     rows = [row for row in store.list_owned_summaries() if row.get("strategy_id") == safe_id]
     if not rows:
         raise BundleRefused("strategy_not_found")
-    if not any(row.get("pack_format") in _SUPPORTED for row in rows):
+    if not any(row.get("pack_format") in ("spot", "spot_plan") for row in rows):
         raise BundleRefused("not_a_spot_strategy")
 
     revisions: list[dict] = []
@@ -1010,14 +945,13 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
         if revision_id in exported:
             continue
         exported.add(revision_id)
-        raw = store.canonical_bytes(revision_id)
-        pack = _checked_pack(raw, revision_id)
-        if pack["id"] != safe_id:
-            raise BundleRefused("unsafe_revision")
-        text = raw.decode("utf-8")
+        try:
+            text = store.canonical_bytes(revision_id).decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
         created_at = row.get("created_at")
-        if not isinstance(created_at, str) or (created_at and not _UTC_SECOND.fullmatch(created_at)):
-            raise BundleRefused("unsafe_revision")
+        if not isinstance(created_at, str) or len(created_at) > MAX_CREATED_AT_CHARS:
+            created_at = ""
         revisions.append(
             {
                 "revision_id": revision_id,
@@ -1026,7 +960,14 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
                 "canonical_json": text,
             }
         )
-        identities.add(receipt_pack_sha256(strip_editor(pack)))
+        try:
+            pack = json.loads(text)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(pack, dict):
+            if pack_format(pack) == "spot_plan" and pack_lint.check_document(pack):
+                raise BundleRefused("unsafe_spot_plan")
+            identities.add(receipt_pack_sha256(strip_editor(pack)))
 
     revisions.sort(key=lambda item: (item["created_at"], item["revision_id"]))
     by_id = {item["revision_id"]: item for item in revisions}
@@ -1041,8 +982,6 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
         raise BundleRefused("lineage_loops") from None
     ordered = [by_id[entry.revision_id] for entry in _parents_first(lineage)]
     receipts = _stored_receipts(jobs, identities)
-    if _private_fields(receipts):
-        raise BundleRefused("unsafe_revision")
     if (
         len(ordered) > MAX_REVISIONS
         or len(receipts) > MAX_RECEIPTS
