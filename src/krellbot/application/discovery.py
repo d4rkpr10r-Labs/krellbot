@@ -9,6 +9,7 @@ from contextlib import closing, nullcontext
 from decimal import Context, Decimal, localcontext
 
 from krellbot.application import capture, watchlist
+from krellbot.application.exposure import EVENT_UNITS
 from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, settlement_evidence_error, trading_eligibility
@@ -93,10 +94,15 @@ def _prices(book, side):
     return [Decimal(level["price"]) for level in book[side]]
 
 
+def _own_unit_after_open(market):
+    """The market record names the provider's own settlement unit and was read at or after opening."""
+    return market.observed_at_ms >= market.open_ts_ms and market.payoff.currency == EVENT_UNITS[market.id.provider]
+
+
 def _quote(frame):
-    """The best YES bid and ask. No leg may be crossed, locked or off the price grid."""
+    """The best YES bid and ask of a book read at or after opening. No leg may be crossed, locked or off the grid."""
     book = frame.book
-    if not book:
+    if not book or book["observed_at_ms"] < frame.market.open_ts_ms:
         raise ValueError
     for leg in ("yes", "no"):
         bids, asks = _prices(book, leg + "_bids"), _prices(book, leg + "_asks")
@@ -164,7 +170,11 @@ def _project(db, key, now, upto=_LAST):
     if not _fresh(frame, now):
         return {**item, "reason": "stale"}, None
     # A replay refuses a capture whose settlement fields contradict it, so a trial never offers one.
-    if not trading_eligibility(contract, now_ms=now).eligible or settlement_evidence_error(contract):
+    if (
+        not trading_eligibility(contract, now_ms=now).eligible
+        or settlement_evidence_error(contract)
+        or not _own_unit_after_open(contract)
+    ):
         return {**item, "reason": "not_open"}, None
     if now - contract.open_ts_ms <= DAY:
         item["matches"].append("new")
@@ -205,6 +215,7 @@ def _project(db, key, now, upto=_LAST):
                 or candidate.book["observed_at_ms"] >= older.book["observed_at_ms"]
                 or not trading_eligibility(candidate.market, now_ms=candidate.at_ms).eligible
                 or settlement_evidence_error(candidate.market)
+                or not _own_unit_after_open(candidate.market)
             ):
                 break
         except _MALFORMED:
