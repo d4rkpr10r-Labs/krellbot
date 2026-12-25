@@ -67,12 +67,13 @@ const PLAIN: Record<string, string> = {
   entries_blocked: "license gate", reconcile_blocked: "unresolved orders", exits_held_by: "unlinked sale",
 };
 /** A block's reason: its code in words. A code this build does not know is unknown. */
-const reason = (code: string) => (code === "unknown" ? "unknown code" : PLAIN[code] ?? words(code));
+export const reason = (code: string) => (code === "unknown" ? "unknown code" : PLAIN[code] ?? words(code));
 const SOURCES: Array<[string, string]> = [["paper", "Paper"], ["replay", "Replay"]];
 const SIGNALS: Array<[string, string, string]> = [["entry", "Entry", "Entries"], ["exit", "Exit", "Exits"]];
 const cannotVerify = "Cannot verify this comparison. Refresh the run and try again.";
 
-function Utc({ ms }: { ms: number }) {
+/** A time in UTC, as the block list shows it. */
+export function Utc({ ms }: { ms: number }) {
   const shown = plainTime(ms, { timeZone: "UTC" });
   return <time dateTime={shown.iso ?? undefined}>{shown.iso ? shown.text + " UTC" : shown.text}</time>;
 }

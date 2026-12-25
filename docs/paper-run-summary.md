@@ -37,6 +37,12 @@ With 500 the cap is 50: 25, then 25. With 333.33 it is 33.333: 25, then
 market's minimum order, it is skipped at every due bar. A new start or
 applied revision starts a new cap.
 
+A position the strategy already holds at Start is not part of the cap.
+The run buys nothing until it is sold. No profit target or holding time
+sells it, because the run has no buy price or first buy for it. Only the
+exit rule or the stop sells it, with any trail counted from Start, so its
+value can be lost as well.
+
 ## Kalshi and Polymarket
 
 Edit the forecast, minimum edge or order limit to see the manual preview

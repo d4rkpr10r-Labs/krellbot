@@ -6031,7 +6031,10 @@ def create_app(
         (``comparison.refusals``), filtered by ``refusal_source``,
         ``refusal_signal`` and ``refusal_code`` from ``refusal_start``; a bad
         or repeated field, or one on an unpaged read, is a 400
-        (``invalid_refusal_filter``) before any evidence is read.
+        (``invalid_refusal_filter``) before any evidence is read. A
+        recurring-buy plan is not replayed (``scheduled_plan``): its paged read
+        lists the arm's own schedule receipts by bar (``scheduled``), filtered
+        by ``refusal_code`` alone, from ``start``.
         Labelled paper evidence and backtest:
         never live results or market performance. Read-only: never
         constructs a venue, writes, or reaches the network; the read runs in

@@ -20,8 +20,11 @@ Work it in exact decimals and round the product as Python's 28-digit
 decimal context does, so the number matches the engine's. Fees and
 slippage come out of each buy's amount. A skipped buy is never placed
 late: the same amount comes due again, so one that stays under the
-market's minimum is never bought. Anything the reader cannot state
-exactly shows **Unknown**.
+market's minimum is never bought. A position the strategy holds before
+Start has no buy price or first buy of this run, so the review says that
+no profit target or holding time sells it, that its trail counts from
+Start and that its value can be lost beyond the cap. Anything the reader
+cannot state exactly shows **Unknown**.
 
 ## Consequences
 

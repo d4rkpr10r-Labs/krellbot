@@ -57,7 +57,12 @@ it.each([
   const cap = buys.match(/the cap is ([\d.]+)/)![1];
   expect(result.loss).toBe(`All the paper cash this plan spends can be lost, up to its cap of ${cap} quote units, fees included. ` +
     "A new start or applied revision starts a new cap. One stop covers every unit bought: a percentage stop 5% below " +
-    "the close of the bar that buys. It never moves down and cannot guarantee the sale price.");
+    "the signal bar’s close. It never moves down and cannot guarantee the sale price. A position this strategy holds " +
+    "before Start is sold only by the exit rule or the stop, and its value can be lost as well.");
+  // With no profit target, trail or holding time, a position held before Start is sold as any other.
+  expect(result.trigger).not.toMatch(/before Start|Sells|sold \d+ bars? after|limit/);
+  expect(result.loss).not.toContain("trail");
+  expect(result.blocks).not.toMatch(/partial profit sale|stop is at or above the close/);
   expect(result.blocks).toMatch(/too little paper cash for the whole buy, an amount under the exchange's minimum order or a used-up cap can skip a due buy\./);
   // The last 10 of the cap, under a market's minimum, is refused each time it comes due, never bought late.
   expect(result.blocks).toContain("the same amount comes due at the next due bar, so an amount that stays under the minimum is never bought.");
@@ -92,8 +97,11 @@ it("states a scaled plan's shares, profit sales and trail as the ladder runs the
     "At most 100 quote units per start or applied revision, or 10% of the paper balance at start if that is less. " +
     "With 1000, the cap is 100: 40, then 60 while the position stays open.");
   expect(result.trigger).toContain("Sells 30% at 5% and 70% at 10% above the average buy price.");
-  expect(result.loss).toContain("One stop covers every unit bought: the higher of a percentage stop 5% below the close of " +
-    "the bar that buys and a trail 2% under the highest price since the first buy. It never moves down");
+  expect(result.loss).toContain("One stop covers every unit bought: the higher of a percentage stop 5% below the signal " +
+    "bar’s close and a trail 2% under the highest price since the first buy. It never moves down");
+  // A position held before Start has no buy price of this run, so no target sells it; its trail starts at Start.
+  expect(result.trigger).toMatch(/above the average buy price\. A position this strategy holds before Start gets no profit sales\.$/);
+  expect(result.loss).toMatch(/A position this strategy holds before Start is sold only by the exit rule or the stop, its trail counted from Start, and its value can be lost as well\.$/);
   expect(result.blocks).toContain("After a partial profit sale, no buys follow until the position is sold.");
   expect(result.blocks).toContain("A due buy waits while the stop is at or above the close.");
   // A cap that is no whole number of cycles ends on what remains of it.
@@ -101,22 +109,46 @@ it("states a scaled plan's shares, profit sales and trail as the ladder runs the
   expect(review(longer, "10000").size).toContain("With 10000, the cap is 250.5: 6 buys, the last of 10.5, while the position stays open.");
   // A sold position restarts the shares, so a ladder never promises a count it can exceed.
   expect(review(longer, "10000").size).not.toContain("at most, the last");
+  // A cap of whole cycles ends on the last share of its last cycle.
+  const whole = planPack({ ...scaled.execution, budget_schedule: { every_bars: 1, installment_quote: "100", cap_quote: "300" } });
+  expect(review(whole, "10000").size).toContain("With 10000, the cap is 300: 6 buys, the last of 60, while the position stays open.");
+  const thirds = planPack({ ...scaled.execution, budget_schedule: { every_bars: 1, installment_quote: "100", cap_quote: "250" },
+    entries: [{ ...market, weight_bps: 2000 }, { ...market, weight_bps: 3000 }, { ...market, weight_bps: 5000 }] });
+  expect(review(thirds, "10000").size).toContain("in turn: 20%, 30%, 50%, fees included.");
+  expect(review(thirds, "10000").size).toContain("With 10000, the cap is 250: 8 buys, the last of 30, while the position stays open.");
+  // A cap no larger than the first share allows one buy, whatever happens to the position.
+  expect(review(scaled, "400").size).toContain("With 400, the cap is 40: one buy of 40.");
+});
+
+it("names only what a position held before Start loses: profit sales, the time exit, the trail's start", () => {
+  const { take_profits: _targets, ...trailOnly } = scaled.execution;
+  const trailing = review(planPack(trailOnly));
+  expect(trailing.trigger).not.toContain("before Start");
+  expect(trailing.loss).toContain("before Start is sold only by the exit rule or the stop, its trail counted from Start, and");
+  const both = review(planPack({ ...scaled.execution, time_exit_bars: 3 }));
+  expect(both.trigger).toMatch(/sold 3 bars after its first buy, even while new buys are paused or frozen\. A position this strategy holds before Start gets no profit sales or time exit\.$/);
 });
 
 it("states a limit's fill window and rule apart from the time exit counted from the first buy", () => {
   const result = review(timed, "1000");
   expect(result.trigger).toContain("Buy due every 5 bars from the first closed bar the run checks");
-  expect(result.trigger).toContain("Each due buy places a limit at 10 that can fill on that bar or the next 2 bars. " +
+  expect(result.trigger).toContain("A due buy places a limit at 10 that can fill on that bar or the next 2 bars. " +
     "A limit buys only when a closed bar's price and the simulated fill price are both at or under it. " +
-    "A waiting limit can still buy after the rule stops holding.");
-  expect(result.trigger).toMatch(/The position is sold 6 bars after its first buy, even while new buys are paused or frozen\.$/);
+    "While a limit waits, due bars place no other, and it can still buy after the rule stops holding.");
+  expect(result.trigger).toMatch(/The position is sold 6 bars after its first buy, even while new buys are paused or frozen\. A position this strategy holds before Start gets no time exit\.$/);
   expect(result.size).toContain("With 1000, the cap is 100: 4 buys at most: 25, 25, 25, then 25.");
   expect(result.blocks).toContain("An exit, stop, pause, freeze or loss limit cancels a waiting limit.");
   const immediate = planPack({ ...timed.execution,
     entries: [{ order_type: "limit", limit_price: "10", time_in_force: "ioc", weight_bps: 10000 }] });
-  expect(review(immediate).trigger).toContain("Each due buy places a limit at 10 tried on that bar only.");
-  expect(review(immediate).trigger).not.toContain("waiting limit");
+  expect(review(immediate).trigger).toContain("A due buy places a limit at 10 tried on that bar only.");
+  expect(review(immediate).trigger).not.toMatch(/waits|waiting/);
   expect(review(immediate).blocks).not.toContain("waiting limit");
+  const resting = planPack({ ...timed.execution,
+    entries: [{ order_type: "limit", limit_price: "10", time_in_force: "gtc", weight_bps: 10000 }] });
+  expect(review(resting).trigger).toContain("A due buy places a limit at 10 that waits until it fills or is cancelled. " +
+    "A limit buys only when");
+  expect(review(resting).trigger).toContain("While a limit waits, due bars place no other");
+  expect(review(resting).blocks).toContain("An exit, stop, pause, freeze or loss limit cancels a waiting limit.");
 });
 
 it("states only the cap rule when no balance is typed", () => {
@@ -138,10 +170,19 @@ it("keeps every digit of large amounts and rounds the cap only where the engine 
     { max_account_pct: 1 });
   expect(review(wide, "123456789012.123456789012345678").size)
     .toContain("the cap is 1234567890.121234567890123457: one buy of 1234567890.121234567890123457.");
+  // A tie at the 29th digit rounds half to even, as the engine does: 12345678901.234567890123456785 keeps its 8.
+  const tie = planPack({ entries: [market], budget_schedule: { every_bars: 1, installment_quote: "999999999999", cap_quote: "999999999999" } },
+    { max_account_pct: 5 });
+  expect(review(tie, "2469135780.246913578024691357").size)
+    .toContain("the cap is 123456789.0123456789012345678: one buy of 123456789.0123456789012345678.");
+  // ...456795 has an odd 9 before the tie, so it rounds up to ...45680.
+  expect(review(tie, "2469135780.246913578024691359").size)
+    .toContain("the cap is 123456789.012345678901234568: one buy of 123456789.012345678901234568.");
   // A balance the start form's preview refuses gets no number.
   const refused = review(recurring, "1.1234567890123456789");
   expect(refused.size).not.toContain("the cap is");
   expect(refused.size).toContain("or 10% of the paper balance at start if that is less.");
+  expect(review(recurring, "0").size).not.toMatch(/the cap is|undefined/);
 });
 
 it("names the plan's protections and flags settings it cannot read", () => {

@@ -155,10 +155,12 @@ export function planBudget(installment: bigint, weights: number[], capQuote: big
     spent += list[list.length - 1];
   }
   let buys: string;
-  if (shares.length > 1) {
+  if (total === 1n) {
+    buys = `one buy of ${plain(list[0])}`;
+  } else if (shares.length > 1) {
     buys = (total <= 4n ? amounts(list) : `${total} buys, the last of ${plain(last)},`) + " while the position stays open";
   } else if (total <= 4n) {
-    buys = total === 1n ? `one buy of ${plain(list[0])}` : `${total} buys at most: ${amounts(list)}`;
+    buys = `${total} buys at most: ${amounts(list)}`;
   } else {
     buys = `${total} buys at most, the last of ${plain(last)}`;
   }
@@ -201,15 +203,19 @@ export function scheduledSummary(plan: unknown, protections: unknown, inputs: Sc
   const resting = orders.some(row => row.resting);
   const placed = !limit ? "" : orders.length > 1
     ? ` Due buys place, in turn: ${orders.map(row => row.words).join("; ")}.`
-    : ` Each due buy places ${orders[0].words}.`;
+    : ` A due buy places ${orders[0].words}.`;
+  // A position the run takes over has no buy price or first buy of its own
+  // (`execution.recurring.inherits_position`): no target or holding time sells it.
+  const untimed = [saleText ? "profit sales" : "", holding !== undefined ? "time exit" : ""].filter(Boolean);
   const trigger = `Buy due ${due} from the first closed bar the run checks, placed only while the entry rule holds: ` +
     inputs.entryRule + placed +
     (limit ? " A limit buys only when a closed bar's price and the simulated fill price are both at or under it." : "") +
-    (resting ? " A waiting limit can still buy after the rule stops holding." : "") +
+    (resting ? " While a limit waits, due bars place no other, and it can still buy after the rule stops holding." : "") +
     ` Sell when ${inputs.exitRule}` + (saleText ? ` ${saleText}` : "") +
     (holding !== undefined
       ? ` The position is sold ${bars(holding as number)} after its first buy, even while new buys are paused or frozen.`
-      : "");
+      : "") +
+    (untimed.length ? ` A position this strategy holds before Start gets no ${untimed.join(" or ")}.` : "");
 
   const capRule = `At most ${schedule.cap_quote as string} quote units per start or applied revision, ` +
     `or ${inputs.pct}% of the paper balance at start if that is less.`;
@@ -227,7 +233,9 @@ export function scheduledSummary(plan: unknown, protections: unknown, inputs: Sc
     : inputs.stop;
   const loss = "All the paper cash this plan spends can be lost, up to its cap" +
     (budget ? ` of ${budget.cap} quote units` : "") + ", fees included. A new start or applied revision starts a new cap. " +
-    `One stop covers every unit bought: ${stop}. It never moves down and cannot guarantee the sale price.`;
+    `One stop covers every unit bought: ${stop}. It never moves down and cannot guarantee the sale price. ` +
+    "A position this strategy holds before Start is sold only by the exit rule or the stop, " +
+    (trail !== undefined ? "its trail counted from Start, " : "") + "and its value can be lost as well.";
 
   const blocks = inputs.source +
     "Too few closed bars, a pause or freeze, a loss limit, too little paper cash for the whole buy, " +
