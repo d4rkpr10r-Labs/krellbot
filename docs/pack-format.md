@@ -6,7 +6,9 @@ The client reads the file. It does not execute code from it. A pack is not an or
 
 Legacy packs (`id` + `public_label` only) still list but do not run.
 Spot packs use numeric schema version 1 or 1.1. Event contracts use their
-[own format](prediction-markets.md).
+[own format](prediction-markets.md). A [joint pack 3](btc-event-study.md#joint-pack-3)
+binds one BTC/USD spot input to one event contract and replays only in isolated
+paper. Nothing can arm it, and pack discovery skips it.
 
 ## Spot execution plans (1.1)
 

@@ -119,3 +119,50 @@ The groups are checked in this order. First `engine`, `cases` and `input` (each 
 `rerun(home, raw, cases, index)` replays one disputed decision. It checks the inputs as `verify` does, then studies that case alone. A decision is computed from its own case and the home's blocks only, so it is the decision the whole study gives. It returns `decision_reproduced` or `mismatch`, with both decisions side by side as `draft` and `local`. Its `unchecked` list names what needs every case and is never checked: the other decisions, the effects, the coverage, the common scores (grouped by cutoff across decisions) and `study_sha256`. A rerun of a decision the draft marks blocked returns `unverifiable` before anything runs, and the draft's other decisions can still be rerun. An unverifiable, blocked or refused rerun shows neither decision.
 
 A draft holds 1 to 128 decisions and at most 24 MiB, the experiment manifest's limit. Before parsing, the reader counts its objects and arrays, and its keys and list items by their `:` and `,`. No string or key the schema allows holds `{`, `[`, `:` or `,`, so those bytes are the draft's structure. It derives each limit from the schema, and a draft at every limit of the schema stays within all of them. A count map is refused for having too many keys before any key is read. The reader refuses invalid UTF-8, repeated keys, NaN and Infinity, wrong types, unknown fields, lone surrogates, a blocked decision in any shape but the one a block writes, unordered steps, a repeated case and a `transfer_sha256` that does not match, each with a plain `ValueError`. `transfer_sha256` only shows that the draft is intact: anyone can reseal a changed draft. Malformed cases also raise `ValueError`, and `export` raises `ExperimentRefused` as `study` does. Results do not depend on the caller's Decimal context, and a draft or a cases file with Windows line endings reads the same. `study_transfer.SCHEMA` describes the draft in JSON Schema draft 2020-12.
+
+## Joint pack 3
+
+A joint pack names one paper decision on one event contract. It is a closed JSON document with the integer schema version 3 and the asset class `joint`:
+
+- `event_contract`: an event-contract pack with the integer schema version 2. Lint refuses `2.0`, which the event pack's own lint accepts but the replay cannot run. Its forecast is the prior, and its market, limits and size are what the paper replay uses. Its `id` is the joint pack's `id`.
+- `spot_input`: the mapping `bind` reads. Lint checks it with the rules `bind` uses, so a mapping that passes lint is well formed for `bind`. Lint is stricter in one way: the reference must be public text (below). A placeholder reference such as `unknown` is well formed: the replay reports it as the skip `unknown_reference`.
+- `decision_ms` and `as_of_ms`: the decision clock and the source time. The prior must be known by the source time, the source time must be at or before the decision, and the prior must not have expired by the decision.
+- `model`: `btc_threshold_blend_v1`, the study's `spot` alternative, which averages the prior and the probe with equal weight.
+- `rules_digest`: the rule digest of the contract terms the pack was written for, as `bind` returns it and the capture archive stores it.
+
+The reference, the forecast source and the input version must be public text: lint refuses paths, credentials and webhook addresses, as it does in a spot plan 1.1. Lint messages are fixed and never repeat a value, and lint gives the same verdict under any caller's Decimal context.
+
+No engine can arm, schedule or backtest a joint pack. Execution lint, the spot evaluator's runs, the arm and deploy steps of a draft and the arm gate, in paper and in live, refuse it with this message: "Joint pack 3 supports isolated paper replay only. No engine can arm, schedule or backtest it." The spot evaluator gives it no stop price, even when the document carries a stop rule. Everything that runs a pack through execution lint, such as a backtest, research or a schedule, refuses it too, and the experiment verifier and prediction runs refuse it as a pack they do not support. The local API's routes refuse it with their own codes and messages, such as `draft_not_runnable` for a joint draft and `invalid_pack` for an installed joint pack. A joint draft can be validated, but it never becomes runnable. A strategy bundle never brings a joint revision into a home: a strategy without a spot revision cannot be exported, the export of one that also has a spot revision includes the joint revision, and import leaves it out as `unsupported_format`. Pack discovery lists no joint pack.
+
+### Paper replay
+
+`krellbot.application.joint_paper.replay(home, pack, inputs)` replays one joint pack. It is a library entry point only: no route, page, run or command calls it yet. `inputs` holds exactly the event `recording` and the `spot` history, in the forms above.
+
+The replay is one decision of the frozen study, so every clock, skip, block and refusal above applies unchanged, including withheld forecasts and holdout locks. The pack's forecast is the `spot` alternative, and its paper execution is that alternative's: the exact prediction replay in its own temporary ledger, filled only from fresh depth strictly after the decision. A missing close or missing later depth never falls back to the prior. The home is read as the study reads it, and nothing is written there. The receipt's `contract_sha256` is the digest of the contract the study records for the decision. Exactly when it is not null, a recorded rule digest other than the pack's `rules_digest` refuses the replay with `ValueError`. A receipt whose paper execution ran always has one, and so does a decision that is too late only by a later reading or a late bar. A decision whose `label` is `blocked`, or that is too late by its own clock or skipped by `bind`, has none, so its rule digest is not compared. A pack that does not pass lint and inputs with other keys raise `ValueError` with a fixed message.
+
+The receipt holds:
+
+- `format` (`krellbot.joint-paper.v1`) and `engine`, without the Python version.
+- `pack_sha256`, `recording_sha256` and `spot_sha256`: digests of the canonical JSON, so key order and line endings in the files do not change them.
+- `contract_sha256` of the contract the study records (null when it records none) and `study_sha256` of the one-decision study.
+- `label`: what the study says about a decision it does not judge, as its `effect` (`blocked`, `too_late`, `skipped` or `unknown`) and `reason`, both as listed under [Outcome and effect](#outcome-and-effect). Read it before the paper execution. A decision that is `too_late` with `outcome_known` because a reading after the source time and by the decision already showed the outcome keeps the replay it would have had, so its paper execution can show a fill and a payout. `label` is null when the study judges the decision `helped`, `failed` or `unchanged`. The receipt never says which: one decision is not a score.
+- `probe`, `probability_yes` (the blend, or null) and `paper`: the `spot` execution as the study records it, with its status and reason, the digest of the derived event pack it ran, costs, the ordered waits, fills, fees and payout, and the sequence and ledger digests.
+- `receipt_sha256` over all of the above.
+
+`joint_paper.verify(home, pack, inputs, receipt)` reruns the replay in `home` and compares the whole receipt. A receipt from elsewhere grants nothing: rerun it locally, where your own forecast split and holdout locks apply.
+
+The [example pack](examples/joint/pack.json) and its [inputs](examples/joint/inputs.json) are synthetic: a fixture recording, one spot bar and an invented prior. Its blend of 0.50 and 0.60 is 0.55. Under `paper.sequence` it waits at the decision, buys two YES contracts at 0.5 with a 0.035 fee on the next book, and records a payout of 2. The study judges this decision, so its `label` is null. The probe is intentionally uncalibrated. A receipt is simulated research evidence about one recording, never market performance.
+
+```python
+import json
+from pathlib import Path
+
+from krellbot import paths
+from krellbot.application import joint_paper
+
+pack = json.loads(Path("docs/examples/joint/pack.json").read_bytes())
+inputs = json.loads(Path("docs/examples/joint/inputs.json").read_bytes())
+receipt = joint_paper.replay(paths.home(), pack, inputs)
+```
+
+Before you write a joint pack for a real contract, check its written settlement source, comparison, strike, cutoff and contract id yourself. Share only recordings you have permission to distribute.
