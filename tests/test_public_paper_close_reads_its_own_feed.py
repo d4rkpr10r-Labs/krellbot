@@ -73,6 +73,7 @@ def _arm(venue, pair, mode):
         ("kraken", "SOLUSD", "paper", "_default_fetch"),
         ("kraken", "SOLUSD", "live", "_default_fetch"),
         ("coinbase", "BTC-USD", "live", "_default_fetch"),
+        ("hyperliquid", "UBTC-USDC", "live", "_default_fetch"),
     ],
 )
 def test_close_reads_its_own_feed_only_for_a_public_paper_market(home, monkeypatch, venue, pair, mode, reader):
@@ -85,3 +86,6 @@ def test_close_reads_its_own_feed_only_for_a_public_paper_market(home, monkeypat
     arms = [_arm(venue, pair, mode)]
     run._default_close_venue(home)(arms)
     assert opened == [(home, arms, type(cli._default_transport()), getattr(cli, reader))]
+    # One live arm in the list keeps the default reader for all of it.
+    run._default_close_venue(home)([*arms, _arm(venue, pair, "live")])
+    assert opened[1][3] is cli._default_fetch

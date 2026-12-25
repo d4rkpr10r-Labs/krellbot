@@ -1,4 +1,4 @@
-"""A pause, stop, freeze or hold that lands after a later installment is sized spends nothing and keeps the stop."""
+"""A pause, stop or freeze that lands after a later installment is sized spends nothing and keeps the stop."""
 
 import json
 
