@@ -14,6 +14,7 @@ import { HistoricalForecastPanel } from "./HistoricalForecastPanel";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
 import { PairStudy } from "./PairStudy";
+import { JointPaper } from "./JointPaper";
 import { WalletResearch } from "./WalletResearch";
 import type { MarketSearch } from "./client";
 import "./MarketsView.css";
@@ -373,5 +374,6 @@ export function MarketsView() {
     <HistoricalForecastPanel />
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
     <PairStudy />
+    <JointPaper />
   </div>;
 }

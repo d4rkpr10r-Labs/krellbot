@@ -18,7 +18,7 @@ Joint pack 3 is a closed document: an event-contract pack, the BTC/USD mapping `
 
 ## Consequences
 
-The replay is a library entry point only. No screen, route, run or command calls it, and a receipt is simulated research evidence, never market performance. A web workstation surface for joint packs and bundle portability for them are left for later work. The operator still has to check that the mapping matches the contract's written rules: the digest records which terms were used, not that they were read correctly. A received receipt grants no trust until it is rerun locally.
+The Markets workstation's joint BTC paper experiment calls the replay through three loopback routes behind the local API's session, CSRF, origin and host checks. They inspect a pack without saving it, save exactly the inspected revision as a draft through the strategy store and replay only that saved revision, so a revision that is not saved, or whose saved copy is damaged or incomplete, is refused, never replayed. The draft store never rewrites a revision file it finds, so saving again cannot replace a damaged copy; the refusal names that file, `<revision>.json`, to move out of the drafts folder, after which a save stores the revision as a new draft. Every route that arms, schedules or runs a pack through execution still refuses it. No run or command calls the replay, and a receipt is simulated research evidence, never market performance. Bundle portability for joint packs is left for later work. The operator still has to check that the mapping matches the contract's written rules: the digest records which terms were used, not that they were read correctly. A received receipt grants no trust until it is rerun locally.
 
 ## Reversal
 

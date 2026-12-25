@@ -22,7 +22,7 @@ Every Decimal step runs in the scorer's fixed context. The result holds no path,
 
 ## Consequences
 
-The study is a library entry point only. No screen, route or command calls it, and its results are research evidence, never market performance. It checks every reading and spot row, including those after the decision, so a malformed later row refuses the whole study, but no value from after the source time reaches a probability, and only readings after the decision reach a replay. A better score can come with no fills or worse cash. A fixture recording has no market midpoint, so its market alternative is always skipped.
+No run or command calls the study, and the workstation reaches it only through the joint paper experiment in Markets, one decision at a time (ADR 1305). Its results are research evidence, never market performance. It checks every reading and spot row, including those after the decision, so a malformed later row refuses the whole study, but no value from after the source time reaches a probability, and only readings after the decision reach a replay. A better score can come with no fills or worse cash. A fixture recording has no market midpoint, so its market alternative is always skipped.
 
 ## Reversal
 
