@@ -90,7 +90,10 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
   </article>;
 }
 
-export function CapitalPools({ refreshKey }: { refreshKey: number }) {
+export function CapitalPools({ refreshKey, Controls }: {
+  refreshKey: number;
+  Controls?: React.ComponentType<{refreshKey: number; onChange: () => void}>;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const open = useDisclosureOpen(ref);
   const [report, setReport] = useState<Exposure | null>();
@@ -121,10 +124,11 @@ export function CapitalPools({ refreshKey }: { refreshKey: number }) {
     return () => { active = false; controller.abort(); window.clearTimeout(deadline); };
   }, [open, refreshKey, retry]);
 
-  return <DisclosureSection title="Paper exposure by capital pool"
+  return <DisclosureSection title="Paper risk dashboard"
     badge="Advanced" badgeTone="advanced" data-testid="capital-pools"
-    summary="Check available cash and open cost in each spot wallet and prediction run.">
+    summary="Check exposure, loss limits, event families and spot entry protections.">
     <div ref={ref} className="kbot-pools">
+      <h3>Paper exposure by capital pool</h3>
       <p>Each spot wallet shares cash across its runs. Each prediction run has its own allocation.
         Open cost excludes fees and reflects what was paid for remaining holdings. Currencies stay separate.</p>
       <p>Values use the latest observed closed candle or bid for the held outcome. The paper result includes
@@ -138,6 +142,7 @@ export function CapitalPools({ refreshKey }: { refreshKey: number }) {
             <p>No paper accounts found.</p>}
           {report.pools.map(pool => <PoolRow key={pool.pool_id + "/" + pool.currency} pool={pool} requested={report.requested} />)}
         </>}
+      {open && Controls && <Controls refreshKey={refreshKey} onChange={()=>setRetry(n=>n+1)} />}
     </div>
   </DisclosureSection>;
 }

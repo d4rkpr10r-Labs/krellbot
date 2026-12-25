@@ -96,10 +96,11 @@ from krellbot.application.paper import (
     project_paper_pnl_position_chart,
     project_paper_run_fills,
     project_portfolio_history,
+    venue_mode_refusal,
 )
 from krellbot.application.research_batch import batch_request_refusal
 from krellbot.application.research_portfolio import portfolio_request_refusal
-from krellbot.application.research_sweep import sweep_request_refusal
+from krellbot.application.research_sweep import optimizer_refusal, sweep_request_refusal
 from krellbot.application.research_walk_forward import walk_forward_request_refusal
 from krellbot.application.strategy import (
     NOT_A_SAVED_REVISION,
@@ -1664,10 +1665,14 @@ def create_app(
     )
     app.state.krellbot = state
 
+    from krellbot.api import experiments as _experiments
+    from krellbot.api import grid as _grid
     from krellbot.api import predictions as _predictions
     from krellbot.api import spot_variants as _spot_variants
     from krellbot.api import static as _static
 
+    _experiments.register(app)
+    _grid.register(app)
     _predictions.register(app)
     _spot_variants.register(app)
 
@@ -1949,7 +1954,32 @@ def create_app(
             ):
                 return JSONResponse({"detail": "invalid body"}, status_code=400)
             stored_mode = _stored_deployment_mode(s.home)
+
+            def preflight_pack(revision: str) -> dict | None:
+                from krellbot.application.live_preflight import PreflightBlockedError
+
+                # Only a canonical draft ID can enter the filesystem reader.
+                # Older account checks use a free-form label instead.
+                if len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision):
+                    return None
+                try:
+                    return _draft_service(s).pack_for_arm(revision)[1]
+                except (RevisionNotFound, DraftNotRunnable):
+                    raise PreflightBlockedError(
+                        "Select a saved, validated strategy revision to check this order."
+                    ) from None
+
+            def preflight_bars(exchange: str, pair: str, timeframe: str):
+                from krellbot.data.scheduled_venues import fetch_public_candles
+                from krellbot.data.spot_public import public_transport_for
+
+                return fetch_public_candles(
+                    exchange, pair, timeframe, public_transport_for(exchange), include_forming=False
+                )
+
             result = live_preflight_evaluate(
+                read_pack=preflight_pack,
+                read_bars=preflight_bars,
                 account_id=account_id,
                 revision_id=revision_id,
                 mode=mode,
@@ -2366,6 +2396,26 @@ def create_app(
             # Successful gate ⇒ grant already collected typed LIVE; skip stdin
             # (see live_gate.web_arm_skips_stdin_confirmation).
 
+            def arm_refused(message: str) -> JSONResponse:
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "correlation_id": correlation_id,
+                        "code": "live_arm_refused",
+                        "ok": False,
+                        "effect": "refused",
+                        "message": message,
+                        "detail": message,
+                        "venue": venue,
+                        "pair": pair,
+                    },
+                    status_code=403,
+                )
+
+            conflict = venue_mode_refusal(s.home, venue, "live")
+            if conflict:
+                return arm_refused(conflict)
+
             # Probe the stored key before arm_pack so withdraw-capable and
             # unknown-permission keys get typed 403s (M20.2 / SECURITY.md).
             # arm_pack still re-checks via key_check as defense in depth.
@@ -2408,20 +2458,7 @@ def create_app(
                     },
                     status_code=200,
                 )
-            return JSONResponse(
-                {
-                    "schema_version": SCHEMA_VERSION,
-                    "correlation_id": correlation_id,
-                    "code": "live_arm_refused",
-                    "ok": False,
-                    "effect": "refused",
-                    "message": "live arm refused",
-                    "detail": "live arm refused",
-                    "venue": venue,
-                    "pair": pair,
-                },
-                status_code=403,
-            )
+            return arm_refused(venue_mode_refusal(s.home, venue, "live") or "live arm refused")
         if command.startswith("live."):
             return JSONResponse({"detail": "live orders are disabled"}, status_code=403)
         if inner.get("mode") == "live":
@@ -2561,6 +2598,14 @@ def create_app(
 
         return JSONResponse(result.to_dict(), status_code=200)
 
+    @app.get("/api/v1/research/capacity")
+    async def research_capacity(request: Request) -> Response:
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        return JSONResponse(s.jobs.capacity())
+
     @app.post("/api/v1/research/jobs")
     async def research_jobs(request: Request) -> Response:
         s = _state(request.app)
@@ -2653,6 +2698,13 @@ def create_app(
                 },
                 status_code=400,
             )
+
+        # Bayesian search (``optimizer``) is a research.sweep option only. Any
+        # other kind that carries one, or a malformed one, is refused before a
+        # job exists, so no job runs without the search it asked for.
+        optimizer_refused = optimizer_refusal(payload)
+        if optimizer_refused is not None:
+            return JSONResponse({"schema_version": SCHEMA_VERSION, **optimizer_refused}, status_code=400)
 
         # A malformed batch (no strategy, no members or more than eight, a
         # missing field, a window that starts after it ends, a venue outside
@@ -4902,7 +4954,14 @@ def create_app(
             )
         except (OSError, RuntimeError, ValueError):  # Unknown schedule.
             scheduler = None
-        return JSONResponse(capabilities(s.home, now=now, scheduler=scheduler), headers={"Cache-Control": "no-store"})
+        # Only ``registry`` selects anything: one "1" or "2", else refused. Other names are ignored, as before it.
+        selected = request.query_params.getlist("registry")
+        if selected not in ([], ["1"], ["2"]):
+            return JSONResponse({"code": "unknown_registry"}, status_code=400, headers={"Cache-Control": "no-store"})
+        version = int(selected[0]) if selected else 1
+        return JSONResponse(
+            capabilities(s.home, now=now, scheduler=scheduler, version=version), headers={"Cache-Control": "no-store"}
+        )
 
     @app.get("/api/v1/paper/assumptions")
     async def paper_assumptions(request: Request) -> Response:
@@ -5205,7 +5264,7 @@ def create_app(
         never constructs a venue, writes, or reaches the network.
         """
 
-        from krellbot import secrets as kb_secrets
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5222,7 +5281,7 @@ def create_app(
         venue = request.query_params.get("venue") or ""
         pair = request.query_params.get("pair") or ""
         # The venue names a file under <home>/run, so only a known venue id passes.
-        if venue not in kb_secrets.VENUES:
+        if venue not in paper_venues(2):
             return refused("invalid_venue", "venue must be a known venue id, e.g. coinbase")
         if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused("invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
@@ -5256,8 +5315,8 @@ def create_app(
         the read runs in a worker thread, off the event loop.
         """
 
-        from krellbot import secrets as kb_secrets
         from krellbot.application.paper import project_paper_pnl_ledger
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5274,7 +5333,7 @@ def create_app(
         venue = request.query_params.get("venue") or ""
         pair = request.query_params.get("pair")
         # The venue names a file under <home>/run, so only a known venue id passes.
-        if venue not in kb_secrets.VENUES:
+        if venue not in paper_venues(2):
             return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
         if pair is not None and _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
@@ -5475,8 +5534,8 @@ def create_app(
         performance. Never arms, constructs a venue, fetches or writes a file.
         """
 
-        from krellbot import secrets as kb_secrets
         from krellbot.application import paper as paper_app
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5495,7 +5554,7 @@ def create_app(
         pair = params.get("pair")
         revision_id = params.get("revision_id")
         raw_balance = params.get("paper_balance")
-        if venue not in kb_secrets.VENUES:
+        if venue not in paper_venues(2):
             return refused("invalid_venue", "venue must be a known venue id, e.g. kraken")
         if pair is not None:
             if revision_id is not None or raw_balance is not None:
@@ -5543,8 +5602,8 @@ def create_app(
         A live arm is never read. Never writes a file.
         """
 
-        from krellbot import secrets as kb_secrets
         from krellbot.application import paper as paper_app
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5560,7 +5619,7 @@ def create_app(
 
         venue = request.query_params.get("venue") or ""
         pair = request.query_params.get("pair") or ""
-        if venue not in kb_secrets.VENUES:
+        if venue not in paper_venues(2):
             return refused("invalid_venue", "venue must be a known venue id, e.g. kraken")
         if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused("invalid_pair", "pair must be a pair id such as SUIUSD or ETH-USD")
@@ -5701,8 +5760,8 @@ def create_app(
         the event loop. A failure answers a fixed message, never its text.
         """
 
-        from krellbot import secrets as kb_secrets
         from krellbot.application.paper import project_asset_exposure
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5718,7 +5777,7 @@ def create_app(
 
         venue = request.query_params.get("venue")
         # The venue names a file under <home>/run, so only a known venue id passes.
-        if venue is not None and venue not in kb_secrets.VENUES:
+        if venue is not None and venue not in paper_venues(2):
             return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
         try:
             # It reads the journal, wallets and Outbox per venue: off the event loop, as the ledger does.
@@ -5749,15 +5808,17 @@ def create_app(
         differs or unknown, with paper and modelled fill prices as exact
         Decimal strings and the declared model differences. A venue other
         than Kraken or Coinbase, no covering dataset and changed pack bytes
-        are typed reasons in the body. Labelled paper evidence and backtest:
+        are typed reasons in the body. A paged read adds the linked research
+        run's stored backtest on the listed bars (``comparison.backtest``).
+        Labelled paper evidence and backtest:
         never live results or market performance. Read-only: never
         constructs a venue, writes, or reaches the network; the read runs in
         a worker thread, off the event loop. A failure answers a fixed
         message, never its text.
         """
 
-        from krellbot import secrets as kb_secrets
         from krellbot.application.paper_replay_compare import comparison_page, project_replay_compare
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5773,7 +5834,7 @@ def create_app(
 
         venue = request.query_params.get("venue") or ""
         pair = request.query_params.get("pair") or ""
-        if venue not in kb_secrets.VENUES:
+        if venue not in paper_venues(2):
             return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
         if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
@@ -5783,10 +5844,17 @@ def create_app(
             return refused(400, "invalid_comparison_page", "Use first or a zero-based start and a limit of 1 to 1000.")
         jobs = getattr(s, "jobs", None)
         read_runs = jobs.run_evidence if jobs is not None else None
+        read_history = jobs.stored_backtest if jobs is not None else None
         try:
             # It reads the journal, the wallet, datasets and stored research runs, and replays a backtest.
             body = await asyncio.to_thread(
-                project_replay_compare, s.home, venue=venue, pair=pair, page=page, read_runs=read_runs
+                project_replay_compare,
+                s.home,
+                venue=venue,
+                pair=pair,
+                page=page,
+                read_runs=read_runs,
+                read_history=read_history,
             )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             return refused(500, "replay_compare_unavailable", "Krellbot could not compare this paper run.")
@@ -8381,17 +8449,20 @@ def create_app(
 
     # ---- live checkout seam (M21.1; fake processor in CI) ---------------
 
+    @app.get("/api/v1/checkout/availability")
+    async def checkout_availability(request: Request) -> Response:
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "subscription": callable(getattr(s.checkout_transport, "post", None))},
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.post("/api/v1/checkout/start")
     async def checkout_start(request: Request) -> Response:
-        """Start paid checkout for a catalogue SKU via injectable transport.
-
-        Same state-change gate as other POSTs (session + CSRF + loopback
-        Origin). Body is ``{"sku": "<catalogue id>"}``. Tests inject
-        ``checkout_transport`` (typically ``FakePaymentTransport``); the
-        default production transport never embeds processor keys. On
-        ``paid``, entitlements refresh; on failure the license cache and
-        trading/export paths are left untouched.
-        """
+        """Open a pending subscription. Legacy SKU purchases are fake-processor tests only."""
 
         from krellbot.application import checkout as checkout_app
 
@@ -8407,6 +8478,26 @@ def create_app(
         if not isinstance(payload, dict):
             return JSONResponse({"detail": "invalid body"}, status_code=400)
 
+        if "subscription" in payload:
+            if payload.get("subscription") is not True or len(payload) != 1:
+                return JSONResponse({"detail": "invalid body"}, status_code=400)
+            store = s.checkout_transport
+            if not callable(getattr(store, "post", None)):
+                return JSONResponse({"detail": "subscription checkout unavailable"}, status_code=503)
+            session = await asyncio.to_thread(checkout_app.start_subscription, s.home, store)
+            events = [("checkout_start", "subscription")]
+            if session is None:
+                events.append(("checkout_fail", "subscription"))
+                return JSONResponse(
+                    {"detail": "subscription checkout failed"},
+                    status_code=502,
+                    background=_funnel_after_response(s, events),
+                )
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, **session},
+                background=_funnel_after_response(s, events),
+            )
+
         sku = payload.get("sku")
         if not isinstance(sku, str) or not sku:
             nested = payload.get("payload")
@@ -8414,6 +8505,9 @@ def create_app(
                 sku = nested.get("sku")
         if not isinstance(sku, str) or not sku:
             return JSONResponse({"detail": "sku is required"}, status_code=400)
+
+        if not isinstance(s.checkout_transport, checkout_app.FakePaymentTransport):
+            return JSONResponse({"detail": "per-pack checkout unavailable"}, status_code=403)
 
         outcome = checkout_app.start_checkout(
             s.home,

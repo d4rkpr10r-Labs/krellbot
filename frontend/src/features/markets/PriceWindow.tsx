@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { getCsrf } from "../../session";
 import { readJson, TooLarge } from "./client";
 
@@ -63,7 +63,7 @@ export function PriceWindow({ preview: p, saving }: { preview: Preview; saving: 
   const button = useRef<HTMLButtonElement>(null);
   // Keep keyboard users in place: the link replaces the button after an import, and a failed import
   // gives the button back. Confirming again is safe, because the server never rewrites a saved window.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (status === "saved") link.current?.focus();
     if (status === "failed") button.current?.focus();
   }, [status]);

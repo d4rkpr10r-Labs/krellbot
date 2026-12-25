@@ -6,7 +6,6 @@ import sqlite3
 from decimal import Decimal, Inexact, localcontext
 from pathlib import Path
 
-from krellbot import secrets
 from krellbot.application import paper
 from krellbot.application.prediction_runs import _restore_run
 from krellbot.domain.event_contract import (
@@ -18,6 +17,7 @@ from krellbot.domain.event_contract import (
     strategy_owner,
 )
 from krellbot.execution.event_contracts import PredictionPaperLedger
+from krellbot.pack.venue_registry import paper_venues
 from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
 
@@ -46,11 +46,13 @@ def _spot(home: Path) -> list[dict]:
     status, arms, dropped = paper._capital_config(home)
     if status == paper.CAPITAL_CONFIG_UNREADABLE or dropped:
         raise ValueError("unreadable_config")
+    # Each registered paper market's wallet is its own pool in its own quote, never pooled with USD.
+    known = paper_venues(2)
     venues = {arm.venue for arm in arms if arm.mode == "paper"}
-    venues.update(name for name in secrets.VENUES if (home / "run" / f"paper-{name}.json").is_file())
+    venues.update(name for name in known if (home / "run" / f"paper-{name}.json").is_file())
     rows = []
     for venue in sorted(venues):
-        if venue not in secrets.VENUES:
+        if venue not in known:
             raise ValueError("unknown_venue")
         ledger = paper.project_paper_pnl_ledger(home, venue=venue)
         if ledger is None:

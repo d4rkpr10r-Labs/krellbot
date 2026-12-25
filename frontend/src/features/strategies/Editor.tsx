@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type JSX } from "react";
 import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
+import { GridReplay } from "./GridReplay";
 import { EditorCsvExport } from "./EditorCsvExport";
 import { summarizeDraftState } from "./draftStateLabel";
 import type {
@@ -128,6 +129,78 @@ function readLabel(pack: Pack | null): string {
   }
   const value = pack.label;
   return typeof value === "string" ? value : "";
+}
+
+/**
+ * The Run hint of a scheduled plan names only the weighted entries, profit
+ * targets, trailing stop, limit model and holding time it has.
+ */
+function recurringPlanHint(pack: Pack | undefined): string {
+  const execution = pack?.execution;
+  const plan: Record<string, unknown> =
+    typeof execution === "object" && execution !== null ? (execution as Record<string, unknown>) : {};
+  const {
+    entries,
+    take_profits: targets,
+    trailing_stop_bps: trail,
+    limit_model: limitModel,
+    time_exit_bars: holding,
+  } = plan;
+  return [
+    "Recurring paper buys can add to the position they build.",
+    "A run started while this strategy holds a position buys nothing until it sells.",
+    Array.isArray(entries) && entries.length > 1 ? "Entry weights split each cycle." : "",
+    targets !== undefined ? "Profit targets sell part of the position, and one stop covers the rest." : "",
+    trail !== undefined ? "The stop trails the highest price since the first buy and never moves down." : "",
+    limitModel !== undefined
+      ? "A limit buys only when a closed bar's price and the simulated fill price are both at or under it. " +
+        "An exit, stop, pause, freeze or loss limit cancels a waiting limit."
+      : "",
+    typeof holding === "number"
+      ? `The position is sold ${holding} ${holding === 1 ? "bar" : "bars"} after its first buy, even while new buys are paused or frozen.`
+      : "",
+    targets !== undefined
+      ? "Each installment, sale and skip is recorded in Operations."
+      : "Each installment and skip is recorded in Operations.",
+    "Backtesting is unavailable for this plan.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
+ * The numbers a validated scheduled plan runs with, as the paper engine reads
+ * them (docs/trading-modes.md): cadence, installment and entry weights, cap per arm,
+ * profit targets and trail. Amounts stay the plan's own decimal text.
+ */
+function recurringPlanTerms(pack: Pack | undefined): string | null {
+  const fields = (value: unknown): Record<string, unknown> =>
+    typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  const percent = (bps: unknown): string => (typeof bps === "number" ? `${bps / 100}%` : "?");
+  const plan = fields(pack?.execution);
+  const { every_bars: bars, installment_quote: installment, cap_quote: cap } = fields(plan.budget_schedule);
+  if (typeof bars !== "number" || typeof installment !== "string" || typeof cap !== "string") {
+    return null;
+  }
+  const weights = (Array.isArray(plan.entries) ? plan.entries : []).map((row) => percent(fields(row).weight_bps));
+  const sales = (Array.isArray(plan.take_profits) ? plan.take_profits : []).map(
+    (row) => `${percent(fields(row).weight_bps)} at ${percent(fields(row).gain_bps)}`,
+  );
+  return [
+    `Buy due every ${bars === 1 ? "bar" : `${bars} bars`}, placed only while the entry rule holds`,
+    plan.limit_model !== undefined ? "A waiting limit can still buy after the rule stops holding" : "",
+    weights.length > 1
+      ? `Each buy takes the next share of ${installment} quote units in turn: ${weights.join(", ")}`
+      : `Up to ${installment} quote units a buy`,
+    `At most ${cap} quote units per start or applied revision`,
+    sales.length
+      ? `Sells ${sales.slice(0, -1).join(", ")}${sales.length > 1 ? " and " : ""}${sales[sales.length - 1]} ` +
+        "above the average buy price"
+      : "",
+    plan.trailing_stop_bps !== undefined ? `Trailing stop ${percent(plan.trailing_stop_bps)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export function Editor({
@@ -614,15 +687,22 @@ export function Editor({
     document.body.removeChild(anchor);
   };
 
+  const planTerms = recurringPlanTerms(lastSummary?.pack);
   const isPlan = lastSummary?.pack.schema_version === 1.1;
   const planOnly = isPlan && !lastSummary?.runnable;
   const canOpenInRun =
     lastSummary !== null && lastSummary.state === "validated" && !planOnly;
   const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
+  const execution = lastSummary?.pack.execution;
+  // A validated grid or basket replays in its own panel while the saved revision is what the editor shows.
+  const replayKind = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
+    execution && typeof execution === "object"
+    ? "grid" in execution ? "grid" : "basket" in execution ? "basket" : null
+    : null;
   const hasDraft = rawJson.trim() !== "";
   const nextStep = !hasDraft && !lastSummary ? "create"
     : !lastSummary || editedSinceSave ? "save"
-    : canOpenInRun ? "run" : "validate";
+    : replayKind ? "replay" : canOpenInRun ? "run" : "validate";
 
   const handleOpenInRun = (): void => {
     if (!canOpenInRun || !lastSummary) {
@@ -973,15 +1053,28 @@ export function Editor({
               </h3>
             </header>
             <div className="kbot-strategy-editor__group-body">
+              {isPlan && canOpenInRun && planTerms && (
+                <p className="kbot-strategy-editor__hint" data-testid="editor-plan-terms">{planTerms}</p>
+              )}
               <p className="kbot-strategy-editor__hint">
-                {planOnly
-                  ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
+                {replayKind === "grid"
+                  ? "Replay this saved grid against closed bars or a recorded book."
+                  : replayKind === "basket"
+                  ? "Replay this saved basket on recorded bars of all its markets. A basket cannot open in Run or be backtested."
+                  : planOnly
+                  ? lastSummary?.state === "validated" && lastSummary.runnable === false && !editedSinceSave
+                    ? "Spot plan 1.1. Validated for inspection only. Run cannot open it and Research cannot backtest it."
+                    : "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
                   : isPlan && canOpenInRun
-                  ? "Recurring paper buys can add to the position they build. A run started while this strategy holds a position buys nothing until it sells. Each installment and skip is recorded in Operations. Backtesting is unavailable for this plan."
+                  ? recurringPlanHint(lastSummary?.pack)
                   : canOpenInRun
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
               </p>
+              {replayKind && lastSummary && (
+                <GridReplay key={replayKind + lastSummary.revision_id} revision={lastSummary.revision_id}
+                  kind={replayKind} plan={lastSummary.pack} />
+              )}
               <div className="kbot-strategy-editor__actions">
                 <button
                   type="button"

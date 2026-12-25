@@ -96,6 +96,7 @@ from krellbot import sanitize
 from krellbot import secrets as kb_secrets
 from krellbot.application.strategy import MAX_REVISION_BYTES, _read_regular_file
 from krellbot.data import TF_MS
+from krellbot.data.expanded_spot import Rules as PublicRules
 from krellbot.data.instruments import (
     METADATA_UNAVAILABLE,
     PAPER_WAVE_KRAKEN_BTC_USD,
@@ -106,6 +107,7 @@ from krellbot.data.instruments import (
 from krellbot.execution import reservations
 from krellbot.execution.paper_history import StrategyIntents, entry_history, unexplained_buys
 from krellbot.pack import lint as kb_pack_lint
+from krellbot.pack.venue_registry import PUBLIC_MARKETS, paper_venues
 from krellbot.venues.base import Truth
 
 SCHEMA_VERSION = "1"
@@ -567,8 +569,8 @@ def _pnl_and_mark_series(
         fee = fill["fee"] if fill.get("fee") is not None else _paper_fee(notional, fee_bps, price_decimals)
         # Same order of operations as the venue's balance update.
         if fill["side"] == "buy":
-            cash = cash - notional - fee
-            qty += fill["qty"]
+            cash = cash - notional - (0 if venue == "hollaex" else fee)
+            qty += fill["qty"] - (fee if venue == "hollaex" else 0)
         else:
             cash = cash + notional - fee
             qty -= fill["qty"]
@@ -700,6 +702,9 @@ def project_paper_assumptions(home: Path, *, venue: str, pair: str | None = None
 
     * ``fee_bps`` — the venue's taker fee from ``_PAPER_TAKER_BPS``, charged
       on every buy and every sell fill (``fee_model``, the research label).
+      A registered public market charges its own: Hyperliquid 7, HollaEx
+      the tier fee its saved terms record, while it is a whole number of
+      basis points (else None, as without fresh terms).
     * ``slippage_bps`` — ``_PAPER_SLIPPAGE_BPS``, applied against each fill.
 
     Both are None for a venue the paper engine does not list. With ``pair``,
@@ -713,13 +718,21 @@ def project_paper_assumptions(home: Path, *, venue: str, pair: str | None = None
     """
     from krellbot.application.research import FEE_MODEL
 
-    known = venue in _PAPER_TAKER_BPS
+    known = venue in _PAPER_TAKER_BPS or venue in PUBLIC_MARKETS
+    rate = _PAPER_TAKER_BPS.get(venue)
+    if venue == "hyperliquid":
+        rate = 7
+    if venue == "hollaex":
+        # The observed tier fee from the saved terms, never a float: whole basis points, else unknown.
+        rules, _ = _pair_rules(Path(home), venue, pair or PUBLIC_MARKETS[venue])
+        bps = rules.fee_rate * 10000 if rules else None
+        rate = int(bps) if bps is not None and bps == bps.to_integral_value() else None
     body: dict = {
         "schema_version": SCHEMA_VERSION,
         "venue": venue,
         "pair": pair or None,
         "fee_model": FEE_MODEL if known else None,
-        "fee_bps": _PAPER_TAKER_BPS[venue] if known else None,
+        "fee_bps": rate,
         "slippage_bps": _PAPER_SLIPPAGE_BPS if known else None,
         "timeframe": None,
         "stop": None,
@@ -1022,16 +1035,20 @@ def _capital_skipped_pack_id(pack_id: object) -> str | None:
 def _capital_config(home: Path) -> tuple[str, list[kb_config.ArmedPack], int]:
     """``(config state, loaded records in config order, entries config.load_config dropped)``.
 
-    The records are ``config.load_config``'s own, the list both ``run.tick`` and the arm-time check
-    read. A config it cannot load (it raises on a value that is not a number) or that is not a JSON
-    object with an ``armed`` list is ``unreadable``: nothing in it is counted.
+    The records are decoded as ``config.load_config`` decodes them, the list both ``run.tick`` and
+    the arm-time check read. A config it cannot load (it raises on a value that is not a number) or
+    that is not a JSON object with an ``armed`` list is ``unreadable``: nothing in it is counted. The
+    records and the entry count come from one read, so a stop saved between two reads never shows
+    as an unreadable entry, and a file removed after the existence check is ``unreadable``, never
+    an empty account.
     """
     path = kb_config.config_path(home)
     if not path.exists():
         return CAPITAL_CONFIG_MISSING, [], 0
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        loaded = kb_config.load_config(home).armed
+        snapshot = kb_config.read_existing_config(home)
+        raw = snapshot.loaded.raw if snapshot.loaded is not None else None
+        loaded = snapshot.armed
     except (OSError, ValueError, ArithmeticError, TypeError, RecursionError):
         return CAPITAL_CONFIG_UNREADABLE, [], 0
     entries = raw.get("armed", []) if isinstance(raw, dict) else None
@@ -1324,7 +1341,14 @@ def _append_paper_command_receipt(
 
 def _names_a_market(venue: object) -> bool:
     """True when a command's venue is one Krellbot knows, as a plain name: only then does it leave a receipt."""
-    return isinstance(venue, str) and venue in kb_secrets.VENUES and _PAPER_WALLET_VENUE.fullmatch(venue) is not None
+    # A known runtime venue still needs a plain wallet name and an
+    # independently qualified market. Public additions use no credentials.
+    return (
+        isinstance(venue, str)
+        and (venue in kb_secrets.VENUES or venue in PUBLIC_MARKETS)
+        and _PAPER_WALLET_VENUE.fullmatch(venue) is not None
+        and venue in paper_venues(2)
+    )
 
 
 def _percent_text(pct: Decimal | None) -> str | None:
@@ -1417,6 +1441,16 @@ def _paper_rules_provider(home: Path, venue: str, *, clock: Callable[[], float])
     snapshot = InstrumentRulesSnapshot(home, clock=clock)
 
     def provider(pair: str):
+        if venue in PUBLIC_MARKETS:
+            from krellbot.data.expanded_spot import load
+            from krellbot.data.instruments import METADATA_UNAVAILABLE
+
+            try:
+                return load(home, venue, pair)
+            except ValueError as exc:
+                raise InstrumentMetadataError(
+                    METADATA_UNAVAILABLE, venue, pair, "Refresh public paper market terms."
+                ) from exc
         try:
             return pairrules_from_instrument(snapshot.read_pair(venue, pair, offline=True))
         except InstrumentMetadataError as exc:
@@ -1528,8 +1562,8 @@ def _account_equity_points(
         )
         held = qty_by_pair.get(pair, Decimal(0))
         if fill["side"] == "buy":
-            cash = cash - notional - fee
-            held += fill["qty"]
+            cash = cash - notional - (0 if venue == "hollaex" else fee)
+            held += fill["qty"] - (fee if venue == "hollaex" else 0)
         else:
             cash = cash + notional - fee
             held -= fill["qty"]
@@ -2212,7 +2246,7 @@ def project_asset_exposure(home: Path, *, venue: str | None = None) -> dict | No
     venues: list[str] = []
     for armed in config.armed:
         # Only a known venue names a paper wallet file under <home>/run.
-        if armed.mode == "paper" and armed.venue in kb_secrets.VENUES and armed.venue not in venues:
+        if armed.mode == "paper" and _names_a_market(armed.venue) and armed.venue not in venues:
             venues.append(armed.venue)
     if venue is not None:
         if venue not in venues:
@@ -2465,10 +2499,17 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
     oldest first. Each row carries:
 
     * ``qty`` and ``price`` — the wallet's exact Decimal strings.
-    * ``fee`` — what the wallet charged, in the quote asset: the fee the
-      venue recorded with the fill, or for a fill written before it did, the
-      fee priced as the venue charges it (``_paper_fee``). ``None`` when the
-      fill has none and the pair's instrument rules are unknown.
+    * ``fee`` — what the wallet charged: the fee the venue recorded with the
+      fill, or for a fill written before it did, the fee priced as the venue
+      charges it (``_paper_fee``). ``None`` when the fill has none and the
+      pair's instrument rules are unknown. In the quote asset, except as
+      ``fee_asset`` names.
+    * ``fee_asset`` — registry v2 markets only: the asset the fee was taken
+      in, by the ledger's rule (``pnl_fill_fee_asset``), and only when it is
+      the pair's base or quote (a HollaEx buy pays in the base). A fee the
+      wallet recorded in any other asset has no unit here, so ``fee`` and
+      ``fee_asset`` are both ``None``. Other venues' rows carry no
+      ``fee_asset``: their fees are in the quote.
     * ``kind`` — ``"stop"`` for a resting stop that fired, else ``"market"``.
     * ``trigger`` — a stop fill's trigger, the ``stop_price`` the venue
       records with it, else (an older stop fill) ``None``. Never guessed
@@ -2521,6 +2562,13 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
         fee = _fill_decimal(item.get("fee"))
         if fee is None and qty is not None and price is not None and price_decimals is not None and fee_bps is not None:
             fee = _paper_fee(qty * price, Decimal(fee_bps), price_decimals)
+        named: dict = {}
+        if venue in PUBLIC_MARKETS:
+            # The ledger's rule (recorded, else the quote), and only this pair's own assets.
+            fee_asset: str | None = pnl_fill_fee_asset(item, quote=quote)
+            if fee_asset not in (base, quote):
+                fee, fee_asset = None, None
+            named = {"fee_asset": fee_asset}
         rows.append(
             {
                 "coid": str(item.get("coid", "")),
@@ -2529,6 +2577,7 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
                 "qty": _exact(qty),
                 "price": _exact(price),
                 "fee": _exact(fee),
+                **named,
                 "trigger": _exact(_fill_decimal(item.get("stop_price"))) if stop else None,
                 "ts_ms": ts_ms,
             }
@@ -2597,6 +2646,10 @@ class _PnlFill:
     fee: Decimal | None
     fee_source: str
     fee_asset: str
+    dust: Decimal = Decimal(0)
+    base_fee: Decimal | None = None
+    # A fill whose fee came out of the base: the quantity it bought, as stored, before the fee.
+    gross_qty: Decimal | None = None
 
 
 def pnl_fill_fee(
@@ -2685,7 +2738,19 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
             source = "derived_unrounded"
         base, quote = base_quote(pair)
         fee_asset = pnl_fill_fee_asset(item, quote=quote)
-        if fee_asset != quote:
+        dust, base_fee, gross_qty = Decimal(0), None, None
+        if venue == "hollaex" and side == "buy" and fee_asset == base and fee is not None:
+            # Chart and ledger report quote value. Keep native units for exports.
+            managed = _fill_decimal(item.get("managed_qty"))
+            if fee < 0 or managed is None or not 0 < managed <= qty - fee:
+                skipped += 1
+                continue
+            gross_qty = qty
+            qty -= fee
+            base_fee = fee
+            fee *= price
+            dust = qty - managed
+        elif fee_asset != quote:
             # Every figure here is in the pair's quote: a fee taken in another asset can't be counted in it.
             fee, source = None, "unknown"
         fill_id, coid, order_coid = item.get("id"), item.get("coid"), item.get("order_coid")
@@ -2706,6 +2771,9 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
                 fee=fee,
                 fee_source=source,
                 fee_asset=fee_asset,
+                dust=dust,
+                base_fee=base_fee,
+                gross_qty=gross_qty,
             )
         )
     return fills, skipped
@@ -2803,6 +2871,7 @@ class _PnlRun:
         self.book = _PnlBook()
         # Its own stop fills that its journal has not recorded yet.
         self.unrecorded_stop_qty = Decimal(0)
+        self.unmanaged_dust = Decimal(0)
         # Wallet positions of the fills it took, so a later fill nobody links can be told apart.
         self.fill_indexes: set[int] = set()
         # Why its figures may leave a sale out (``partial``); filled in by the projector.
@@ -2820,6 +2889,7 @@ class _PnlRun:
 
     def take(self, fill: _PnlFill) -> None:
         self.book.apply(fill)
+        self.unmanaged_dust += fill.dust
         self.fill_indexes.add(fill.index)
         if fill.side == "sell" and fill.order_coid in self.order_coids and fill.fill_id not in self.accounted:
             self.unrecorded_stop_qty += fill.qty
@@ -2833,17 +2903,19 @@ class _PnlRun:
         when the wallet, and so its fills, cannot be read.
         """
         journal = max(self.ownership.attributable_qty - self.unrecorded_stop_qty, Decimal(0))
+        managed = self.book.qty - self.unmanaged_dust
         if self.ownership.ambiguous:
             status = "ambiguous"
         elif not wallet_readable:
             status = "unchecked"
         else:
-            status = "matches" if journal == self.book.qty else "mismatch"
+            status = "matches" if journal == managed else "mismatch"
         return {
             "status": status,
             "journal_qty": _pnl_text(journal),
-            "fills_qty": _pnl_text(self.book.qty),
-            "difference": _pnl_text(self.book.qty - journal),
+            "fills_qty": _pnl_text(managed),
+            "difference": _pnl_text(managed - journal),
+            **({"wallet_dust": _pnl_text(self.unmanaged_dust)} if self.unmanaged_dust else {}),
         }
 
 
@@ -3596,7 +3668,9 @@ def _export_venue_rows(
             item = raw[fill.index] if isinstance(raw, list) else None
             fee_asset, fee_asset_source = _export_fee_asset(fill, item)
             fee, fee_source = fill.fee, fill.fee_source
-            if fee_asset != fill.quote:
+            if fill.base_fee is not None:
+                fee = fill.base_fee
+            elif fee_asset != fill.quote:
                 # As the ledger (M30.2): its figures are in the quote, so a fee taken in another asset is unknown.
                 fee, fee_source = None, "unknown"
             source = _EXPORT_FEE_SOURCES.get(fee_source, "")
@@ -3611,7 +3685,7 @@ def _export_venue_rows(
                 quote_asset=fill.quote,
                 side=fill.side,
                 kind="stop" if fill.stop else "market",
-                qty=_export_number(fill.qty),
+                qty=_export_number(fill.qty if fill.gross_qty is None else fill.gross_qty),
                 price=_export_number(fill.price),
                 fee=_export_number(fee),
                 fee_source=source,
@@ -3677,7 +3751,7 @@ def project_paper_fills_export(home: Path) -> dict:
     notices: list[list[str]] = []
     keyed: list[tuple[tuple[int, str, str, int], list[str]]] = []
     skipped = 0
-    for venue in sorted(kb_secrets.VENUES):
+    for venue in sorted(paper_venues(2)):
         if not _names_a_market(venue) or not (home / "run" / f"paper-{venue}.json").is_file():
             continue
         seed_row, venue_notices, venue_rows, venue_skipped = _export_venue_rows(home, venue, config, records)
@@ -3705,7 +3779,7 @@ def _revision(home: Path) -> str | None:
     path = kb_config.config_path(home)
     if not path.exists():
         return None
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(kb_config.read_config_bytes(home)).hexdigest()
 
 
 def _resolve_pair(pack_path: Path, venue: str) -> str:
@@ -3977,10 +4051,8 @@ def _strategy_intents(home: Path, *, pack_id: str, pair: str, venue: str) -> Str
     return entry_history(home, pack_id=pack_id, pair=pair, venue=venue)
 
 
-# What reading the journal raises on lines the tick cannot read either
-# (``run._already_journaled``, ``run.reconcile.project_ownership``), for
-# example bytes that are not UTF-8, JSON nested too deep, a record that is no
-# object, or a bar that is no number.
+# Apply needs stricter evidence than a tick when changing order IDs.
+# An unreadable record or unusable bar must not authorize a version switch.
 _JOURNAL_READ_ERRORS = (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, RecursionError)
 _JOURNAL_UNREADABLE = (CODE_JOURNAL_UNREADABLE, "the journal cannot be read to check the run")
 
@@ -4214,7 +4286,7 @@ def _apply_would_buy_again(
     if entry_coid in intents.coids:
         return None
     try:
-        if kb_run._already_journaled(home, armed.pack_id, bar, venue=venue, pair=armed.pair):
+        if kb_run._already_journaled(home, armed.pack_id, bar, venue=venue, pair=armed.pair, require_readable=True):
             return None
         if _a_later_bar_is_journaled(home, armed.pack_id, bar, venue=venue, pair=armed.pair):
             return None
@@ -4278,6 +4350,30 @@ def paper_entry_generation(home: Path) -> int | None:
 
     state = live_gate.freeze_state(home)
     return None if state.engaged or live_gate.kill_state(home).engaged else state.generation
+
+
+def venue_mode_refusal(home: Path, venue: str, mode: str) -> str | None:
+    """Use the same set of runs as the tick, including managed paper exits."""
+    other = "live" if mode == "paper" else "paper"
+    unread = (
+        "Krellbot cannot read the saved runs to verify paper and live modes. Check config.json before starting a run."
+    )
+    try:
+        config = kb_config.load_config(home)
+        if config.loaded is None or not isinstance(config.loaded.raw.get("armed", []), list):
+            return unread
+        if kb_config.unread_mode_conflict(config, venue, mode):
+            return f"Krellbot cannot read a saved run that may conflict on {venue}. Check the saved runs or use another exchange."
+        records = kb_config._tick_records(home, config)
+    except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
+        return unread
+    for arm in records:
+        if arm.venue == venue and arm.mode == other:
+            name = arm.pack_id or "without a pack ID"
+            if arm.mode == "paper" and arm.entries_paused and kb_config.find_armed(config, venue, arm.pair) is None:
+                return f"Wait for the managed paper exits for {name} on {venue} {arm.pair} to finish before starting a live run."
+            return f"Stop the {other} run {name} on {venue} {arm.pair} before starting a {mode} run on this exchange, or use another exchange."
+    return None
 
 
 class PaperService:
@@ -4407,7 +4503,7 @@ class PaperService:
                 rev_before,
             )
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4438,6 +4534,10 @@ class PaperService:
                 correlation_id,
                 rev_before,
             )
+
+        conflict = venue_mode_refusal(self._home, venue, mode)
+        if conflict:
+            return self._refusal(CODE_ALREADY_ARMED, conflict, correlation_id, rev_before)
 
         try:
             cap = _resolve_cap(pack_path)
@@ -4551,13 +4651,16 @@ class PaperService:
         if rc == 1:
             if gate_refused:
                 return self._refusal(CODE_KILL_SWITCH_ENGAGED, "entry freeze changed", correlation_id, rev_before)
+            conflict = venue_mode_refusal(self._home, venue, mode)
+            if conflict:
+                return self._refusal(CODE_ALREADY_ARMED, conflict, correlation_id, rev_before)
             # State refusal. Distinguish already-armed from costmin by
             # inspecting the current config (costmin leaves no record;
             # already-armed leaves the record unchanged).
             pair = _resolve_pair(pack_path, venue)
             config = kb_config.load_config(self._home)
             armed = kb_config.find_armed(config, venue, pair)
-            if armed is not None:
+            if armed is not None or kb_config.unread_market(config, venue, pair):
                 return self._refusal(
                     CODE_ALREADY_ARMED,
                     f"already armed: {venue} {pair}",
@@ -4928,7 +5031,7 @@ class PaperService:
     def disarm(self, *, venue: str, pair: str, correlation_id: str = "") -> CommandResultV1:
         rev_before = _revision(self._home)
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -5055,7 +5158,7 @@ class PaperService:
         rev_before = _revision(self._home)
         command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -5190,7 +5293,7 @@ class PaperService:
         """
         rev_before = _revision(self._home)
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -5277,13 +5380,20 @@ class PaperService:
 
         provider = _paper_rules_provider(self._home, venue, clock=self._clock)
         try:
-            decimals = provider(pair).price_decimals
+            rules = provider(pair)
+            decimals = rules.price_decimals
         except (InstrumentMetadataError, ValueError):
             return refuse(CODE_STOP_NOT_APPLIED, not_moved, current=current_text, to=requested)
-        # Rounded down to the pair's price step, as the venue rests a stop.
+        # Rounded down to the pair's price step, as the venue rests a stop: a
+        # registered public market's own step, which no decimal count gives.
         try:
-            price = new_stop.quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_DOWN) if decimals >= 0 else new_stop
-        except InvalidOperation:
+            if isinstance(rules, PublicRules):
+                price = rules.price(new_stop)
+            else:
+                price = (
+                    new_stop.quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_DOWN) if decimals >= 0 else new_stop
+                )
+        except (InvalidOperation, ValueError):
             return refuse(CODE_INVALID_STOP, "The new stop is too large.", current=current_text, to=requested)
         to = format(price, "f")
         if price <= current:
@@ -5460,7 +5570,7 @@ class PaperService:
 
         rev = _revision(self._home)
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -5574,6 +5684,16 @@ def build_paper_rules_provider(home, venue: str):
     snap = InstrumentRulesSnapshot(home=home)
 
     def provider(pair: str):
+        if venue in PUBLIC_MARKETS:
+            from krellbot.data.expanded_spot import load
+            from krellbot.data.instruments import METADATA_UNAVAILABLE
+
+            try:
+                return load(home, venue, pair)
+            except ValueError as exc:
+                raise InstrumentMetadataError(
+                    METADATA_UNAVAILABLE, venue, pair, "Refresh public paper market terms."
+                ) from exc
         try:
             record = snap.read_pair(venue, pair, offline=True)
         except InstrumentMetadataError as exc:
@@ -5633,7 +5753,8 @@ class _PreviewRun:
     ``entries_held``: the arm's ``entries_paused`` or ``closed_by_operator_at``,
     which the tick reads to suppress the run's new entries. ``arm_id``: the
     arm's number, which names its installment budget; ``None`` for a pack
-    not armed yet.
+    not armed yet. ``pack``: the pack as read, for its stop rule; empty when
+    unreadable.
     """
 
     pack_id: str
@@ -5644,6 +5765,7 @@ class _PreviewRun:
     scheduled: bool = False
     scheduled_budget: Decimal | None = None
     arm_id: str | None = None
+    pack: dict = dataclasses.field(default_factory=dict, compare=False, hash=False, repr=False)
 
 
 def _plain(value: Decimal | None) -> str | None:
@@ -5672,6 +5794,7 @@ def _preview_run(armed: kb_config.ArmedPack) -> _PreviewRun:
         scheduled=schedule,
         scheduled_budget=_finite_positive(amount),
         arm_id=armed.arm_id,
+        pack=pack if isinstance(pack, dict) else {},
     )
 
 
@@ -5794,8 +5917,52 @@ def _pair_rules(home: Path, venue: str, pair: str):
         return None, METADATA_UNAVAILABLE
 
 
-def _tick_entry(budget: Decimal, close: Decimal, rules, venue: str):
-    """``(qty, notional, would_skip)`` exactly as ``run.tick``'s entry block sizes and gates it."""
+def _entry_stop(run: _PreviewRun, bars: list | None, now_ms: int) -> Decimal | None:
+    """The stop the tick gives an entry on the newest closed bar: the pack's rule (``evaluate.stop_price``), or None."""
+    from krellbot.data.candles import drop_forming
+    from krellbot.pack.evaluate import stop_price
+
+    if not bars or not isinstance(run.timeframe, str) or run.timeframe not in TF_MS:
+        return None
+    return stop_price(run.pack, drop_forming(bars, run.timeframe, now_ms))
+
+
+def _registry_v2_entry(rules, qty: Decimal, fill_close: Decimal, stop: Decimal | None):
+    """``(buy price, quote fee)`` a registry v2 wallet takes this entry at, or None when its own rule refuses it.
+
+    The wallet's rule (``Rules.entry``) also checks the protective stop at
+    ``stop`` and the lot it protects; with no stop, only the order's own
+    limits are known.
+    """
+    from krellbot.venues.paper import SLIPPAGE_BPS
+
+    slip = Decimal(SLIPPAGE_BPS) / Decimal(10_000)
+    try:
+        if stop is None:
+            price = rules.price(fill_close * (1 + slip))
+            rules.check(qty, price)
+            return price, (price * qty * rules.fee_rate if rules.venue == "hyperliquid" else Decimal(0))
+        price, _lot, _trigger, _base_fee, quote_fee = rules.entry(qty, fill_close, slip, stop)
+    except (ValueError, ArithmeticError):
+        return None
+    return price, quote_fee
+
+
+def _tick_entry(
+    budget: Decimal,
+    close: Decimal,
+    rules,
+    venue: str,
+    *,
+    fill_close: Decimal | None = None,
+    stop: Decimal | None = None,
+):
+    """``(qty, notional, would_skip)`` exactly as ``run.tick``'s entry block sizes and gates it.
+
+    For a registry v2 market with a known fill close and stop, the wallet's
+    own rule is asked as the tick asks it before any commit: a buy it refuses
+    is ``minimum_not_met``.
+    """
     from krellbot import run as kb_run
 
     if not budget >= rules.costmin:
@@ -5809,17 +5976,34 @@ def _tick_entry(budget: Decimal, close: Decimal, rules, venue: str):
     notional = qty * close
     if not (qty >= rules.ordermin and notional >= rules.costmin):
         return qty, notional, SIZE_SKIP_MINIMUM_NOT_MET
+    if (
+        isinstance(rules, PublicRules)
+        and fill_close is not None
+        and stop is not None
+        and _registry_v2_entry(rules, qty, fill_close, stop) is None
+    ):
+        return qty, notional, SIZE_SKIP_MINIMUM_NOT_MET
     return qty, notional, None
 
 
-def _wallet_entry_debit(venue: str, qty: Decimal, fill_close: Decimal, rules, cash: Decimal) -> Decimal:
+def _wallet_entry_debit(
+    venue: str, qty: Decimal, fill_close: Decimal, rules, cash: Decimal, *, stop: Decimal | None = None
+) -> Decimal:
     """What ``PaperVenue.place_entry_with_stop`` takes from quote cash for this entry; 0 when it refuses it.
 
     The same buy price (close plus slippage, rounded down to the price step),
-    fee (rounded down to the price step) and refusals as the paper wallet.
+    fee (rounded down to the price step) and refusals as the paper wallet. A
+    registry v2 market's own rule also checks the protective stop at ``stop``.
     """
     from krellbot.venues.paper import SLIPPAGE_BPS, _fee_bps_for
 
+    if venue in PUBLIC_MARKETS:
+        terms = _registry_v2_entry(rules, qty, fill_close, stop)
+        if terms is None:
+            return Decimal(0)
+        price, quote_fee = terms
+        cost = price * qty + quote_fee
+        return cost if 0 < cost <= cash else Decimal(0)
     step = Decimal(1).scaleb(-rules.price_decimals)
     buy_price = (fill_close * (Decimal(1) + Decimal(SLIPPAGE_BPS) / Decimal(10_000))).quantize(
         step, rounding=ROUND_DOWN
@@ -5906,9 +6090,10 @@ def _earlier_runs_buy_first(
                 sizing = EARLIER_RUN_UNPRICED
                 spend = max(budget, Decimal(0))
             else:
-                qty, _notional, skip = _tick_entry(budget, latest[1], rules, venue)
+                stop = _entry_stop(run, bars, now_ms) if isinstance(rules, PublicRules) else None
+                qty, _notional, skip = _tick_entry(budget, latest[1], rules, venue, fill_close=fill_close, stop=stop)
                 if skip is None and qty is not None:
-                    spend = _wallet_entry_debit(venue, qty, fill_close, rules, cash)
+                    spend = _wallet_entry_debit(venue, qty, fill_close, rules, cash, stop=stop)
                 sizing = EARLIER_RUN_BUYS if spend > 0 else EARLIER_RUN_SKIPS
         after[quote] = after.get(quote, Decimal(0)) - spend
         rows.append({"pack_id": run.pack_id, "pair": run.pair, "quote": quote, "sizing": sizing, "spend": spend})
@@ -5950,12 +6135,19 @@ def _size_preview(
         return body
 
     rules, rules_code = _pair_rules(home, venue, run.pair)
-    if rules is not None:
+    if isinstance(rules, PublicRules):
+        body["min_quantity"] = _plain(rules.ordermin)
+        body["min_notional"] = _plain(rules.costmin)
+        # A registered public market's own steps. Hyperliquid's price step follows the price.
+        body["quantity_increment"] = _plain(rules.size_increment)
+        body["price_increment"] = _plain(rules.price_increment) if venue == "hollaex" else None
+    elif rules is not None:
         body["min_quantity"] = _plain(rules.ordermin)
         body["min_notional"] = _plain(rules.costmin)
         body["quantity_increment"] = _plain(Decimal(1).scaleb(-rules.lot_decimals))
         body["price_increment"] = _plain(Decimal(1).scaleb(-rules.price_decimals))
-    latest = _closed_close(_cached_bars(home, venue, run.pair, run.timeframe), run.timeframe, now_ms)
+    bars = _cached_bars(home, venue, run.pair, run.timeframe)
+    latest = _closed_close(bars, run.timeframe, now_ms)
     if latest is not None:
         body["close"] = _plain(latest[1])
         body["close_ts_ms"] = int(latest[0].ts_ms)
@@ -5988,14 +6180,23 @@ def _size_preview(
         body["state"] = SIZE_PREVIEW_RULES_STALE if rules_code == METADATA_STALE else SIZE_PREVIEW_NO_RULES
         return body
 
-    qty, notional, skip = _tick_entry(budget, latest[1], rules, venue)
+    # A registry v2 wallet's own rule also checks the protective stop, priced as the wallet prices the buy.
+    wallet_rule: dict = {}
+    if isinstance(rules, PublicRules):
+        from krellbot.data.candles import pricing_close
+
+        wallet_rule = {
+            "fill_close": _finite_positive(pricing_close(bars, str(run.timeframe), now_ms)),
+            "stop": _entry_stop(run, bars, now_ms),
+        }
+    qty, notional, skip = _tick_entry(budget, latest[1], rules, venue, **wallet_rule)
     body["qty"] = _plain(qty)
     body["notional"] = _plain(notional)
     body["would_skip"] = skip
     if takers:
         cash_after = _positive(after.get(quote))
         budget_after = cash_after * run.cap / Decimal(100)
-        qty_after, notional_after, skip_after = _tick_entry(budget_after, latest[1], rules, venue)
+        qty_after, notional_after, skip_after = _tick_entry(budget_after, latest[1], rules, venue, **wallet_rule)
         body["if_earlier_runs_buy"] = {
             "free_cash": _plain(cash_after),
             "budget": _plain(budget_after),
@@ -6091,6 +6292,7 @@ def project_pack_size_preview(
             timeframe=pack.get("timeframe"),
             cap=cap,
             scheduled=pack.get("schema_version") == 1.1,
+            pack=pack,
         ),
         earlier=[_preview_run(a) for a in _paper_arms_on(config, venue)],
         seed=paper_balance if seed is None else seed,

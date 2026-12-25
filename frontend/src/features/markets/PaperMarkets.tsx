@@ -1,4 +1,5 @@
-import { forecastWindow, hasScheduledWork, observationAge, rotation, type Slot } from "./predictionFreshness";
+import { EventWaitGuide, WaitingCondition } from "./EventWaitGuide";
+import { entryGate, forecastWindow, hasScheduledWork, observationAge, rotation, type EntryGate, type Slot } from "./predictionFreshness";
 import coverage from "../paper/paperCoverage.json";
 import { EventContract, useCapabilities } from "../paper/PaperContract";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
@@ -24,7 +25,7 @@ type Run = {
     status: string; reason?: string; decision_book_ms?: number;
     order?: { book_observed_ms?: number };
   } | null;
-  signal?: { created_ms: number };
+  signal?: { created_ms: number; freeze_generation?: number | null };
   account: Account;
 };
 type Command = "arm" | "tick" | "pause" | "resume" | "stop";
@@ -208,7 +209,7 @@ function tickKey(id: string): string {
   return token;
 }
 
-function RunTiming({ run, now, slot }: { run: Run; now: number; slot?: Slot }) {
+function RunTiming({ run, now, slot, gate }: { run: Run; now: number; slot?: Slot; gate: EntryGate }) {
   const book = run.last_decision?.order?.book_observed_ms ?? run.last_decision?.decision_book_ms;
   const age = observationAge(book, now);
   const maxAge = coverage.events[run.provider].max_age_ms;
@@ -224,7 +225,7 @@ function RunTiming({ run, now, slot }: { run: Run; now: number; slot?: Slot }) {
         {" "}if the queue stays unchanged. Busy providers can delay checks. An observation worker, if running, checks sooner.</p>
     ) : <p>Next check unknown. Refresh runs to check scheduling.</p>}
     {holding ? <p>Checks can still observe settlement.</p> : run.state === "armed" && (
-      <p>{forecastWindow(now, run.expires_at_ms, slot?.nextMs ?? null, run.signal?.created_ms, maxAge)}</p>
+      <p>{forecastWindow(now, run.expires_at_ms, slot?.nextMs ?? null, run.signal?.created_ms, maxAge, gate)}</p>
     )}
   </div>;
 }
@@ -237,7 +238,9 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
   const pending = useRef(false);
   const armInFlight = useSyncExternalStore(subscribeArming, () => arming.has(run.run_id));
   const waiting = !!action || armInFlight;
-  const frozen = useEntryFreeze()?.state?.engaged === true;
+  const freeze = useEntryFreeze();
+  const frozen = freeze?.state?.engaged === true;
+  const gate = entryGate(freeze, run.signal);
   async function command(next: Command) {
     if (pending.current || arming.has(run.run_id)) return;
     pending.current = true; count(commanding, run.run_id, 1); setAction(next); setError("");
@@ -263,7 +266,10 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
     <p>{run.last_decision
       ? <>Last decision · {run.last_decision.status.replaceAll("_", " ")}{run.last_decision.reason && " · " + run.last_decision.reason.replaceAll("_", " ")}</>
       : "Waiting for the first paper check."}</p>
-    <RunTiming run={run} now={now} slot={slot} />
+    <WaitingCondition provider={run.provider} state={run.state} status={run.last_decision?.status}
+      reason={run.last_decision?.reason} expired={now >= run.expires_at_ms} gate={gate}
+      created={run.signal?.created_ms} now={now} maxAge={coverage.events[run.provider].max_age_ms} />
+    <RunTiming run={run} now={now} slot={slot} gate={gate} />
     <dl className="market-facts market-balance">
       {[["Paper cash", run.account.cash], ["Available", run.account.available], ["Reserved", run.account.reserved], ["Fees", run.account.fees], ["Realized P&L", run.account.realized_pnl]].map(([label, amount]) =>
         <div key={label}><dt>{label}</dt><dd title={amount}>{formatQuantity(amount)}</dd></div>)}
@@ -359,11 +365,11 @@ export function PredictionRunsPanel({ initiallyOpen = false, onBrowseMarkets }: 
   const region = useRef<HTMLElement>(null);
   const bodyId = useId();
   useEffect(() => { if (initiallyOpen) region.current?.focus(); }, [initiallyOpen]);
-  return <section className="market-panel market-paper" aria-label="Prediction paper runs" ref={region} tabIndex={-1}>
+  return <section className="market-panel market-paper" aria-label="Prediction paper runs" data-market-tool="runs" ref={region} tabIndex={-1}>
     <div className="market-heading">
       <h2><button type="button" aria-controls={bodyId} aria-expanded={open} onClick={() => setOpen(!open)}>Prediction paper runs</button></h2>
       {onBrowseMarkets && <button type="button" onClick={onBrowseMarkets}>Browse markets</button>}
     </div>
-    <div id={bodyId} className="market-paper-body" hidden={!open}>{open && <Runs />}</div>
+    <div id={bodyId} className="market-paper-body" hidden={!open}>{open && <><EventWaitGuide /><Runs /></>}</div>
   </section>;
 }

@@ -1,6 +1,6 @@
 # What a paper position is worth now
 
-Open **Paper exposure by capital pool** on Run. Expand it after a market check, or use **Refresh pools** to read the latest local evidence. Refreshing this panel does not contact a venue.
+Open **Run → Advanced → Paper risk dashboard** and find **Paper exposure by capital pool**. Expand it after a market check, or use **Refresh pools** to read the latest local evidence. Refreshing this panel does not contact a venue.
 
 * **Closed candle** uses the close of the completed bar on that spot venue and pair. Its time is the end of that bar. A forming bar cannot overwrite it.
 * **Bid** uses the best bid for the held event outcome. A Kalshi NO bid is derived from the YES book. Polymarket uses the native book for the held token.

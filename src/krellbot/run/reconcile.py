@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -86,27 +86,44 @@ def _journal_dir(home: Path) -> Path:
     return Path(home) / "journal"
 
 
-def _tick_records(home: Path):
-    journal_dir = _journal_dir(home)
-    if not journal_dir.is_dir():
-        return
-    for path in sorted(journal_dir.glob("*.jsonl")):
+def _tick_records(home: Path, *, include_gaps: bool = False):
+    """Yield ticks in order. Only ownership needs a marker for lost evidence.
+
+    A path that is a directory, or that is gone by the time it is opened,
+    holds no record: it is skipped. A file that exists but cannot be read is
+    one marker at its place.
+    """
+    for path in sorted(_journal_dir(home).glob("*.jsonl")):
         try:
-            text = path.read_text(encoding="utf-8")
+            if path.is_dir():
+                continue  # decided before the open: on Windows that raises PermissionError
+            with path.open("rb") as stream:
+                for line in stream:
+                    try:
+                        rec = json.loads(line.decode("utf-8"))
+                    except UnicodeDecodeError:
+                        if include_gaps:
+                            yield None
+                        continue
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(rec, dict) and rec.get("kind") == "tick":
+                        yield rec
+        except FileNotFoundError:
+            continue  # gone between the listing and the open
         except OSError:
-            continue
-        yield from tick_records_in(text)
+            if include_gaps:
+                yield None
 
 
 def tick_records_in(text: str) -> Iterator[dict]:
     """The tick records in one journal file's text, in order; a line that is not one is skipped."""
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
+    # Match binary iteration in _tick_records. A Unicode line separator can
+    # be part of a JSON string, including in a record that debits an exit.
+    for line in text.split("\n"):
         try:
             rec = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(rec, dict) and rec.get("kind") == "tick":
             yield rec
@@ -169,7 +186,12 @@ def project_ownership(
     position_stop = Decimal(0)
     ambiguous_records = 0
     expected = (identity.venue, identity.pair, identity.mode)
-    for rec in _tick_records(home) if records is None else records:
+    for rec in _tick_records(home, include_gaps=True) if records is None else records:
+        if rec is None:
+            # An unknown exit could have consumed the entire position here.
+            ambiguous_records += 1
+            bound = position_stop = Decimal(0)
+            continue
         if rec.get("pack") != identity.pack_id:
             continue
         detail = rec.get("detail")
@@ -232,6 +254,126 @@ def stop_fill_history(home: Path, identity: OwnershipIdentity) -> tuple[set[str]
         if isinstance(ids, list):
             accounted.update(i for i in ids if isinstance(i, str) and i)
     return order_coids, accounted
+
+
+@dataclass(frozen=True)
+class JournalGaps:
+    """Whether the journal's last unreadable line came before one identity's orders.
+
+    A writer about to journal a quantity of an order asks ``began_after``.
+    When that line was written before the order was placed, no unreadable
+    line holds a record of the order, and the writer journals as usual.
+    Otherwise one may hold a record that already journaled that quantity,
+    so the writer waits until the line can be read again, or is gone.
+
+    Two kinds of readable record after the last unreadable line show that
+    it came first. One names the order and is no reconcile: the record of
+    the tick that placed it (``entry_coid``), journaled before any reconcile
+    of it, or of the Close that did (``close_coid``). A tick also names an
+    entry that an earlier run sent on its bar and stopped before recording,
+    but only when it finds no obligation of that entry open. The other is a
+    tick's decision of a bar earlier than the order's (``bar_ts``, 0 when
+    the tick decided none): a tick decides the latest closed bar its candles
+    give, so it decided that bar before the order was placed, unless those
+    candles went back to an earlier bar. Neither a reconcile nor a Close is
+    a tick's decision of its bar (``run._already_journaled`` skips both),
+    and a reconcile is no record of the first kind either: when a run stops
+    between placing an order and journaling it, the order's first record is
+    a reconcile, which may be the unreadable line. Nor is a record of the
+    order's own bar, which a tick writes again when it decides that bar
+    while the bar's record cannot be read. A readable record that names the
+    order (``entry_coid``, ``resolved_coid``, ``close_coid`` or
+    ``stop_order_coid``) before the last unreadable line shows that the
+    order came first, whatever follows that line.
+
+    ``credited`` are the orders a readable record after the last unreadable
+    line credits (``entry_qty`` under ``entry_coid``): positions the journal
+    records after that line.
+    """
+
+    unreadable: int = 0
+    last_unreadable: int = -1
+    first_named: dict[str, int] = field(default_factory=dict)
+    placed: frozenset[str] = frozenset()
+    decided_from: int | None = None
+    credited: frozenset[str] = frozenset()
+
+    def began_after(self, coid: str, bar_ts: int | None = None) -> bool:
+        """Whether ``coid``, placed on ``bar_ts`` when that is given, came after the last unreadable line.
+
+        True with no unreadable line. Otherwise True only when a readable
+        record after that line shows it and none before it names the order.
+        """
+        if not self.unreadable:
+            return True
+        named = self.first_named.get(coid)
+        if named is not None and named < self.last_unreadable:
+            return False
+        if coid in self.placed:
+            return True
+        return bool(bar_ts) and self.decided_from is not None and self.decided_from < bar_ts
+
+
+_NAMING_KEYS = ("entry_coid", "resolved_coid", "close_coid", "stop_order_coid")
+# The run's ``RECONCILED_REASON`` and ``CLOSE_REASON``: an outcome journaled
+# after the fact and an operator's close, neither a tick's decision of its bar.
+_RECONCILED_REASON = "reconciled"
+_CLOSE_REASON = "close"
+
+
+def journal_gaps(home: Path, identity: OwnershipIdentity) -> JournalGaps:
+    """Locate the journal's unreadable lines and what ``identity``'s records after the last one show.
+
+    See ``JournalGaps``. Only records whose identity is established count,
+    as in ``stop_fill_history``. With no unreadable line nothing is held.
+    """
+    unreadable = 0
+    last = -1
+    first_named: dict[str, int] = {}
+    placed: set[str] = set()
+    decided: int | None = None
+    last_credit: dict[str, int] = {}
+    expected = (identity.venue, identity.pair, identity.mode)
+    for index, rec in enumerate(_tick_records(home, include_gaps=True)):
+        if rec is None:
+            unreadable += 1
+            last = index
+            placed.clear()
+            decided = None
+            continue
+        if rec.get("pack") != identity.pack_id:
+            continue
+        detail = rec.get("detail")
+        if not isinstance(detail, dict):
+            continue
+        recorded = (_text(rec.get("venue")), _text(detail.get("pair")), _record_mode(detail))
+        if recorded != expected:
+            continue
+        reason = detail.get("reason")
+        for key in _NAMING_KEYS:
+            coid = _text(detail.get(key))
+            if coid is None:
+                continue
+            first_named.setdefault(coid, index)
+            if reason != _RECONCILED_REASON:
+                placed.add(coid)
+        stamp = rec.get("bar_ts")
+        if reason not in (_RECONCILED_REASON, _CLOSE_REASON) and type(stamp) is int and stamp > 0:
+            decided = stamp if decided is None else min(decided, stamp)
+        coid = _text(detail.get("entry_coid"))
+        increase = _qty(detail, _INCREASE_KEY)
+        if coid is not None and increase is not None and increase > 0:
+            last_credit[coid] = index
+    if not unreadable:
+        return JournalGaps()
+    return JournalGaps(
+        unreadable=unreadable,
+        last_unreadable=last,
+        first_named=first_named,
+        placed=frozenset(placed),
+        decided_from=decided,
+        credited=frozenset(coid for coid, index in last_credit.items() if index > last),
+    )
 
 
 def asserted_stop_coids(home: Path, identity: OwnershipIdentity) -> set[str]:

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
-import { getCsrf } from "../../session";
 import { PROVIDERS } from "./client";
+import { replayRequest } from "./replayRequest";
 import type { ReplayEvidence } from "./ReplayEvidence";
 
 const labels = {
@@ -36,8 +36,9 @@ const plural = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s"
 const UNITS = {kalshi: "USD", polymarket: "pUSD"};
 type Market = {provider: Decision["provider"]; market_id: string; unit: string};
 
-/** The recorded market, when every observation names the unit its venue settles in. */
-function recordedMarket(recording: string): Market | null {
+/** The recorded market, when every observation names the unit its venue settles in. A large file is never parsed here. */
+function recordedMarket(recording: string | File): Market | null {
+  if (typeof recording !== "string") return null;
   try {
     const data = JSON.parse(recording);
     const provider = data?.provider;
@@ -80,7 +81,7 @@ function validSide(decision: Decision | null) {
 function validReport(data: Report, effectivePack: string) {
   if (data?.version !== 1 || typeof data.run_id !== "string" || !data.run_id.trim() ||
     ![data.total, data.paper_count, data.replay_count, data.same].every(n => Number.isSafeInteger(n) && n >= 0) ||
-    data.replay_count < 1 || data.replay_count > 100 || data.total !== Math.max(data.paper_count, data.replay_count) ||
+    data.replay_count < 1 || data.replay_count > 10000 || data.total !== Math.max(data.paper_count, data.replay_count) ||
     data.same > Math.min(data.paper_count, data.replay_count)) return false;
   const differences = data.total - data.same;
   const counts = categories.map(key => data.counts?.[key]);
@@ -148,7 +149,7 @@ function Side({title, decision, market}: {title: string; decision: Decision | nu
 }
 
 export function EventDifference({evidence, recording, strategy}: {
-  evidence: ReplayEvidence; recording: string; strategy: object;
+  evidence: ReplayEvidence; recording: string | File; strategy: object;
 }) {
   const [report, setReport] = useState<Report | null>(null);
   const [readAt, setReadAt] = useState(0);
@@ -175,16 +176,13 @@ export function EventDifference({evidence, recording, strategy}: {
     setRerun(null);
     if (selected === undefined) setReport(null);
     try {
-      const options = JSON.stringify({strategy, recording_sha256: evidence.recording_sha256,
+      const options = JSON.stringify({strategy, execution: evidence.scenario.execution, recording_sha256: evidence.recording_sha256,
         comparison: {scenario_sha256: evidence.scenario_sha256, rerun_index: selected}});
-      const response = await fetch("/api/v1/prediction-replay", {
-        method: "POST", signal: ctl.signal, credentials: "same-origin", redirect: "error",
-        headers: {"Content-Type":"application/json", "X-Krellbot-CSRF":getCsrf()},
-        body: '{"recording":' + recording + "," + options.slice(1),
-      });
+      const response = await replayRequest(recording, options, ctl.signal);
       const data = await response.json().catch(() => null);
       if (ctl.signal.aborted) return;
-      if (!response.ok) throw new Error(data?.error?.message || ([401, 403].includes(response.status)
+      // A long import answers 200 before it ends, so a refusal can also arrive in a 200 body.
+      if (!response.ok || data?.error) throw new Error(data?.error?.message || ([401, 403].includes(response.status)
         ? "Reconnect to the workstation and try again." : "Comparison unavailable."));
       if (selected !== undefined) {
         if (!validRerun(data, selected, evidence))

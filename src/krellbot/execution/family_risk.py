@@ -65,6 +65,31 @@ def policy(conn):
     return row[0], limits
 
 
+def saved_links(conn):
+    """The newest revision, and the events each group of every saved revision names.
+
+    Only the groups and their event keys are read, so a revision whose limits are
+    old or damaged still links. Events that are empty or cannot be read refuse: a link may be missing.
+    """
+    revision, links = 0, []
+    for row_id, payload in conn.execute("SELECT id,payload FROM ledger WHERE kind=? ORDER BY id", (_KIND,)):
+        try:
+            groups = json.loads(payload)
+            if not isinstance(groups, list) or not all(
+                isinstance(group, dict)
+                and isinstance(group.get("events"), list)
+                and group["events"]
+                and all(isinstance(key, str) and _KEY.fullmatch(key) for key in group["events"])
+                for group in groups
+            ):
+                raise ValueError("invalid_event")
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise FamilyRefused("family_risk_unknown") from exc
+        revision = row_id
+        links.extend(group["events"] for group in groups)
+    return revision, links
+
+
 def validate_change(body):
     """Refuse a malformed request before any store read."""
     if set(body) != {"limits", "revision"} or type(body["revision"]) is not int:

@@ -6,7 +6,9 @@ The client reads the file. It does not execute code from it. A pack is not an or
 
 Legacy packs (`id` + `public_label` only) still list but do not run.
 Spot packs use numeric schema version 1 or 1.1. Event contracts use their
-[own format](prediction-markets.md).
+[own format](prediction-markets.md). A [joint pack 3](btc-event-study.md#joint-pack-3)
+binds one BTC/USD spot input to one event contract and replays only in isolated
+paper. Nothing can arm it, and pack discovery skips it.
 
 ## Spot execution plans (1.1)
 
@@ -28,7 +30,7 @@ In **Strategies → Technical JSON**, start with a v1 document, change
 }
 ```
 
-This example specifies 12.50 quote units every six bars up to 100 total.
+This example splits 12.50 quote units across successive six-bar slots up to 100 total.
 The entry rule gates the installment. The plan allocates 60% to an immediate
 market order and 40% to a limit order expiring after four bars. Its targets
 sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
@@ -39,20 +41,43 @@ the run holds a position bought before it.
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
+- For [basket replay](basket-replay.md), add `execution.basket` to a
+  rebalance pack with one immediate-or-cancel market entry, choose the
+  market that drives its signals and set `model` to `basket_next_open`.
+  Its targets total exactly 100. Its only risk rules are the account cap
+  and a percentage stop: no ATR stop and no protections. A basket cannot
+  combine with a schedule, the limit model, time exits, take profits, a
+  trailing stop or a grid. Only its own replay runs it, from Strategies. It
+  cannot be armed or backtested, so it stays inspection-only.
+- For [grid replay](grid-replay.md), pair two or more GTC limit entries with
+  `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
+  cannot combine with a schedule or independent profit and trailing rules.
+  **Strategies** can replay it on a recording. It cannot be armed or
+  backtested, so it stays inspection-only.
 - Only limit orders specify a `limit_price`. Both order types can use
   immediate-or-cancel (`ioc`) or fill-or-kill (`fok`). Limit orders also
   accept good-till-cancelled (`gtc`) and good-till-date (`gtd`). Only
   `gtd` requires and permits `timeout_bars`.
+- For [scheduled limits and time exits](trading-modes.md#limits-and-time-exits),
+  set `"limit_model": "close_confirmed_v1"` to run limit entries in a
+  scheduled paper plan. Optional `time_exit_bars`, an integer from 1 to
+  1,000,000, sells the position that many bars after its first buy. Both need
+  a `budget_schedule` and neither combines with a grid. The limit model needs
+  at least one limit entry.
 - Optional take-profit gains must be strictly increasing from 1 to 1,000,000
   basis points. The optional trailing distance is 1–9,999 basis points.
 - A schedule is optional. Bar counts are integers from 1 to 1,000,000.
   Prices and amounts are positive fixed-point strings with at most 12 digits
   on each side of the decimal point. One installment must fit within the cap.
+- Weights, gains, the trailing distance and bar counts are written without a
+  decimal point: `4000.0` is refused.
 
 **Validate** checks the signals and order instructions. The paper engine
-accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11).
+accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11),
+including [weighted entries, profit sales and trailing protection](trading-modes.md#weighted-entries-and-profit-sales).
 A plan with any unsupported instruction, including the combined illustration
-above, stays inspection-only. The v1 backtester refuses execution plans.
+above, stays inspection-only. A scheduled limit entry runs once the plan names
+its limit model, which the illustration does not. The v1 backtester refuses execution plans.
 Saving or importing a bundle creates drafts only. A changed instruction changes the pack digest and
 invalidates the previous evidence binding. The original v1 document and its
 digest stay unchanged. See the [execution schema](../src/krellbot/pack/schema-execution-v1.1.json).
@@ -355,7 +380,8 @@ everything the strategy owns; it does not place a new stop on that bar.
 it may try. It is metadata: backtests and paper ticks read only the numbers
 written in `indicators` and `risk`, so a pack runs exactly as it would without
 the list. A research sweep (`research.sweep`, in Research under Advanced)
-runs every variant it declares; see `docs/metrics.md`.
+runs every variant it declares, or a budget of them with Bayesian search; see
+`docs/metrics.md`.
 
 Each entry has three keys, all required:
 
@@ -569,3 +595,48 @@ contract. Risk caps and order size must be positive and at most 1,000,000.
 
 Use `krellbot lint <file>` to validate this format. `krellbot list` labels
 these packs as prediction strategies. Start prediction paper runs in Markets.
+
+### Public paper market registry v2
+
+The original 24-venue registry remains the default. Two additional exact
+rows require a v1 spot pack with integer `"venue_registry_version": 2`
+and **one** market. Use `{"venue":"hyperliquid","pair":"UBTC-USDC"}`
+or `{"venue":"hollaex","pair":"BTC-USDT"}`. All other v1 fields and
+semantic checks still apply. Use the original document without this
+selector for existing venues. Execution plans in v1.1 are incompatible
+with these two additions. No key setup or live mode applies.
+
+Inspect the complete selected JSON Schema by calling
+`krellbot.pack.venue_registry.extension_schema(original)` with
+`original` read from `krellbot.pack/schema.json`. This preserves the
+previous schema and its generated tool contract. This stage adds syntax
+and accounting. See the capability registry for scheduled availability.
+
+In **Strategies**, tick **Additional public paper markets** to see what
+registry v2 adds before choosing anything: Hyperliquid UBTC-USDC and
+HollaEx BTC-USDT, each only as a strategy's one market, with the paper
+fee and slippage from the capability registry, and Coinbase's SOL-USD
+and LINK-USD suggestions. Hyperliquid and HollaEx run in paper trading
+with public prices and simulated fills, and need no keys or account:
+neither venue has a live path. Paper fees are estimates, not an
+account's terms. Until the box is ticked, the venue list and pair
+suggestions stay the original ones.
+
+Choosing Hyperliquid or HollaEx fills in its one pair, read-only, and
+writes `"venue_registry_version": 2`, and the form says so. Choose an
+original venue to return the draft to the default document. Coinbase SOL-USD and
+LINK-USD drafts keep the default document. A saved registry v2 draft
+opens with its market whether or not the box is ticked.
+
+Save and validate before selecting the revision in Run. Guided and
+Advanced Run offer Hyperliquid or HollaEx only beside a revision whose
+market is on it, and arm that venue on paper. Check the quote currency,
+budget and fee basis in the start contract. The run reads HollaEx's
+tier-one rate from its public terms, so the contract names its basis and
+says no figure is known in advance. Paper runs shows each fill's fee in
+the coin it was paid in. The strategy explainer, like the engine, refuses
+a registry number written with a fraction or exponent, such as `2.0`.
+
+In Guided Run, the additional Coinbase pairs keep the optional manual price
+history load alongside scheduled prices. Changing markets stops following
+that request. Return to the original market to check the same pending job.

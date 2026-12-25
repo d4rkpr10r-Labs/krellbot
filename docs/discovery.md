@@ -55,7 +55,9 @@ Other reasons:
 
 - `no_observations`: the archive holds no capture of the market.
 - `not_open`: the latest capture shows the market is not open to new trades
-  at the local time, for example before it opens or after it closes.
+  at the local time, for example before it opens or after it closes. An
+  open market that reports a result, a settlement value or a settlement
+  time also reads `not_open`. An older capture like that ends the window.
 - `depth_unknown`: the latest capture has no book, no YES bid or ask, or a
   crossed, locked or off-grid leg. The item keeps its new or closing soon
   match but shows no prices.
@@ -80,3 +82,34 @@ A decision needs a later book to fill. Review waiting or refusal reasons,
 fees and the ordered decision digest. Simulated cash excludes any held
 contract's future payout. No strategy is armed and no own forecast is
 registered. Gaps and no-trade decisions remain visible.
+
+## Use the discovery feed
+
+Open **Markets** and choose **Read watchlist feed**. It reads saved
+evidence for both providers and contacts neither of them. To check other
+markets, search in **Browse contracts**, open **Scan browser results for
+discovery** and choose a numbered group. A scan reads at most five visible
+contracts from the provider, and only when you choose a group. **Scan group
+again** rechecks the same IDs even if the list has changed. Allow 15
+seconds between scans. The coverage line says how many contracts the scan
+captured, how many were read in the last 15 seconds and show earlier
+evidence, and how many could not be read. Each row gives its own reason.
+
+Filter by **Movers**, **New** or **Closing soon**. A market can meet more
+than one filter. Each row says why it matched and shows the YES bid and
+ask at both ends of the window. Open the title to check the contract's
+rules.
+
+**Try on paper** runs the neutral scenario on the exact window shown. It
+starts no paper run and changes no order or balance. The button turns off
+once the latest book is over 60 seconds old or the contract has closed.
+Review the ordered decisions, fees and cash beside the decision digest.
+The result tests the engine on recorded books. It is not a forecast or
+market performance. If the evidence changed or expired, read the feed
+again. For a row from a scan, scan the group again.
+
+The page refuses a reply that names other contracts, another window or
+other terms. A lost session asks you to reconnect. A read-only Tailscale
+session cannot scan or try on paper. Change its scope in Settings from a
+local session. Offline sample mode cannot scan. When another capture holds
+the lock, scan again in a few seconds.

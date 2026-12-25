@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type JSX } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type JSX } from "react";
 import { BrandMark } from "../components/brand/BrandMark";
 import { PageHeader } from "../components/page/PageHeader";
 import type { DeploymentRow } from "../features/operations/client";
@@ -78,6 +78,15 @@ const HOME_PAPER_TITLE: Record<HomePaperState, string> = {
   paused: "Paused",
 };
 
+/** The ETH stop example and its saved simulations load on first open, not with Home. */
+const StopExample = lazy(() =>
+  import("../features/onboarding/GuidedSpot").catch(() => ({ default: StopExampleUnavailable })),
+);
+
+function StopExampleUnavailable(): JSX.Element {
+  return <p role="alert">The stop example could not load. Reload the page to try again.</p>;
+}
+
 export function AppHome({
   onNavigate,
   startWithChooser = false,
@@ -101,6 +110,11 @@ export function AppHome({
       onStarterShown?.();
     }
   }, [startWithChooser, onStarterShown]);
+  const [stopExampleOpen, setStopExampleOpen] = useState(false);
+  useEffect(() => {
+    // The chooser replaces the links, so the example closes rather than reopening behind it.
+    if (chooserOpen) setStopExampleOpen(false);
+  }, [chooserOpen]);
   const [recoverError, setRecoverError] = useState<string | null>(null);
   const recoveryAttempt = useRef(0);
   const [pasteToken, setPasteToken] = useState("");
@@ -429,7 +443,28 @@ export function AppHome({
                   Take setup tour
                 </button>
               ) : null}
+              <button
+                type="button"
+                className="app-home__cta-link"
+                data-testid="app-home-stop-example"
+                aria-controls={stopExampleOpen ? "app-home-stop-example" : undefined}
+                onClick={(event) => {
+                  // Closing removes whatever had focus inside the example. Keep it here, even
+                  // where a click does not focus a button (Safari).
+                  if (stopExampleOpen) event.currentTarget.focus();
+                  setStopExampleOpen(!stopExampleOpen);
+                }}
+              >
+                {stopExampleOpen ? "Close stop example" : "Try a stop example"}
+              </button>
             </div>
+            {stopExampleOpen ? (
+              <div id="app-home-stop-example">
+                <Suspense fallback={<p role="status">Loading the stop example…</p>}>
+                  <StopExample />
+                </Suspense>
+              </div>
+            ) : null}
           </>
         )}
       </header>

@@ -21,12 +21,15 @@ from krellbot.domain.event_contract import (
     FINALIZED,
     LOCAL_PAPER,
     OPEN,
+    SETTLEMENT_EVIDENCE_ERRORS,
+    UNKNOWN,
     AccountRef,
     EventContractMarket,
     OrderProvenance,
     PositionKey,
     SettlementPending,
     SettlementUnresolved,
+    settlement_evidence_error,
     settlement_payout,
     strategy_owner,
     trading_eligibility,
@@ -402,6 +405,8 @@ class PredictionPaperLedger:
             eligible = trading_eligibility(market, now_ms=now_ms)
             if not eligible.eligible:
                 raise ValueError(eligible.reasons[0])
+            if problem := settlement_evidence_error(market):
+                raise ValueError(problem)
             if not (created_ms < book_observed_ms <= now_ms and now_ms - book_observed_ms <= max_age_ms):
                 raise ValueError("fresh_post_intent_book_required")
             if not 0 <= now_ms - market.observed_at_ms <= max_age_ms:
@@ -691,20 +696,24 @@ class PredictionPaperLedger:
             # before the first fill. Compare provider timestamps, not the time
             # at which a local reservation was written.
             stamp = market.observed_at_ms
-            if market.lifecycle != OPEN:
+            problem = settlement_evidence_error(market)
+            # A contradictory open report supersedes older reservations across owners.
+            # Preserve its original status on the position for later review.
+            gate = UNKNOWN if problem and market.lifecycle == OPEN else market.lifecycle
+            if gate != OPEN:
                 if stamp > state.nonopen_at.get(market_id, -1) or (
-                    market.lifecycle == FINALIZED and market_id not in state.final_markets
+                    gate == FINALIZED and market_id not in state.final_markets
                 ):
                     self._append(
                         conn,
                         owner,
                         market_state={
                             "market": market_id,
-                            "lifecycle": market.lifecycle,
+                            "lifecycle": gate,
                             "observed_ms": stamp,
                         },
                     )
-                state.track_lifecycle(market_id, market.lifecycle, stamp)
+                state.track_lifecycle(market_id, gate, stamp)
                 for order in state.orders.values():
                     if (
                         order["market"] == market_id
@@ -722,13 +731,20 @@ class PredictionPaperLedger:
                 self._append(conn, owner, family={"market": market_id, "key": family})
             if p is None or not (Decimal(p["quantity"]) or Decimal(p["settled_quantity"])):
                 return {"status": "no_position", "market": market_id}
-            result = settlement_payout(market.payoff, market.settlement_observation())
+            result = (
+                SettlementUnresolved(reason=problem)
+                if problem
+                else settlement_payout(market.payoff, market.settlement_observation())
+            )
             evidence = {
                 "result": market.result,
                 "value": None if market.settlement_value is None else _text(market.settlement_value),
                 "lifecycle": market.lifecycle,
                 "observed_ms": stamp,
             }
+            if problem:
+                # Do not treat an inconsistent clock as a repeat of a valid payout.
+                evidence.update(problem=problem, settled_ts_ms=market.settled_ts_ms)
             previous = p.get("evidence")
             if stamp < p["observed_ms"] or previous == evidence:
                 return _public(p)
@@ -736,10 +752,18 @@ class PredictionPaperLedger:
             p.update(evidence=evidence, observed_ms=stamp, lifecycle=market.lifecycle)
             settled_qty = Decimal(p["settled_quantity"])
             delta = ZERO
-            if conflicting or isinstance(result, SettlementUnresolved):
-                p.update(status="unresolved", reason="conflicting_observations" if conflicting else result.reason)
+            if conflicting:
+                p.update(status="unresolved", reason="conflicting_observations")
+            elif isinstance(result, SettlementUnresolved):
+                # A contradictory read never replaces another reason the position is unresolved for.
+                kept = problem and p["status"] == "unresolved" and p.get("reason") not in SETTLEMENT_EVIDENCE_ERRORS
+                p.update(status="unresolved", reason=p.get("reason") if kept else result.reason)
             elif isinstance(result, SettlementPending):
-                if settled_qty or p["status"] == "unresolved":
+                # A position that only contradictory reads left unresolved, and that was never settled,
+                # takes this read's ordinary state. The read is strictly newer: an older one returned
+                # above, and a different one at the same time is conflicting.
+                contradicted = p["status"] == "unresolved" and p.get("reason") in SETTLEMENT_EVIDENCE_ERRORS
+                if settled_qty or (p["status"] == "unresolved" and not contradicted):
                     p.update(status="unresolved", reason="awaiting_final_correction")
                 else:
                     p.update(status="open" if market.lifecycle == "open" else "pending", reason=None)

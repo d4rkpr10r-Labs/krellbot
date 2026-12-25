@@ -382,7 +382,7 @@ export function PaperPnlLedger({
         </span>
       </h3>
       <p className="kbot-paper-pnl-ledger__muted">
-        Historical fill replay. For current observed prices, open Paper exposure by capital pool.
+        Historical fill replay. For current observed prices, open the Paper risk dashboard.
       </p>
       {state.status === "loading" ? (
         <p className="kbot-paper-pnl-ledger__muted" data-testid="paper-pnl-ledger-loading">
