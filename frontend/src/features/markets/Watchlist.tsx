@@ -52,7 +52,7 @@ export function WatchAction({ watch, market }: { watch: Watch; market: Item }) {
 
 export function Watchlist({ watch, url }: { watch: Watch; url: (item: Item) => string }) {
   const { list, busy, open, close, update } = watch;
-  return <section className="market-panel" aria-label="Watchlist" data-market-tool="watch" tabIndex={-1} aria-busy={busy}>
+  return <section className="market-panel" aria-label="Watchlist" data-market-tool="watch" aria-busy={busy}>
     <div className="market-controls">
       <button type="button" aria-expanded={open} disabled={busy} onClick={open ? close : () => update()}>
         {open ? "Close watchlist" : "Open watchlist"}
