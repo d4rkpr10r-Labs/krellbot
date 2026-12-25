@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 
 from krellbot.data.kalshi_public import KalshiPublicClient, MalformedKalshiData, Observed, PublicTransport
-from krellbot.domain.event_contract import EventContractMarket, trading_eligibility
+from krellbot.domain.event_contract import EventContractMarket, settlement_evidence_error, trading_eligibility
 from krellbot.domain.event_prices import BUY_NO, BUY_YES, SELL_NO, SELL_YES, decimal_text
 from krellbot.predictions.fees import FeeSchedule, FeeUnavailable
 
@@ -55,7 +55,10 @@ class KalshiPublic:
         market = read.value
         event = self.client.get_event(market.event_ticker).value
         series = self.client.get_series(event.series_ticker).value
-        eligibility = trading_eligibility(market, now_ms=self.client.clock_ms())
+        reasons = list(trading_eligibility(market, now_ms=self.client.clock_ms()).reasons)
+        # A paper run refuses this too, so the page that offers one says why.
+        if problem := settlement_evidence_error(market):
+            reasons.append(problem)
         return {
             **_summary(market),
             **_times(read),
@@ -67,8 +70,8 @@ class KalshiPublic:
             "open_time": _iso(market.open_ts_ms),
             "expected_expiration_time": _iso(market.expected_expiration_ts_ms),
             "settlement_sources": [{"name": name, "url": url} for name, url in series.settlement_sources],
-            "eligible": eligibility.eligible,
-            "eligibility_reasons": list(eligibility.reasons),
+            "eligible": not reasons,
+            "eligibility_reasons": reasons,
         }
 
     def get_paper_market(self, market_id: str) -> EventContractMarket:
@@ -76,8 +79,7 @@ class KalshiPublic:
 
     def get_paper_fees(self, market_id: str) -> FeeSchedule | FeeUnavailable:
         try:
-            market = self.client.get_market(market_id).value
-            return self.client.fee_schedule(market.event_ticker)
+            return self.client.market_fees(market_id)
         except MalformedKalshiData:
             return FeeUnavailable("malformed_fee_schedule")
 

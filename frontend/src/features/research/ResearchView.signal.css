@@ -44,6 +44,21 @@
   color: var(--text);
 }
 
+.kbot-research__disclosure > :is(.kbot-research__panel, .kbot-research__panel-note) + .kbot-research__panel {
+  margin-top: var(--space-3);
+}
+
+/* A busy button stays focusable, so it takes the disabled look without the disabled attribute. */
+.kbot-research button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.kbot-shell .kbot-research button[aria-disabled="true"]:is(:hover, :active) {
+  border-color: var(--line);
+  transform: none;
+  filter: none;
+}
+
 .kbot-research__result > button,
 .kbot-research > button,
 .kbot-research__source-action {
@@ -694,11 +709,85 @@
   stroke-width: 1;
 }
 
+.kbot-research__price-trades-marker[data-shared="true"] {
+  fill: none;
+  stroke-width: 2;
+}
+
 .kbot-research__price-trades-tick,
 .kbot-research__price-trades-axis {
   fill: var(--muted);
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
+}
+
+/* Start, End and Marker sliders, their readouts and the fill toggle. */
+.kbot-research__price-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  font-size: var(--font-size-sm);
+  color: var(--muted);
+}
+
+.kbot-research__price-range {
+  display: grid;
+  flex: 1 1 9rem;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--text);
+}
+
+.kbot-research__price-range input {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.kbot-research__price-window {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.kbot-research__price-controls button {
+  max-width: 100%;
+}
+
+/* Reset zoom stays focusable with nothing to reset, so cancel the shell's
+   hover and press effects. */
+.kbot-research__price-controls button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.kbot-shell .kbot-research__price-controls button[aria-disabled="true"]:is(:hover, :active) {
+  border-color: var(--line);
+  transform: none;
+  filter: none;
+}
+
+.kbot-research__price-trades-marker[data-opens="true"] {
+  cursor: pointer;
+}
+
+/* The marker the Marker slider names: a light ring on a dark halo, so it
+   shows on the seafoam price line. */
+.kbot-research__price-trades-current-halo,
+.kbot-research__price-trades-current {
+  fill: none;
+  pointer-events: none;
+}
+
+.kbot-research__price-trades-current-halo {
+  stroke: var(--navy);
+  stroke-width: 5;
+}
+
+.kbot-research__price-trades-current {
+  stroke: var(--text);
+  stroke-width: 2;
 }
 
 /* ============ trace ============ */
@@ -1191,4 +1280,21 @@
   .kbot-research__export {
     font-size: var(--font-size-xs);
   }
+
+  /* Slider thumbs get a full touch target. */
+  .kbot-research__price-range input {
+    min-height: var(--control-height);
+  }
+}
+
+/* Keep the entire close and marker history in its own paint layer. Dense
+   triangles already overlap. Avoid tracing a second outline over every
+   filled symbol. Hollow shared symbols still need their stroke. */
+.kbot-research__price-trades-svg:has([data-dense="true"]) {
+  contain: paint;
+  transform: translateZ(0);
+}
+
+.kbot-research__price-trades-marker[data-dense="true"]:not([data-shared]) {
+  stroke: none;
 }
