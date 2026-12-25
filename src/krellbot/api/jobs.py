@@ -10,6 +10,7 @@ v1 API exposes at:
   * ``GET  /api/v1/jobs/{id}/costs`` (side-car, see ``costs_for``)
   * ``GET  /api/v1/jobs/{id}/run`` (run record, see ``run_for``)
   * ``GET  /api/v1/jobs/{id}/analytics`` (side-car, see ``analytics_for``)
+  * ``GET  /api/v1/jobs/{id}/equity`` (per-bar marks side-car, see ``equity_for``)
   * ``GET  /api/v1/jobs/{id}/coverage`` (coverage manifest, see ``coverage_for``)
   * ``GET  /api/v1/jobs/{id}/batch`` (a research.batch's members, see ``batch_for``)
   * ``GET  /api/v1/jobs/{id}/sweep`` (a research.sweep's trials, see ``sweep_for``)
@@ -52,7 +53,7 @@ if TYPE_CHECKING:
     from fastapi.responses import JSONResponse
 
 from krellbot.api import fold_progress, trial_workers
-from krellbot.application import bayesian_sweep
+from krellbot.application import bayesian_sweep, timed_equity
 from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
     CODE_MEMBER_CANCELLED,
@@ -264,6 +265,8 @@ JOB_ERROR_FILLS_UNAVAILABLE = "fills_unavailable"
 JOB_ERROR_COSTS_UNAVAILABLE = "costs_unavailable"
 JOB_ERROR_RUN_UNAVAILABLE = "run_unavailable"
 JOB_ERROR_ANALYTICS_UNAVAILABLE = "analytics_unavailable"
+JOB_ERROR_EQUITY_UNAVAILABLE = "equity_unavailable"
+JOB_ERROR_EQUITY_UNREADABLE = "equity_unreadable"
 JOB_ERROR_COVERAGE_UNAVAILABLE = "coverage_unavailable"
 JOB_ERROR_UNSUPPORTED_KIND = "unsupported_kind"
 JOB_ERROR_NOT_A_BATCH = "not_a_batch"
@@ -293,6 +296,8 @@ SWEEP_PACK_UNREADABLE_MESSAGE = (
     "Check the pack path or open the saved revision again."
 )
 BATCH_UNAVAILABLE_MESSAGE = "This batch has no recorded members."
+EQUITY_UNAVAILABLE_MESSAGE = "This run has no recorded per-bar equity."
+EQUITY_UNREADABLE_MESSAGE = "This run's per-bar equity cannot be read or does not match this run."
 BATCH_NOT_SAVED_MESSAGE = "Krellbot could not save this batch's members, so the batch did not finish."
 
 # A pinned run whose window could not be written to the pin file keeps its
@@ -2017,6 +2022,43 @@ class JobManager:
             return None
         return costs if isinstance(costs, dict) else None
 
+    def equity_for(self, job_id: str) -> tuple[dict | None, str | None]:
+        """A succeeded research.backtest's per-bar marks with drawdowns and UTC months (ADR 0814).
+
+        ``(series, None)`` when its side-car is sealed and names this job, the
+        run id and receipt digest of its run record, and its trace's bar times,
+        and the record still names its own inputs and receipt.
+        ``(None, JOB_ERROR_EQUITY_UNAVAILABLE)`` for any other job and when
+        none was written (a run stored before marks were kept, or a write
+        that failed). ``(None, JOB_ERROR_EQUITY_UNREADABLE)`` for a file that
+        cannot be read or matches none of that. A terminal record never
+        changes, so the file is read outside the manager lock.
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if (
+                internal is None
+                or internal.kind != JOB_KIND_RESEARCH_BACKTEST
+                or internal.job.state != JOB_STATE_SUCCEEDED
+                or not isinstance(internal.run, dict)
+                or not isinstance(internal.result, dict)
+            ):
+                return None, JOB_ERROR_EQUITY_UNAVAILABLE
+            run, result = internal.run, internal.result
+        series, why = timed_equity.read(self._home, job_id, run, result.get("trace"))
+        if series is None:
+            recorded = why != timed_equity.NOT_RECORDED
+            return None, JOB_ERROR_EQUITY_UNREADABLE if recorded else JOB_ERROR_EQUITY_UNAVAILABLE
+        try:
+            bound = (
+                compute_run_id(**run["inputs"]) == run["run_id"]
+                and receipt_canonical_sha256(result["legacy_receipt"]) == run["receipt_canonical_sha256"]
+            )
+        except (ValueError, KeyError, TypeError, RecursionError, ArithmeticError):
+            bound = False
+        return (series, None) if bound else (None, JOB_ERROR_EQUITY_UNREADABLE)
+
     def analytics_for(self, job_id: str) -> dict | None:
         """Return the trade list and risk metrics side-car for ``job_id``, or ``None``.
 
@@ -2874,6 +2916,7 @@ class JobManager:
             request_payload["correlation_id"] = internal.job.correlation_id
 
         study_inputs = None
+        encoded_marks = None
         outcome: Any = None
         runner_error: Exception | None = None
         # What the default runner resolved so far; kept even when it raises.
@@ -2887,6 +2930,8 @@ class JobManager:
                 outcome = self._default_runner(request_payload, resolved, control=JobControl(self, job_id))
             # Hash the original outcome outside the manager lock, before writing any sidecar.
             study_inputs = completed_inputs(outcome)
+            # The per-bar marks too, which never fail the job: only their file is written under the lock (ADR 0814).
+            encoded_marks = timed_equity.encode(outcome.get("timed_equity")) if isinstance(outcome, dict) else None
         except Exception:  # noqa: BLE001 — coerced to a closed JobV1 error code
             runner_error = RuntimeError("runner raised")
         finally:
@@ -2967,6 +3012,9 @@ class JobManager:
                         analytics = outcome.get("analytics")
                         if isinstance(analytics, dict):
                             self._persist_analytics(internal, analytics)
+                        # Per-bar marks go beside them on the same terms (ADR 0814).
+                        if internal.kind == JOB_KIND_RESEARCH_BACKTEST:
+                            timed_equity.write(self._home, internal.id, internal.run, encoded_marks)
                     else:
                         self._finalize_failed(
                             internal,
@@ -3646,6 +3694,15 @@ class JobManager:
         with ``sweep_not_saved``. A sweep that recorded every trial reads
         ``succeeded`` even when every trial was refused: its trials say what
         scored. Messages are fixed text chosen by code.
+
+        With more than one research worker, a grid of more than one trial
+        that is no search and declares no holdout bounds is scored in a few
+        processes (``trial_workers``, ADR 1159), as an expanded walk-forward's
+        in-sample trials are (ADR 0711). Each hands back its outcome and the
+        bars it scored. This thread still records every trial in the planned
+        order, and only once the processes have ended does it select and score
+        the holdout. So a sweep that completes writes and answers the same as
+        with one worker.
         """
 
         from krellbot.application.research import ResearchService, holdout_lock_key
@@ -3722,20 +3779,69 @@ class JobManager:
             if control is not None:
                 control.report(done, total, SWEEP_PROGRESS_UNIT)
 
-        started = _sweep_clock()
-        sweep = execute(
-            trials,
-            ledger=ledger,
-            results=results,
-            run_trial=lambda trial: self._run_sweep_trial(
+        def score_here(trial: SweepTrial) -> TrialOutcome:
+            return self._run_sweep_trial(
                 trial, base_request, base_identity, base_payload, sweep_digest, service, control, reached, scored
-            ),
-            not_reached=not_reached,
-            stop_requested=control.cancel_requested if control is not None else None,
-            deadline_passed=lambda: _sweep_clock() - started >= SWEEP_WALL_TIME_LIMIT_S,
-            report=report,
-            on_trial=record,
-        )
+            )
+
+        started = _sweep_clock()
+
+        def deadline_passed() -> bool:
+            return _sweep_clock() - started >= SWEEP_WALL_TIME_LIMIT_S
+
+        run_trial: Callable[[SweepTrial], TrialOutcome] = score_here
+        with ExitStack() as resources:
+            # A grid's trials do not depend on each other, so with research workers a few processes score them
+            # (``trial_workers``, ADR 1159). A search picks each variant from the scores so far, and declared holdout
+            # bounds are locked by this thread alone, so those trials run here. So does a grid of one trial.
+            workers = min(len(trials), trial_workers.width(self._limit))
+            grid = optimizer is None and base_request.holdout_from_ms is None and base_request.holdout_to_ms is None
+            pool = trial_workers.open_pool(resources, workers) if grid and workers > 1 else None
+            if pool is not None:
+                consume = trial_workers.ordered(
+                    pool,
+                    workers,
+                    trials,
+                    partial(
+                        trial_workers.score_with_windows,
+                        home=self._home,
+                        request=base_request,
+                        identity=base_identity,
+                        payload=base_payload,
+                        digest=sweep_digest,
+                    ),
+                    # This thread's own run notes its bars itself.
+                    lambda trial: (score_here(trial), {}),
+                    control.cancel_requested if control is not None else lambda: False,
+                    deadline_passed,
+                    lambda handed_back: (self._cancelled_once_scored(handed_back[0]), handed_back[1]),
+                )
+
+                def from_workers(trial: SweepTrial) -> TrialOutcome:
+                    try:
+                        outcome, windows = consume(trial)
+                    except Exception:
+                        # Bars this thread's own run noted stand, as with one worker. Otherwise which bars the trial
+                        # scored cannot be known, so no holdout is scored after it.
+                        scored.setdefault(trial.trial_id, None)
+                        raise
+                    # The bars it scored join the record with the trial, in the planned order.
+                    scored.update(windows)
+                    return outcome
+
+                run_trial = from_workers
+            sweep = execute(
+                trials,
+                ledger=ledger,
+                results=results,
+                run_trial=run_trial,
+                not_reached=not_reached,
+                stop_requested=control.cancel_requested if control is not None else None,
+                deadline_passed=deadline_passed,
+                report=report,
+                on_trial=record,
+            )
+        # Every process has ended here: the selection and the holdout run are this thread's alone.
         coverage = results.get("coverage")
         stopped: dict = {} if not isinstance(coverage, dict) else {"coverage": coverage}
         if sweep.stopped is not None:
@@ -4752,6 +4858,10 @@ class JobManager:
         if isinstance(analytics, dict):
             # Side-car only, like costs: ``_extract_result`` never stores it.
             outcome["analytics"] = {**analytics, "receipt_canonical_sha256": receipt_digest}
+        series = getattr(result, "timed_equity", None)
+        if isinstance(series, list):
+            # Side-car only, like analytics: ``_extract_result`` never stores it.
+            outcome["timed_equity"] = series
         return outcome
 
     # ---- M31.7: fetch public candle history (a data job) -------------------

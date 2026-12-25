@@ -121,6 +121,7 @@ CODE_STOP_RAISED = "stop_raised"
 CODE_ALREADY_PAUSED = "already_paused"
 CODE_ALREADY_RESUMED = "already_resumed"
 CODE_ALREADY_ARMED = "already_armed"
+CODE_VENUE_MODE_CONFLICT = "venue_mode_conflict"
 CODE_NOT_ARMED = "not_armed"
 CODE_INVALID_REQUEST = "invalid_request"
 CODE_INVALID_PACK = "invalid_pack"
@@ -4552,9 +4553,12 @@ class PaperService:
                 rev_before,
             )
 
+        # Krell cards choose guidance by code. Changing pairs cannot resolve
+        # this block. Keep the existing refusal contract for other callers.
+        mode_code = CODE_VENUE_MODE_CONFLICT if self._actor == "krell" else CODE_ALREADY_ARMED
         conflict = venue_mode_refusal(self._home, venue, mode)
         if conflict:
-            return self._refusal(CODE_ALREADY_ARMED, conflict, correlation_id, rev_before)
+            return self._refusal(mode_code, conflict, correlation_id, rev_before)
 
         try:
             cap = _resolve_cap(pack_path)
@@ -4673,7 +4677,7 @@ class PaperService:
                 return self._refusal(CODE_KILL_SWITCH_ENGAGED, "entry freeze changed", correlation_id, rev_before)
             conflict = venue_mode_refusal(self._home, venue, mode)
             if conflict:
-                return self._refusal(CODE_ALREADY_ARMED, conflict, correlation_id, rev_before)
+                return self._refusal(mode_code, conflict, correlation_id, rev_before)
             # State refusal. Distinguish already-armed from costmin by
             # inspecting the current config (costmin leaves no record;
             # already-armed leaves the record unchanged).

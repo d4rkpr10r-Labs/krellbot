@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import hmac
 import ipaddress
 import json
@@ -32,10 +33,13 @@ from krellbot import release_policy
 from krellbot.agent import audit as agent_audit
 from krellbot.api.jobs import (
     BATCH_UNAVAILABLE_MESSAGE,
+    EQUITY_UNAVAILABLE_MESSAGE,
+    EQUITY_UNREADABLE_MESSAGE,
     JOB_ERROR_ANALYTICS_UNAVAILABLE,
     JOB_ERROR_BATCH_UNAVAILABLE,
     JOB_ERROR_COSTS_UNAVAILABLE,
     JOB_ERROR_COVERAGE_UNAVAILABLE,
+    JOB_ERROR_EQUITY_UNREADABLE,
     JOB_ERROR_FILLS_UNAVAILABLE,
     JOB_ERROR_LABEL_UNAVAILABLE,
     JOB_ERROR_NOT_A_BATCH,
@@ -188,6 +192,9 @@ class _AppState:
     # True while one strategy-file review or commit of this app is in the
     # default thread pool (M31.4). Read and set only on the event loop.
     bundle_import_running: bool = False
+    # True while one ``live.preflight`` of this app runs on its own thread.
+    # Read and set only on the event loop.
+    live_preflight_running: bool = False
     # Set when the workstation starts to stop. An open Operations status
     # stream then ends, so the server can finish its requests and shut down.
     closing: threading.Event = field(default_factory=threading.Event)
@@ -1670,11 +1677,13 @@ def create_app(
     from krellbot.api import predictions as _predictions
     from krellbot.api import spot_variants as _spot_variants
     from krellbot.api import static as _static
+    from krellbot.api import strategy_review as _strategy_review
 
     _experiments.register(app)
     _grid.register(app)
     _predictions.register(app)
     _spot_variants.register(app)
+    _strategy_review.register(app)
 
     _static.register(
         app,
@@ -1953,7 +1962,33 @@ def create_app(
                 or not isinstance(mode, str)
             ):
                 return JSONResponse({"detail": "invalid body"}, status_code=400)
+            # The check can wait on the exchange for minutes (Kraken's rate
+            # limit sleeps 300 s, then 600 s), so it runs on a thread of its
+            # own and this loop keeps answering, the freeze included. Not the
+            # default thread pool: ``asyncio.to_thread`` commands share it,
+            # and the process does not exit until its threads are done. A
+            # daemon thread is left behind at exit, like the server's own.
+            # One preflight of this app at a time: two would race on
+            # Kraken's nonce file, so another is refused at once, after the
+            # refusals above and before it reads the keyring or calls the
+            # exchange. A request that goes away keeps the place until its
+            # check is done, as ``_run_bundle_import`` does.
+            if s.live_preflight_running:
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "code": "preflight_in_progress",
+                        "ok": False,
+                        "effect": "refused",
+                        "message": "Another preflight is still running. Try again when it finishes.",
+                    },
+                    status_code=200,
+                )
             stored_mode = _stored_deployment_mode(s.home)
+            # Built here, on the loop: the keyring is read and the adapter
+            # takes its nonce file from the home now, never from a thread.
+            transport = _live_transport(s, venue=venue)
+            drafts = _draft_service(s)
 
             def preflight_pack(revision: str) -> dict | None:
                 from krellbot.application.live_preflight import PreflightBlockedError
@@ -1963,11 +1998,27 @@ def create_app(
                 if len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision):
                     return None
                 try:
-                    return _draft_service(s).pack_for_arm(revision)[1]
+                    return drafts.pack_for_arm(revision)[1]
                 except (RevisionNotFound, DraftNotRunnable):
                     raise PreflightBlockedError(
                         "Select a saved, validated strategy revision to check this order."
                     ) from None
+
+            # The revision is read here, on the loop, where ``paper.arm`` reads
+            # and marks drafts too, so the check's thread opens no draft file
+            # while it waits on the exchange. The check receives what reading
+            # it gave, or raised, when it asks for it, so its answers and
+            # their order stay the same.
+            try:
+                stored_revision: tuple = (preflight_pack(revision_id), None)
+            except Exception as exc:  # noqa: BLE001 - raised again where the check reads the revision
+                stored_revision = (None, exc)
+
+            def stored_pack(_revision: str) -> dict | None:
+                pack, failure = stored_revision
+                if failure is not None:
+                    raise failure
+                return pack
 
             def preflight_bars(exchange: str, pair: str, timeframe: str):
                 from krellbot.data.scheduled_venues import fetch_public_candles
@@ -1977,15 +2028,45 @@ def create_app(
                     exchange, pair, timeframe, public_transport_for(exchange), include_forming=False
                 )
 
-            result = live_preflight_evaluate(
-                read_pack=preflight_pack,
-                read_bars=preflight_bars,
-                account_id=account_id,
-                revision_id=revision_id,
-                mode=mode,
-                transport=_live_transport(s, venue=venue),
-                stored_mode=stored_mode,
-            )
+            loop = asyncio.get_running_loop()
+            job: asyncio.Future = loop.create_future()
+            context = contextvars.copy_context()
+
+            def deliver(outcome: tuple) -> None:
+                if not job.done():
+                    job.set_result(outcome)
+
+            def check() -> None:
+                try:
+                    outcome = (
+                        context.run(
+                            live_preflight_evaluate,
+                            read_pack=stored_pack,
+                            read_bars=preflight_bars,
+                            account_id=account_id,
+                            revision_id=revision_id,
+                            mode=mode,
+                            transport=transport,
+                            stored_mode=stored_mode,
+                        ),
+                        None,
+                    )
+                except BaseException as exc:  # noqa: BLE001 - raised again in the request, as asyncio.to_thread does
+                    outcome = (None, exc)
+                # A closed loop has no request left to answer.
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(deliver, outcome)
+
+            threading.Thread(target=check, name="krellbot-live-preflight", daemon=True).start()
+            s.live_preflight_running = True
+
+            def give_back(_job: asyncio.Future) -> None:
+                s.live_preflight_running = False
+
+            job.add_done_callback(give_back)
+            result, failure = await asyncio.shield(job)
+            if failure is not None:
+                raise failure
             return JSONResponse(result.to_dict(), status_code=200)
         if command == "live.promote":
             venue = inner.get("venue")
@@ -2935,6 +3016,68 @@ def create_app(
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
+
+    # One per-bar equity read and render at a time: at the 1,000,000-row cap
+    # each holds about 0.5 to 0.8 GB in a worker of the default thread pool.
+    # Other equity reads wait for their turn on the event loop, in no worker;
+    # no other route waits for it. A turn ends when its worker is done,
+    # whether it answered or raised. The server does not cancel a request
+    # whose client has gone, so an abandoned read still waits, takes its turn
+    # and finishes. Only a cancelled request takes none: cancelled while it
+    # waits, it never reads; cancelled while it reads, it keeps its turn until
+    # its worker is done.
+    equity_turn = asyncio.Semaphore(1)
+
+    @app.get("/api/v1/jobs/{job_id}/equity")
+    async def get_job_equity(request: Request, job_id: str) -> Response:
+        """Serve a succeeded research.backtest's per-bar equity and buy-and-hold marks (ADR 0814).
+
+        Same session gate as the result route (``_gate_get``); read-only. Each
+        row is ``[bar_ts, equity, buy_and_hold, drawdown_pct]`` in trace order,
+        with the UTC monthly returns beside them; the stored result and the
+        receipt are untouched. These are backtest figures, not market
+        performance. A run with no side-car is 404 ``equity_unavailable``; one
+        whose side-car cannot be read or does not match the job, its run, its
+        receipt or its bars is 404 ``equity_unreadable``. Neither names a path.
+        One series is read and rendered at a time (``equity_turn``).
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        if s.jobs.get(job_id) is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+
+        def read_and_render() -> Response:
+            no_store = {"Cache-Control": "no-store"}
+            series, code = s.jobs.equity_for(job_id)
+            if series is None:
+                unreadable = code == JOB_ERROR_EQUITY_UNREADABLE
+                message = EQUITY_UNREADABLE_MESSAGE if unreadable else EQUITY_UNAVAILABLE_MESSAGE
+                return JSONResponse({"code": code, "message": message}, status_code=404, headers=no_store)
+            return JSONResponse(series, headers=no_store)
+
+        def end_turn(done: asyncio.Future) -> None:
+            equity_turn.release()
+            # Mark a failure seen: the request may have been cancelled and no
+            # longer await it, which would log "exception was never retrieved".
+            if not done.cancelled():
+                done.exception()
+
+        await equity_turn.acquire()
+        try:
+            work = asyncio.ensure_future(asyncio.to_thread(read_and_render))
+        except BaseException:
+            equity_turn.release()
+            raise
+        work.add_done_callback(end_turn)
+        # Shielded: a request cancelled while its read runs keeps the turn until the worker is done.
+        return await asyncio.shield(work)
 
     @app.get("/api/v1/jobs/{job_id}/analytics")
     async def get_job_analytics(request: Request, job_id: str) -> Response:
@@ -4425,6 +4568,65 @@ def create_app(
                 "effect": "changed" if result.ok else "refused",
                 "authorization": auth,
             },
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/operations/restored-home")
+    async def operations_restored_home_get(request: Request) -> Response:
+        """Show a restored home's live records beside what each venue reports now (M46.C10).
+
+        Same session gate as ``GET /api/v1/operations`` (``_gate_get``).
+        Read-only: the venue account the live tick uses is read, nothing is
+        sent. ``venues`` is empty when no restore holds a venue.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        from krellbot.run import restored_home
+
+        view = await asyncio.to_thread(restored_home.read_view, s.home, transport=s.keys_transport)
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, **view}, status_code=200, headers={"Cache-Control": "no-store"}
+        )
+
+    @app.post("/api/v1/operations/restored-home/confirm")
+    async def operations_restored_home_confirm(request: Request) -> Response:
+        """Confirm a restored home's venue account and records (M46.C10).
+
+        Same state-change gate as ``POST /api/v1/commands``
+        (``_gate_state_change``): session cookie + CSRF + loopback Origin.
+        ``token`` names the comparison the person read; the venue is read
+        again and must still agree. Clears the restore's entries pause on
+        the venue's live arms; never releases the kill switch.
+        """
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            return JSONResponse({"detail": "invalid body"}, status_code=400)
+        if not isinstance(payload, dict):
+            return JSONResponse({"detail": "invalid body"}, status_code=400)
+        venue = payload.get("venue")
+        token = payload.get("token")
+        if not isinstance(venue, str) or not isinstance(token, str):
+            return JSONResponse({"detail": "invalid body"}, status_code=400)
+
+        from krellbot.run import restored_home
+
+        result = await asyncio.to_thread(
+            restored_home.confirm_with_account, s.home, venue=venue, token=token, transport=s.keys_transport
+        )
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, **result.to_dict()},
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )

@@ -94,6 +94,16 @@ the run holds a position bought before it.
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
+- For [isolated margin replay](margin-replay.md), add `execution.margin`
+  to a single-market pack without a mode, with one immediate-or-cancel
+  market entry. Choose `linear_perpetual`, long or short, or
+  `spot_margin_short`, an integer leverage from 1 to 100,
+  `"collateral": "isolated"` and `"model": "isolated_mark"`. Its only risk
+  rules are the account cap and a percentage stop. It cannot combine with
+  a schedule, the limit model, time exits, take profits, a trailing stop, a
+  grid or a basket. Only its own replay runs it, from Strategies, on
+  recorded contract terms, marks and funding or borrow rates. It cannot be
+  armed or backtested, so it stays inspection-only.
 - For [basket replay](basket-replay.md), add `execution.basket` to a
   rebalance pack with one immediate-or-cancel market entry, choose the
   market that drives its signals and set `model` to `basket_next_open`.

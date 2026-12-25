@@ -86,7 +86,7 @@ def test_settle_only_releases_a_provably_free_venue(tmp_path, entry, keep, monke
     [
         UNREAD,
         None,
-        {**PAPER, "starting_cash": None},
+        {**UNREAD, "mode": "paper", "starting_cash": None},
         *({**PAPER, key: value} for key in ("cap", "starting_cash") for value in ("NaN", "Infinity", "-1", "bad")),
     ],
 )
@@ -192,3 +192,58 @@ def test_unread_market_matches_both_exchange_and_pair(tmp_path):
     assert config.unread_market(cfg, "kraken", "SUIUSD")
     assert not config.unread_market(cfg, "kraken", "ETHUSD")
     assert not config.unread_market(cfg, "coinbase", "SUIUSD")
+
+
+@pytest.mark.parametrize("mode", [{"mode": "paper"}, {}])
+@pytest.mark.parametrize("pair", ["SUIUSD", "ETHUSD"])
+def test_unread_paper_record_names_only_the_market_it_holds(tmp_path, mode, pair):
+    from krellbot.application.paper import PaperService
+
+    before = _store(tmp_path, {**UNREAD, **mode})
+    pack = _write_pack(tmp_path, pack_id="unread-market", pair=pair)
+    result = PaperService(tmp_path).arm(pack, venue="kraken", mode="paper", paper_balance=Decimal(100))
+    assert not result.ok
+    assert result.code == ("already_armed" if pair == "SUIUSD" else "over_reserved")
+    if pair == "SUIUSD":
+        assert "kraken SUIUSD" in result.message
+    assert result.revision_before == result.revision_after
+    assert config.config_path(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "legacy",
+    [
+        {"mode": "paper"},
+        {"mode": "paper", "starting_cash": None},
+        {"mode": "legacy", "starting_cash": "5000", "cap": "10"},
+    ],
+)
+def test_readable_legacy_run_neither_blocks_nor_inflates_the_pool(tmp_path, legacy):
+    from krellbot.execution.reservations import paper_account_cash, reserved_cash
+
+    path = config.config_path(tmp_path)
+    path.write_text(json.dumps({"armed": [PAPER, {"venue": "kraken", "pair": "ETHUSD", **legacy}]}), encoding="utf-8")
+    before = path.read_bytes()
+    assert paper_account_cash(tmp_path) == 100
+    assert reserved_cash(tmp_path) == 60
+    assert not would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal(40))
+    assert would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal("40.01"))
+    assert path.read_bytes() == before
+
+
+def test_legacy_missing_cash_does_not_hide_nonfinite_paper_cap(tmp_path):
+    _store(tmp_path, {**PAPER, "starting_cash": None, "cap": "NaN"})
+    assert would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal(1))
+
+
+def test_unvalidated_market_cannot_displace_cash_refusal(tmp_path):
+    from krellbot.application.paper import PaperService
+
+    before = _store(tmp_path, UNREAD)
+    pack = _write_pack(tmp_path, pack_id="invalid-market")
+    data = json.loads(pack.read_text(encoding="utf-8"))
+    data["markets"] = [None]
+    pack.write_text(json.dumps(data), encoding="utf-8")
+    result = PaperService(tmp_path).arm(pack, venue="kraken", mode="paper", paper_balance=Decimal(100))
+    assert not result.ok and result.code == "over_reserved"
+    assert config.config_path(tmp_path).read_bytes() == before

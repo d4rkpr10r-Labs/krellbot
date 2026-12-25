@@ -14,6 +14,10 @@ const LIMITS = { draft: 24 * MIB, pack: MIB, data: 24 * MIB };
 // The route's own words for a file over its limit.
 const TOO_LARGE = "Each experiment file can hold at most 24 MiB, and a pack at most 1 MiB.";
 const NOT_TEXT = "Choose a JSON file saved as UTF-8 text.";
+// A spot pack's candles can also be the dataset CSV Research saved. The workstation knows it by its first line.
+const CANDLE_FILES = ".json,application/json,.csv,text/csv";
+const NOT_CANDLE_TEXT = "Choose a JSON or CSV file saved as UTF-8 text.";
+const CSV_MARKET = "Krellbot can't tell which market or timeframe a CSV holds: it uses the pack's.";
 const UNREADABLE = "Krellbot could not read that file. Choose it again.";
 const NO_FILES = "Choose the pack and the data files.";
 const UNAVAILABLE = "The answer could not be checked, so nothing is shown. Try again.";
@@ -182,7 +186,7 @@ function hex(digest: ArrayBuffer): string {
 }
 
 /** The file's exact bytes as text, with their SHA-256, or the words that say why not. */
-async function readFile(file: File, limit: number): Promise<Read | string> {
+async function readFile(file: File, limit: number, notText = NOT_TEXT): Promise<Read | string> {
   if (file.size > limit) return TOO_LARGE;
   let bytes: ArrayBuffer;
   try {
@@ -195,7 +199,7 @@ async function readFile(file: File, limit: number): Promise<Read | string> {
     // A byte order mark stays in the text, so the workstation reads the file's exact bytes.
     text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
-    return NOT_TEXT;
+    return notText;
   }
   return { sha256: hex(await crypto.subtle.digest("SHA-256", bytes)), text };
 }
@@ -301,9 +305,15 @@ function Overview({ draft, sha256, label }: { draft: Draft; sha256: string; labe
   );
 }
 
-type FileFieldProps = { label: string; hint?: string; input: RefObject<HTMLInputElement | null>; onChange: () => void };
+type FileFieldProps = {
+  label: string;
+  hint?: string;
+  accept?: string;
+  input: RefObject<HTMLInputElement | null>;
+  onChange: () => void;
+};
 
-function FileField({ label, hint, input, onChange }: FileFieldProps) {
+function FileField({ label, hint, accept = ".json,application/json", input, onChange }: FileFieldProps) {
   const id = useId();
   return (
     <div className="kbot-research__field">
@@ -315,7 +325,7 @@ function FileField({ label, hint, input, onChange }: FileFieldProps) {
         ref={input}
         className="kbot-research__input"
         type="file"
-        accept=".json,application/json"
+        accept={accept}
         aria-describedby={hint ? id + "-hint" : undefined}
         onChange={onChange}
       />
@@ -328,9 +338,9 @@ function FileField({ label, hint, input, onChange }: FileFieldProps) {
   );
 }
 
-async function chosen(field: RefObject<HTMLInputElement | null>, limit: number): Promise<Read | string> {
+async function chosen(field: RefObject<HTMLInputElement | null>, limit: number, notText?: string): Promise<Read | string> {
   const file = field.current?.files?.[0];
-  return file ? readFile(file, limit) : NO_FILES;
+  return file ? readFile(file, limit, notText) : NO_FILES;
 }
 
 function MakeDraft({ panel }: { panel: Panel }) {
@@ -368,7 +378,8 @@ function MakeDraft({ panel }: { panel: Panel }) {
           return;
         }
         // The files the controls hold now, read once.
-        const files = [await chosen(pack, LIMITS.pack), await chosen(data, LIMITS.data)];
+        const notText = source === "spot" ? NOT_CANDLE_TEXT : NOT_TEXT;
+        const files = [await chosen(pack, LIMITS.pack), await chosen(data, LIMITS.data, notText)];
         if (commands.late(token)) return;
         const problem = files.find((file): file is string => typeof file === "string");
         if (problem) {
@@ -453,9 +464,12 @@ function MakeDraft({ panel }: { panel: Panel }) {
             label="Data file"
             input={data}
             onChange={clear}
+            accept={source === "spot" ? CANDLE_FILES : undefined}
             hint={
               source === "spot"
-                ? "A krellbot.candles.v1 file: one row per bar, with no gaps, for one of the pack's markets."
+                ? "A krellbot.candles.v1 file: one row per bar, with no gaps, for one of the pack's markets. If the pack" +
+                  " lists one market, the dataset CSV Research saved for it at the pack's timeframe works too. " +
+                  CSV_MARKET
                 : "A prediction recording. The contract runs without a queue assumption."
             }
           />
@@ -660,7 +674,8 @@ function CheckDraft({ panel }: { panel: Panel }) {
       // The bytes read above, so the verdict is for the draft whose overview is shown.
       let body: Record<string, string> = { document: read.file.text };
       if (!read.draft.embedded) {
-        const files = [await chosen(pack, LIMITS.pack), await chosen(data, LIMITS.data)];
+        const notText = read.draft.kind === "spot" ? NOT_CANDLE_TEXT : NOT_TEXT;
+        const files = [await chosen(pack, LIMITS.pack), await chosen(data, LIMITS.data, notText)];
         if (commands.late(token)) return;
         const problem = files.find((file): file is string => typeof file === "string");
         if (problem) {
@@ -725,7 +740,19 @@ function CheckDraft({ panel }: { panel: Panel }) {
           {!read.draft.embedded && (
             <>
               <FileField label="Original pack file" input={pack} onChange={clearResult} />
-              <FileField label="Original data file" input={data} onChange={clearResult} />
+              <FileField
+                label="Original data file"
+                input={data}
+                onChange={clearResult}
+                accept={read.draft.kind === "spot" ? CANDLE_FILES : undefined}
+                hint={
+                  read.draft.kind === "spot"
+                    ? "The bars the draft was made from: a krellbot.candles.v1 file, or the dataset CSV Research saved" +
+                      " if the pack lists one market and the draft was made at the pack's timeframe. " +
+                      CSV_MARKET
+                    : undefined
+                }
+              />
             </>
           )}
           <button

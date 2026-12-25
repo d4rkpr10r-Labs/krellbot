@@ -18,8 +18,9 @@ See also: [Pack format](pack-format.md).
 | Limit buys or a time exit | The same plan with limit entries and `limit_model`, or `time_exit_bars` | Scheduled paper in Run |
 | Grid ladder | A 1.1 plan with `execution.grid` | [Grid replay](grid-replay.md) in Strategies |
 | Basket rebalance | A 1.1 plan with `execution.basket` | [Basket replay](basket-replay.md) only |
+| Isolated short or perpetual | A 1.1 plan with `execution.margin` | [Margin replay](margin-replay.md) only |
 
-Run cannot open a grid or basket plan, and Research backtests no 1.1 plan. A
+Run cannot open a grid, basket or margin plan, and Research backtests no 1.1 plan. A
 replay starts from the recording's cash and places no paper orders. A 1.1 plan
 that validates but fits no row, such as a scheduled limit without
 `limit_model`, is inspection only: Strategies says so after validation, and Run

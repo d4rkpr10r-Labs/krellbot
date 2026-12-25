@@ -4705,10 +4705,13 @@ function BatchPanel({
 const SWEEP_TITLE = "Parameter and cost sweep";
 const SWEEP_SUMMARY = "Backtest · simulated · every trial on record";
 const SWEEP_NOTE =
-  "Runs every value the strategy's pack declares under parameters, at each cost scenario, " +
-  `one trial at a time: at most ${RESEARCH_SWEEP_MAX_TRIALS} trials and 15 minutes. The dataset, window, ` +
+  "Runs every value the strategy's pack declares under parameters, at each cost scenario: " +
+  `at most ${RESEARCH_SWEEP_MAX_TRIALS} trials and 15 minutes. The dataset, window, ` +
   "market and holdout come from the setup. The best trial is picked on the setup's window only; " +
-  "a locked holdout is then scored once, for that trial, and recorded as a reveal.";
+  "a locked holdout is then scored once, for that trial, and recorded as a reveal. " +
+  "With more than one research worker, trials can run in separate processes. A completed sweep's results are the same, " +
+  "unless its dataset or holdout lock changes while it runs. A holdout declared in the setup makes every trial run " +
+  "one at a time.";
 const SWEEP_BASIS = "Backtest, simulated: never market performance.";
 const SWEEP_SEARCH_NOTE =
   "Runs only a budget of the declared variants, chosen one at a time from the development results " +
@@ -5182,7 +5185,7 @@ function parseOptionalIntegerField(raw: string, errorText: string): OptionalInte
 /**
  * Parameter and cost sweep (F24, KRELL-SIGNAL-20261010), behind Advanced. One
  * research.sweep job runs every variant of the pack's declared parameters at
- * each cost scenario, one trial at a time, records every trial, picks the
+ * each cost scenario, records every trial in the planned order, picks the
  * best by the chosen receipt metric on the setup's window only, and scores a
  * locked holdout once for it. Every figure is a simulated backtest.
  */

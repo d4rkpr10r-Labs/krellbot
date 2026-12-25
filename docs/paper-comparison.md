@@ -316,3 +316,97 @@ then the larger job id, so of two jobs created in one second the larger
 id is read, before and after a restart. The job's fills and costs files
 are each read once, bounded, and nothing is written. The newest-1,000
 view carries neither field.
+
+## Strategy review log
+
+`GET /api/v1/paper/strategy-review?venue=coinbase&pair=ETH-USD` reads
+the review of the paper run armed on that market, or answers 404
+`no_paper_arm` when none is armed there. A read-only Tailscale session
+can read it.
+
+The review puts what was expected beside what was observed, under
+`evidence`. Expected is the summary of the linked research run's newest
+stored job: its first and last day (`from`, `to`), trade count, total
+return, maximum drawdown, and whether it used the replayed dataset
+(`same_dataset`). The **Backtest** lane shows that job only when the run
+used the replayed dataset; the review shows it either way and marks
+which. When that job cannot be read, `expected` and `receipt_sha256` are
+null and `expected_reason` gives the lane's reason: `no_research_run`,
+`no_stored_trace` (for example a run only a batch holds), `unverified` or
+`unreadable`. The screen then says unknown. `run_id` names the linked run
+whenever a stored record of it recomputes from its inputs, and is null
+otherwise. Observed is the comparison's six counts since the arm,
+unknown bars included, and its window. The two cover different bars and
+measure different things. No statistical test is applied. `review_key`
+is the digest of this evidence with the arm (`arm_id`, `armed_at_ts`, the
+pack file's digest), the canonical pack digest and the replayed dataset's
+digest.
+
+When the comparison cannot run, `status` is `unavailable`, `evidence`
+and `review_key` are null, and `unavailable` gives the comparison's own
+`code`, `message` and `refusal_code`, for example `no_ticks_since_arm`
+or `no_covering_dataset`. The history is still shown.
+
+`POST /api/v1/paper/strategy-review` records one decision. It takes JSON
+with exactly `venue`, `pair`, `review_key`, `decision` (`keep`,
+`pause_entries` or `retire`) and `reason`, at most 8192 bytes. It keeps
+the loopback, session, origin and CSRF checks of other writes, before the
+body is read, and a read-only Tailscale session cannot use it. Recording
+needs evidence: while the comparison cannot run, a decision is refused
+with the comparison's reason. A decision on an unknown backtest is
+recorded with its `expected_reason`. The reason is one line of 1 to 600
+characters, trimmed. Line breaks, tabs, control characters, direction
+marks and other hidden formatting characters are refused (400
+`invalid_review_reason`); spaces that do not break, soft hyphens and the
+joiners inside emoji are kept. A reason that looks like a private key or
+a `kb_live_` license key is refused, and no error repeats the reason. The
+evidence is recomputed first. If its key is not the one sent, because of
+a new tick, another backtest, another arm or a changed pack, the answer
+is 409 `review_changed` or the comparison's reason and nothing is
+written: read the review again. While another decision is being written
+the answer is 409 `review_busy`. A computer clock outside the dates the
+log can read back answers 409 `review_clock_invalid`. The last decision
+sent again on the same evidence adds nothing (`appended` is false).
+
+A decision is only a record. It does not pause, stop, arm or change the
+paper run. To act on one, use **Pause new buys** (`paper.pause_entries`)
+or **Stop paper run** (`paper.disarm`), which `commands` names.
+
+Each decision is one line of
+`strategy-reviews/<venue>-<pair>-<canonical pack sha256>.jsonl` in the
+home, appended and flushed to disk under `run/strategy-review.lock`, not
+the venue's tick lock, so a tick never waits for a decision. A line holds
+its time, decision, reason, `review_key` and the evidence above, so the
+history shows what the comparison said when each decision was made. The
+digest comes from the armed pack file. Arming the same pack bytes again
+keeps the same log. If the pack file is edited after the arm, its history
+cannot be found (`history_problem` code `review_revision_unknown`) until
+the file is put back as it was armed. Times come from the computer's
+clock: after the clock is set back, a later line can show an earlier
+time, and the lines stay in the order they were recorded.
+
+`history_status` says how the log read:
+
+- `complete`: every line read back. A last line cut off before its
+  newline was never confirmed. It is not shown, and the next decision
+  drops it.
+- `damaged`: some lines do not read back. The lines that do are shown,
+  and `history_problem` counts the others.
+- `unreadable`: the log is not a plain file, is reached through a link,
+  or is over 4 MiB. No history is shown.
+- `full`: less than 16 KiB is left before 4 MiB. The history is shown.
+
+In the last three cases a decision answers 409 with the same code as
+`history_problem` (`review_log_damaged`, `review_log_unreadable` or
+`review_log_full`), and Krellbot leaves the file as it is. To start a
+new log by hand, move what `history_problem.path` names somewhere else,
+for example out of the Krellbot home. The path is relative to the home:
+the log, or the `strategy-reviews` folder itself when that is a link.
+Nothing is deleted. The moved copy keeps every line, including any that
+did not read back, but the review no longer shows them. The next
+decision starts a new log.
+
+The log is private plain text, readable only by its owner where the
+system allows. A home backup copies it with the rest of the home.
+Diagnostics, the journal and the pack export never carry it. Keep
+credentials and other secrets out of the reason.

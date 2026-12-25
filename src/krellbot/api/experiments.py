@@ -2,9 +2,10 @@
 
 Three loopback routes behind the state-change gate call `experiment_verifier` and `experiment_transfer`. Each takes
 one flat JSON object of text fields. The body's size is bounded while it arrives, its shape before it is parsed,
-and each field's size before that field is parsed. One command runs at a time, in a worker thread, and keeps its
-place until the thread ends, whatever happens to its request. Answers use fixed words, never exception text or
-anything that was sent, and are never cached.
+and each field's size before that field is parsed. A spot experiment's data can be the CSV Research saves instead
+of JSON (ADR 0716). One command runs at a time, in a worker thread, and keeps its place until the thread ends,
+whatever happens to its request. Answers use fixed words, never exception text or anything that was sent, and are
+never cached.
 
 Nothing is written to the home. Export records as `record` does: only a spot pack meets the home's holdout lock, and
 only under the locked pack's id. A copy under another id and every event pack are not checked. Inspect runs nothing.
@@ -24,7 +25,7 @@ from starlette.requests import ClientDisconnect
 
 from krellbot.api.predictions import _until_set
 from krellbot.application import experiment_transfer as transfer
-from krellbot.application.experiment_verifier import ExperimentRefused, record, verify
+from krellbot.application.experiment_verifier import ExperimentRefused, csv_attachment, record, verify
 from krellbot.pack.formats import pack_format
 from krellbot.research import experiment_manifest as manifest
 
@@ -53,6 +54,9 @@ _OTHER_PACK = {
     "spot": ("event_contract", "This is a prediction pack, not a spot pack."),
     "event": ("spot", "This is a spot pack, not a prediction pack."),
 }
+# A Research CSV starts with its first column's name, which no JSON text can. A byte order mark before it still
+# makes it a CSV, so the CSV's own check refuses it in its own words.
+_CSV_STARTS = ("ts_ms", "\ufeffts_ms")
 _SHAPES = {
     "export": tuple(_EXPORTS.values()),
     "inspect": (frozenset({"document"}),),
@@ -97,6 +101,11 @@ _PUBLIC_MESSAGES = frozenset(
         "Unsupported experiment pack.",
         "Invalid experiment data.",
         "Invalid experiment candle.",
+        (
+            "Use the CSV exactly as Research saved it: its first line ts_ms,open,high,low,close,volume, then one row"
+            " per bar, each ending in a line break."
+        ),
+        "A CSV names no market, so its pack must list exactly one. Use a krellbot.candles.v1 file with this pack.",
         "Invalid experiment settings.",
         "Invalid spot settings.",
         "Experiment needs more work than v1 allows.",
@@ -197,6 +206,13 @@ def _parsed(text: str):
         raise _Refusal(*_INVALID_FILE) from None
 
 
+def _data(pack, text: str):
+    """The data for ``pack``: a spot pack's Research CSV, read as the attachment it stands for, or one JSON file."""
+    if pack_format(pack) == "spot" and text.startswith(_CSV_STARTS):
+        return csv_attachment(pack, text)
+    return _parsed(text)
+
+
 def _basis_points(text: str) -> int:
     if not (text.isascii() and text.isdigit() and len(text) <= 5):
         raise ValueError("Invalid spot settings.")
@@ -222,7 +238,8 @@ def _export(home, raw: bytes) -> JSONResponse:
             pack, data = transfer.sample()
             body = record(home, pack, data, starting_cash=_REHEARSAL_CASH, costs=dict(_REHEARSAL_COSTS))
         else:
-            pack, data = _parsed(fields["pack"]), _parsed(fields["data"])
+            pack = _parsed(fields["pack"])
+            data = _data(pack, fields["data"]) if source == "spot" else _parsed(fields["data"])
             if pack_format(pack) == _OTHER_PACK[source][0]:
                 raise _Refusal(400, "invalid_experiment", _OTHER_PACK[source][1])
             if source == "event":
@@ -265,7 +282,10 @@ def _verify(home, raw: bytes) -> JSONResponse:
     try:
         fields = _fields(raw, "verify")
         document = fields["document"].encode("utf-8")
-        files = {"pack": _parsed(fields["pack"]), "data": _parsed(fields["data"])} if "pack" in fields else {}
+        files = {}
+        if "pack" in fields:
+            pack = _parsed(fields["pack"])
+            files = {"pack": pack, "data": _data(pack, fields["data"])}
         body, data = transfer.attach(document, **files)
         result = verify(home, body, data)
     except _Refusal as refusal:

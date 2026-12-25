@@ -55,3 +55,62 @@ change, rewrite that file, then review the diff and the sentences above:
 ```sh
 uv run python -m tests.test_eth_stop_example_matches_the_engine
 ```
+
+## Starter example runs
+
+In the first-run wizard or Workspace's starter chooser, choose **See an
+example run** on a starter. Every starter the catalogue ships has one:
+Dual moving average, Mean reversion and Range breakout. Opening one
+makes no API request and changes no strategy, paper run, balance, order
+or setting, nor the market or starter you choose. The first one you
+open loads its code from the local app.
+
+All three use the same 84 synthetic hourly SUI/USD candles for Kraken,
+the starters' own market, whatever market you choose for your run. They
+are not market data, a forecast or a result. They were made up so that
+each starter makes one gain and one loss: the exit rule sells one trade
+at a gain and a stop sells the other at a loss. The totals do not show
+which starter is better. Bars count from 0.
+
+The trade-off is buy size, the share of the balance each buy may spend,
+fees included. Choose 5%, 10% or the starter's own share to see the
+simulation saved for it. Choosing one recalculates nothing. The trades
+fall on the same bars at every size: a bigger share gains more on the
+trade that rises and loses more on the one that falls. **Reset buy
+size** returns to the starter's own share. Each run ends with no SUI
+and this cash, in USD after fees:
+
+| Starter | 5% | 10% | Own share |
+| --- | --- | --- | --- |
+| Dual moving average | 999.77 | 999.44 | 997.83 at 25% |
+| Mean reversion | 997.85 | 995.62 | 990.95 at 20% |
+| Range breakout | 1,004.72 | 1,009.39 | 1,018.60 at 20% |
+
+Bar 82 opens at 20.20, below the Dual moving average and Mean reversion
+stops, so each sells at that open, less slippage: 20.1899000. The Range
+breakout stop, 24.72411698893721075, sells on bar 80 at that price, less
+slippage. A stop price is never a guaranteed fill. Each simulation
+fills at the next bar's open, starts with 1,000 USD and pays the 0.40%
+Kraken paper fee and 0.05% slippage on each fill. Executable size is
+unknown. The example does not pick a best size.
+
+The example's file loads only when you open one. In the chooser a run
+shows only for the starter rules it used: the browser compares a digest
+of the card's pack with the one saved with the run. If the file cannot
+load, its contents no longer fit the example's sentences or the rules
+differ, the example says it is unavailable and shows no numbers.
+
+## Keep the starter examples true
+
+`tests/test_starter_run_examples_match_the_engine.py` runs every starter
+the catalogue lists at each buy size through the backtest engine and the
+trade list Research shows, on synthetic candles it builds in code. It
+keeps only what the example shows or checks and fails when
+`frontend/src/features/onboarding/starterRuns.json` differs, so a
+changed engine answer, a changed starter or a starter added without an
+example fails there. After an intended change, rewrite that file, then
+review the diff and the sentences above:
+
+```sh
+uv run python -m tests.test_starter_run_examples_match_the_engine
+```

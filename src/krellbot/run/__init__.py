@@ -65,9 +65,12 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import functools
 import hashlib
+import http.client
 import json
 import os
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
@@ -122,6 +125,7 @@ from krellbot.venues.base import OrderOutcome, OrderRef, PairRules, ProtectiveSt
 from krellbot.venues.paper import SLIPPAGE_BPS, InsufficientQuoteCash, PaperVenue
 
 from . import daily_loss as kb_daily_loss
+from . import restored_home as kb_restored_home
 from .lock import TickLock
 
 # Tick ``intent_refused`` code when journal history for an arm cannot be attributed.
@@ -435,7 +439,11 @@ def arm_pack(
     if mode == "live":
         gate_result = live_gate.check_live_send(home, venue=venue, pair=pair)
         if not gate_result.ok:
-            if gate_result.code in (live_gate.CODE_PAPER_ONLY_RELEASE, live_gate.CODE_LIVE_READ_ONLY):
+            if gate_result.code in (
+                live_gate.CODE_PAPER_ONLY_RELEASE,
+                live_gate.CODE_LIVE_READ_ONLY,
+                live_gate.CODE_RESTORE_UNCONFIRMED,
+            ):
                 print(f"live refused: {gate_result.message}", flush=True)
             elif gate_result.code == live_gate.CODE_LIVE_DISABLED:
                 print("live is off; set KRELLBOT_ENABLE_LIVE=1 to arm a live pack", flush=True)
@@ -1063,6 +1071,9 @@ def tick(
         )
         snap = venue_obj.snapshot()
         obligations_view = kb_obligations.read_obligations(home)
+        # A restored home's hold on this venue (``run.restored_home``), read
+        # once for its live arms. Paper arms never read it.
+        restore_hold = live_gate.restore_hold(home, venue) if any(a.mode == "live" for a in armed_for_venue) else None
         snap_balances = _snapshot_balances(snap)
         all_orders = _snapshot_orders(snap)
         orders_unread = _snapshot_unread(snap)
@@ -1167,6 +1178,7 @@ def tick(
             # tick's own snapshot) is a decrease the journal has not recorded
             # yet. It is recorded below with its fill ids, exactly once.
             arm_fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], armed.pair)
+            _journal_live_fills(home, venue, arm_fills, journal, now, mode)
             stop_fills = _stop_fill_rows(home, identity, arm_fills)
             stop_fill_ids = [row["id"] for row in stop_fills]
             stop_fill_qty = sum((Decimal(row["qty"]) for row in stop_fills), Decimal(0))
@@ -1330,6 +1342,39 @@ def tick(
                     "checked again next tick",
                     flush=True,
                 )
+            # A restored home holds its live arm until the person confirms it:
+            # no entry, and until the venue's answer agrees with the restored
+            # records, no exit, stop repair or stop raise either. Nothing is
+            # cancelled: a stop resting at the venue stays.
+            restore_state: str | None = None
+            if armed.mode == "live" and restore_hold is not None:
+                held_by_restore = kb_restored_home.tick_hold(
+                    home,
+                    restore_hold,
+                    armed,
+                    venue_obj=venue_obj,
+                    current=journal_qty,
+                    venue_base=venue_base,
+                    snap_orders=snap_orders,
+                    # With no candle the arm's own coids are not all known.
+                    own=functools.partial(_own_order_coids, home, armed, venue, identity, candles, obligations_view)
+                    if candles
+                    else None,
+                    view=obligations_view,
+                    journal_ambiguous=ownership.ambiguous,
+                    records_settled=not (
+                        exits_held or attribution_held or ownership.ambiguous or cancel_state is not None
+                    ),
+                    now=now,
+                )
+                restore_state = held_by_restore.state
+                pack_intent_refused.setdefault(armed.pack_id, held_by_restore.code)
+                if held_by_restore.holds_exits:
+                    exits_held = True
+                    attribution_held = True
+                    print(f"exits held: {held_by_restore.message}", flush=True)
+                else:
+                    print(f"entries held: {held_by_restore.message}", flush=True)
             ambiguous = (
                 ownership.ambiguous
                 or bool(pair_unresolved)
@@ -1349,14 +1394,12 @@ def tick(
             else:
                 recognized = _recognized_open_qty(armed, venue, candles, snap_orders)
                 owned = min(venue_base, max(journal_qty, recognized))
-            resting = next(
-                (
-                    o.stop_price
-                    for o in snap_orders
-                    if getattr(o, "pair", None) == armed.pair and getattr(o, "stop_price", None) is not None
-                ),
-                None,
-            )
+            stops = [
+                o
+                for o in snap_orders
+                if getattr(o, "pair", None) == armed.pair and getattr(o, "stop_price", None) is not None
+            ]
+            resting = stops[0].stop_price if stops else None
             if armed.mode == "live":
                 _record_live_state(home, venue, owned=owned, resting=resting)
 
@@ -1380,19 +1423,56 @@ def tick(
             # On a bar the pack exits, its own exit below sells what it owns. A
             # stop rested first would only be cancelled again, and one that
             # triggered at once would be a second sale of the same units.
-            needs_repair = (
-                owned > Decimal(0)
-                and resting is None
-                and latest is not None
-                and not exits_held
-                and target.reason != "exit"
-            )
-            if needs_repair and orders_unread:
+            can_repair = owned > Decimal(0) and latest is not None and not exits_held and target.reason != "exit"
+            repair_unread = orders_unread
+            repair_hold = None
+            if armed.mode == "live" and stops and can_repair:
+                from krellbot.venues.kraken import KrakenVenue, RepairIdentityError
+
+                try:
+                    own = _own_order_coids(home, armed, venue, identity, candles, obligations_view)
+                    own.update(_committed_order_coids(home, identity))
+                    protection = _repair_stops(venue_obj, armed.pair, stops, own)
+                    # Kraken Balance includes units reserved for open sells.
+                    # Never try a full repair (or its fallback sale) against them.
+                    if not protection and isinstance(venue_obj, KrakenVenue) and not repair_unread:
+                        held = Decimal(0)
+                        for order in stops:
+                            if order.side != "sell":
+                                continue
+                            filled = order.filled_qty if order.filled_qty is not None else Decimal(0)
+                            if not order.qty.is_finite() or not filled.is_finite() or not 0 <= filled <= order.qty:
+                                raise _RepairHold("reserved_stop_quantity_unknown")
+                            held += order.qty - filled
+                        if held > venue_base - owned:
+                            can_repair = False
+                            repair_hold = "stop_coins_reserved"
+                            pack_intent_refused.setdefault(armed.pack_id, OWNERSHIP_AMBIGUOUS)
+                            print(
+                                "stop repair held: another stop reserves coins this run needs. Check remaining sell quantities and available balance at Kraken.",
+                                flush=True,
+                            )
+                    stops = protection
+                except (InstrumentMetadataError, OSError, RuntimeError, ValueError, http.client.HTTPException) as exc:
+                    repair_hold = (
+                        str(exc)
+                        if isinstance(exc, (_RepairHold, RepairIdentityError)) and str(exc) in _REPAIR_MESSAGES
+                        else "stop_lookup_failed"
+                    )
+                    # A child whose parent we could not read might already
+                    # protect this position. Never replace it on uncertainty.
+                    stops = []
+                    repair_unread = True
+            needs_repair = can_repair and not stops
+            if needs_repair and repair_unread:
                 # An order the snapshot could not read may be the arm's stop,
                 # and a second stop could sell the same units twice.
                 pack_intent_refused.setdefault(armed.pack_id, OPEN_ORDERS_UNREAD)
-                print("stop repair held: the venue listed an open order it could not read", flush=True)
-            if needs_repair and not orders_unread:
+                # Preserve the existing broad refusal for consumers. The
+                # specific reason travels on the same tick as its message.
+                repair_hold = repair_hold or OPEN_ORDERS_UNREAD
+                print(f"stop repair held: {_REPAIR_MESSAGES[repair_hold]}", flush=True)
+            if needs_repair and not repair_unread:
                 stop_refused = False
                 if not callable(getattr(venue_obj, "place_stop", None)):
                     # This adapter cannot rest a stop on its own. No stop intent
@@ -1573,7 +1653,12 @@ def tick(
             entries_suppressed = (
                 not paper_actions.transition(paper_actions.spot_state(armed), "buy", frozen=kill_engaged)
                 if armed.mode == "paper"
-                else armed.entries_paused or kill_engaged or armed.closed_by_operator_at is not None
+                else (
+                    armed.entries_paused
+                    or kill_engaged
+                    or armed.closed_by_operator_at is not None
+                    or restore_state is not None
+                )
             )
             # The daily-loss gate holds new entries only: it is checked last,
             # below, and the exit and stop paths never read it.
@@ -1929,6 +2014,7 @@ def tick(
                                     modeled_px = fill_context[entry_coid_for_signal]["modeled_px"]
                                 elif entry_state == "already_sent":
                                     snap_dedup = venue_obj.snapshot()
+                                    _journal_live_fills(home, venue, snap_dedup.recent_fills or [], journal, now, mode)
                                     dedup_fill = next(
                                         (f for f in (snap_dedup.recent_fills or []) if f.coid == entry_coid_for_signal),
                                         None,
@@ -2096,11 +2182,14 @@ def tick(
                         exit_sell = None
                     else:
                         sellable, after, executed = cleared
+                        after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], armed.pair)
+                        _journal_live_fills(home, venue, after_fills, journal, now, mode)
                         sale = _stop_sold_since_cancel(
                             home,
                             identity,
                             arm_fills,
-                            *_fills_named_as(venue_obj, after.recent_fills or [], armed.pair),
+                            after_fills,
+                            after_unresolved,
                             executed=executed,
                             baseline=baseline,
                             requested=_stop_sizes(snap_orders, armed.pair),
@@ -2306,6 +2395,8 @@ def tick(
                     "no_double_order": bool(ensure_stop_entry),
                     "metadata_refusal": metadata_refusal,
                     "intent_refused": pack_intent_refused.get(armed.pack_id),
+                    **({"restore_hold": restore_state} if restore_state is not None else {}),
+                    **({"stop_repair_hold": repair_hold} if repair_hold else {}),
                     **trace_extra,
                     **entry_skipped,
                 },
@@ -2801,6 +2892,10 @@ _CLOSE_MESSAGES = {
         "This home was restored, and live runs on this venue send nothing until the kill switch is released. "
         "Nothing was sent."
     ),
+    "restore_unmatched": (
+        "This home was restored, and the exchange does not agree with the restored records for this run, "
+        "so nothing is sold. Compare them in Operations. Nothing was sent."
+    ),
     "tick_running": "A tick for this venue is running. Try again in a moment.",
     "obligations_unavailable": "Unresolved orders cannot be read right now. Nothing was sent.",
     "obligation_open": (
@@ -2942,6 +3037,8 @@ def _close_gate(
     venue's whole tick. The kill switch alone does not: ``check_live_tick``
     lets exits run under it. Any other gate refusal of the arm is returned
     with the gate's code (``live_disabled_paper_only_release`` in this build).
+    A restored home's hold refuses until the venue agreed with the arm's
+    records (``run.restored_home``), as it holds the tick's exits.
     """
     if armed.mode != "live":
         return None
@@ -2956,6 +3053,8 @@ def _close_gate(
     result = live_gate.check_live_tick(home, venue=venue, pair=armed.pair, entries_paused=armed.entries_paused)
     if not result.ok:
         return ClosePositionResult(code=result.code, mode="live", gate_message=result.message)
+    if kb_restored_home.close_refused(home, armed):
+        return ClosePositionResult(code=kb_restored_home.CODE_UNMATCHED, mode="live")
     return None
 
 
@@ -3054,6 +3153,7 @@ def _close_locked(
 
         base, _quote = balance_assets(pair, (base, _quote), _snapshot_balances(snap))
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
+    _journal_live_fills(home, venue, fills, kb_journal.append, now, mode)
     debited_rows = _stop_fill_rows(home, identity, fills)
     stop_fill_qty = sum((Decimal(row["qty"]) for row in debited_rows), Decimal(0))
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
@@ -3111,6 +3211,7 @@ def _close_locked(
         sellable, after, executed = cancelled
 
         after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], pair)
+        _journal_live_fills(home, venue, after_fills, kb_journal.append, now, mode)
         sale = _stop_sold_since_cancel(
             home,
             identity,
@@ -3193,7 +3294,8 @@ def _close_locked(
             home=home,
             mode=mode,
             venue=venue,
-            identity=_intent_identity(armed, bar_ts),
+            # Persist the reason before dispatch in case the Close tick is lost.
+            identity={**_intent_identity(armed, bar_ts), **({"operator_close": True} if tracked else {})},
             coid=coid,
             body=body,
             venue_obj=venue_obj,
@@ -3421,6 +3523,51 @@ def _cancel_own_stops(
     if not isinstance(executed, dict):
         return STOP_CANCEL_FAILED
     return (*_sellable_after(after, base=base, owned=owned, external=external), executed)
+
+
+class _RepairHold(RuntimeError):
+    """A known reason to hold this repair."""
+
+
+_REPAIR_MESSAGES = {
+    OPEN_ORDERS_UNREAD: "the venue listed an open order it could not read. Check open orders at the exchange.",
+    "stop_lookup_failed": "the stop lookup failed. Check the order and its parent at the exchange.",
+    "stop_owner_unknown": "this stop may belong to another run. Please compare the exchange order with the run history.",
+    "legacy_stop_reference": "an older Kraken reference cannot identify the run. Check the order history at Kraken.",
+    "stop_disappeared": "a stop disappeared during the check. Check recent fills at the exchange.",
+    "stop_client_id_unknown": "a stop has no usable client ID. Check the order details at the exchange.",
+    "stop_side_unknown": "a stop's side is unclear. Check whether it buys or sells at the exchange.",
+    "reserved_stop_quantity_unknown": "the reserved quantity is unclear. Check the stop's remaining size at the exchange.",
+}
+
+
+def _repair_stops(venue_obj: Any, pair: str, stops: list, own: set[str]) -> list:
+    """Which sell stops in the snapshot protect this arm? Never cancel a manual stop."""
+    from krellbot.venues.coinbase import STOP_COID_SUFFIX, CoinbaseVenue
+    from krellbot.venues.kraken import KrakenVenue, resolve_repair_stops
+
+    if isinstance(venue_obj, CoinbaseVenue):
+        own = own | {client + STOP_COID_SUFFIX for client in own}
+    elif not isinstance(venue_obj, KrakenVenue):
+        return stops
+
+    sells = [order for order in stops if order.side == "sell"]
+    linked = [order for order in sells if order.coid in own]
+    if linked:
+        return linked
+    if isinstance(venue_obj, KrakenVenue):
+        linked = resolve_repair_stops(venue_obj, pair, sells, own)
+        if linked:
+            return linked
+    elif any(not order.coid.strip() or order.coid == "None" for order in sells):
+        raise _RepairHold("stop_client_id_unknown")
+    if any(order.side not in {"buy", "sell"} for order in stops):
+        raise _RepairHold("stop_side_unknown")
+    # A restored home may predate both the journal and the Outbox intent.
+    # An unfamiliar bot-shaped id is neither proof of protection nor manual.
+    if any(re.fullmatch(r"[0-9a-f]{18}(?:_stop)?", order.coid.strip()) for order in sells):
+        raise _RepairHold("stop_owner_unknown")
+    return []
 
 
 def _stop_orders_for(venue_obj: Any, orders: list, pair: str) -> list | None:
@@ -3772,6 +3919,94 @@ def _adapter_matches(venue_obj: Any, mode: str, *, scheduled: bool) -> bool:
     return isinstance(declared, str) and declared == mode
 
 
+def _journal_live_fills(home: Path, venue: str, fills: list, journal, now: float, mode: str | None) -> None:
+    """Record executions separately from quantity debits, including after settlement.
+
+    Acknowledgements aren't fills. Join only venue-linked orders to durable
+    live intents. The same snapshot may return on a later bar or restart.
+    """
+    if mode != "live":
+        return
+    linked = {}
+    # Consume existing attribution only. A second AssetPairs lookup here
+    # could mask the failure that must hold an exit on this tick.
+    for fill in fills:
+        coid = getattr(fill, "order_coid", None)
+        if isinstance(coid, str) and coid and not getattr(fill, "order_unknown", False):
+            linked.setdefault(coid, []).append(fill)
+    path = home / "ops.sqlite"
+    if not linked or not path.exists():
+        return
+    try:
+        rows = OperationalStore(path).read_ledger()
+    except (StoreError, sqlite3.Error, OSError):
+        return  # Never prevent a protective exit. A later snapshot can recover.
+    seen = set()
+    closes = set()
+    for record in kb_journal.read_records_lenient(home):
+        detail = record.get("detail")
+        if record.get("venue") != venue or not isinstance(detail, dict) or detail.get("mode") != "live":
+            continue
+        if record.get("kind") == "tick" and isinstance(detail.get("close_coid"), str):
+            closes.add(detail["close_coid"])
+        if record.get("kind") == "live_fill":
+            key = tuple(detail.get(k) for k in ("pair", "order_coid", "side", "fill_id"))
+            if all(isinstance(v, str) for v in key):
+                seen.add(key)
+    for _, kind, payload in rows:
+        if kind != "outbox":
+            continue
+        try:
+            row = json.loads(payload)
+            if not isinstance(row, dict) or row.get("mode") != "live" or row.get("venue") != venue:
+                continue
+            coid = row["coid"]
+            if coid not in linked:
+                continue
+            body = json.loads(row["body"])
+            pack, pair, intent = body["pack_id"], body["pair"], body["kind"]
+            bar = int(body["bar_ts"])
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+            continue
+        if not all(isinstance(v, str) and v for v in (pack, pair)) or intent not in ("entry", "exit", "stop"):
+            continue
+        for fill in linked[coid]:
+            if fill.pair != pair or not isinstance(fill.id, str) or not fill.id.strip():
+                continue
+            if fill.side == "sell":
+                is_close = body.get("operator_close") is True or coid in closes
+                action = "stop" if intent != "exit" else "close" if is_close else "exit"
+            elif fill.side == "buy" and intent == "entry":
+                action = "entry"
+            else:
+                continue
+            key = (pair, coid, fill.side, fill.id)
+            if key in seen:
+                continue
+            fee = getattr(fill, "fee", None)
+            detail = {
+                "mode": "live",
+                "pair": pair,
+                "intent": action,
+                "order_coid": coid,
+                "fill_id": fill.id,
+                "side": fill.side,
+                "ts_ms": fill.ts_ms,
+                "price": str(fill.price),
+                "qty": str(fill.qty),
+                "fee": str(fee) if fee is not None else None,
+                "fee_asset": getattr(fill, "fee_asset", None),
+            }
+            try:
+                journal(
+                    {"ts": int(now), "kind": "live_fill", "venue": venue, "pack": pack, "bar_ts": bar, "detail": detail}
+                )
+            except OSError:
+                print("live fill journal unavailable", flush=True)
+                return
+            seen.add(key)
+
+
 def _resolve_obligations(
     home: Path,
     *,
@@ -3816,6 +4051,8 @@ def _resolve_obligations(
     the arm (``_unexplained_stops``). Returns each repaired stop's outcome
     looked up in this pass, by coid.
     """
+    if not paper_intents_only:
+        _journal_live_fills(home, venue, getattr(snap, "recent_fills", None) or [], journal, now, mode)
     seen: dict[str, OrderOutcome] = {}
     view = kb_obligations.read_obligations(home)
     if not view.available:
@@ -3875,6 +4112,8 @@ def _resolve_obligations(
         stop_resting = outcome.status == "open" and intent.kind == "stop" and outcome.authoritative
         needs_accounting = outcome.status in ("filled", "partial") or stop_resting
         fills = _intent_fills(venue_obj, snap, intent) if intent.kind == "stop" else []
+        if fills:
+            _journal_live_fills(home, venue, fills, journal, now, mode)
         if needs_accounting and not _account_intent(
             home, intent, outcome, venue=venue, journal=journal, now=now, fills=fills
         ):
