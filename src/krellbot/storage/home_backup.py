@@ -323,7 +323,7 @@ def _fence_restored_home(home: Path, *, now: int) -> None:
     Restored archives must not resume live sends. The operator releases
     entry pause and the kill switch explicitly before anything can place.
     """
-    from krellbot.application.live_gate import engage_kill
+    from krellbot.application.live_gate import engage_restore_fence
     from krellbot.config import load_config, save_config
 
     cfg = load_config(home)
@@ -334,11 +334,7 @@ def _fence_restored_home(home: Path, *, now: int) -> None:
             changed = True
     if changed:
         save_config(home, cfg)
-    engage_kill(
-        home,
-        reason="home restored; release entries pause and kill switch before live sends",
-        now=int(now),
-    )
+    engage_restore_fence(home, now=int(now))
 
 
 def restore(archive: Path, home: Path) -> dict:

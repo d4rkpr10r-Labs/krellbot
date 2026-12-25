@@ -63,7 +63,7 @@ function adapt(raw: RawSummary): DraftSummary {
       ? stateRaw
       : "draft";
   return {
-    ...([1.1, 2, 3].includes(raw.pack?.schema_version as number) ? { runnable: raw.runnable === true } : {}),
+    ...(raw.pack?.schema_version === 1.1 ? { runnable: raw.runnable === true } : {}),
     revision_id: String(raw.revision_id ?? ""),
     state,
     pack: (raw.pack ?? {}) as Pack,

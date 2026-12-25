@@ -43,12 +43,31 @@ export function observationAge(stamp: number | undefined, now: number): string {
   return Math.floor(seconds / 86400) + " days old";
 }
 
+/** What the entry freeze means for a run's next entry check. */
+export type EntryGate = "open" | "frozen" | "dropped" | "unknown";
+type FreezeView = { state?: { generation: number | null; engaged: boolean }; stale: boolean } | null;
+
+/**
+ * Mirror the run engine: it refuses entries while frozen and drops a saved
+ * decision whose freeze generation is not the current one, even after a release.
+ */
+export function entryGate(freeze: FreezeView, signal?: { freeze_generation?: number | null }): EntryGate {
+  const state = freeze?.state;
+  if (!freeze || !state || freeze.stale) return "unknown";
+  if (state.engaged) return "frozen";
+  if (state.generation === null) return "unknown";
+  return signal && signal.freeze_generation !== state.generation ? "dropped" : "open";
+}
+
 /** A single check can ask for two books. The second must be later, never simultaneous. */
 export function forecastWindow(
   now: number, expiry: number, next: number | null, retained?: number, maxAge = coverage.events.kalshi.max_age_ms,
+  gate: EntryGate = "open",
 ): string {
   if (!Number.isSafeInteger(expiry)) return "Forecast expiry unknown.";
   if (now >= expiry) return "Forecast expired. No new entry.";
+  if (gate === "frozen") return "Entries are frozen. Checks make no entry while the freeze lasts.";
+  if (gate === "dropped") return "A freeze dropped the saved decision. The next check makes no entry.";
   if (next === null || next <= now) return "Time for a later book is unknown.";
   if (retained !== undefined && (!Number.isSafeInteger(retained) || retained <= 0 || retained > now)) {
     return "Retained signal age unknown.";
@@ -56,7 +75,7 @@ export function forecastWindow(
   // A retained decision can use the first fresh observation in this check.
   const reusable = retained !== undefined && next <= retained + maxAge;
   const earliestBook = reusable ? next : next + 1;
-  if (earliestBook >= expiry) return "The estimated check is too late for a later book before forecast expiry.";
+  if (earliestBook >= expiry) return "The estimated hourly check is too late for a later book before forecast expiry.";
   if (retained !== undefined && !reusable) {
     return "The retained signal expires before this check. A new decision needs fresh quotes.";
   }
