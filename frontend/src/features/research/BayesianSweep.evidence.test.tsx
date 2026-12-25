@@ -7,10 +7,12 @@ import atOwnCosts from "./bayesianSearchCostAnswers.json";
  * A Bayesian search's result is shown only when it agrees with itself
  * (ADR 0712). BayesianSweep.test.tsx pins how the reader checks the search's
  * record, figures and holdout entry; these tests pin what it checks of the
- * trials beyond that: each trial runs at its own cost scenario's costs,
- * names a trial id no other trial names, and keeps a development run record
- * that never asked to confirm or recorded a reveal; and the best is chosen at
- * the first cost scenario, the one whose scores steer the search.
+ * trials and views beyond that: each trial is listed, and its run ran, at
+ * its own cost scenario's costs, names a trial id no other trial names, and
+ * keeps a run record that never asked to confirm or recorded a reveal; the
+ * best is chosen at the first cost scenario, the one whose scores steer the
+ * search, with its neighbours at its scenario; and each cost scenario's best
+ * is at that scenario, beside that scenario's own costs.
  *
  * Every answer is the server's own: bayesianSearchAnswers.json for each way a
  * search ends, at two explicit cost scenarios, and bayesianSearchCostAnswers.json
@@ -49,6 +51,10 @@ describe("Bayesian search: the trials agree with the search", () => {
     expect(read("default_costs")?.cost_scenarios).toEqual([{ index: 0, fee_bps: null, slippage_bps: null }]);
     expect(read("default_costs")?.trials.map((t) => [t.fee_bps, t.slippage_bps])).toEqual(Array(3).fill([null, null]));
     expect(read("fee_only")?.trials.map((t) => [t.fee_bps, t.slippage_bps])).toEqual(Array(3).fill([10, null]));
+    // Where the scenario names no cost, a run names the engine's default it ran at.
+    const ran = (name: string) => ANSWERS[name].sweep.trials.map((t: Wire) => [t.run.inputs.fee_bps, t.run.inputs.slippage_bps]);
+    expect(ran("default_costs")).toEqual(Array(3).fill([40, 5]));
+    expect(ran("fee_only")).toEqual(Array(3).fill([10, 5]));
   });
 
   it("reads trial run records saved without a request echo", () => {
@@ -80,6 +86,34 @@ describe("Bayesian search: the trials agree with the search", () => {
       s.trials[0].run.holdout_reveal = { recorded: false, count: null, revealed_at: null, tf: null };
     }],
     ["a best chosen at another cost scenario than the first", "complete", (s) => (s.selection.cost_scenario = 1)],
+    ["a run at another fee than its cost scenario names", "complete", (s) => (s.trials[0].run.inputs.fee_bps = 25)],
+    ["a run at another slippage than its cost scenario names", "complete", (s) => {
+      s.trials[3].run.inputs.slippage_bps = 5;
+    }],
+    ["a cancelled trial's run at another fee than its cost scenario names", "cancelled_mid_proposal", (s) => {
+      s.trials[2].run.inputs.fee_bps = 40;
+    }],
+    ["a run at another fee than a fee-only scenario names", "fee_only", (s) => (s.trials[1].run.inputs.fee_bps = 40)],
+    ["a best at the second cost scenario", "complete", (s) => {
+      s.best = structuredClone(s.best_by_cost_scenario[1].best);
+      s.neighbours = [];
+    }],
+    ["a neighbour at another cost scenario than the best", "complete", (s) => {
+      s.neighbours[0].lower = { ...s.neighbours[0].lower, trial_id: "t06", cost_scenario: 1 };
+    }],
+    ["a neighbour beside no best", "complete", (s) => {
+      s.best = null;
+      s.best_by_cost_scenario[0].best = null;
+    }],
+    ["a cost scenario's best listed at other costs than the scenario", "complete", (s) => {
+      s.best_by_cost_scenario[1].fee_bps = 5;
+    }],
+    ["a cost scenario's best at another scenario", "complete", (s) => {
+      s.best_by_cost_scenario[1].best = structuredClone(s.best_by_cost_scenario[0].best);
+    }],
+    ["a best listed for a cost scenario the search does not have", "default_costs", (s) => {
+      s.best_by_cost_scenario.push({ index: 1, fee_bps: 0, slippage_bps: 0, best: null });
+    }],
   ])("refuses %s (%s answer)", (_name, name, change) => {
     expect(read(name)).not.toBeNull();
     expect(read(name, change)).toBeNull();
