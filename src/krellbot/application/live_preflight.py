@@ -31,7 +31,10 @@ Contract:
 
 from __future__ import annotations
 
+import http.client
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Protocol
 
 from krellbot.application.distribution_venues import QUALIFIED_LIVE_VENUES
@@ -132,6 +135,7 @@ class PreflightResult:
     stored_mode: str | None = None
     balances: dict[str, Any] | None = None
     permissions: dict[str, bool] | None = None
+    order_checked: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -141,6 +145,8 @@ class PreflightResult:
             "message": self.message,
             "effect": self.effect,
         }
+        if self.order_checked is not None:
+            out["order_checked"] = self.order_checked
         if self.account_id is not None:
             out["account_id"] = self.account_id
         if self.revision_id is not None:
@@ -161,6 +167,8 @@ def evaluate(
     mode: str | None,
     transport: LiveTransport,
     stored_mode: str | None = None,
+    read_pack: Callable[[str], dict | None] | None = None,
+    read_bars: Callable | None = None,
 ) -> PreflightResult:
     """Run a sandbox-only live preflight against ``transport``.
 
@@ -283,11 +291,49 @@ def evaluate(
             permissions=perms.to_dict(),
         )
 
+    order_checked = None
+    message = "sandbox preflight ok"
+    if read_pack is not None and isinstance(transport, VenueBackedPreflightTransport):
+        try:
+            pack = read_pack(revision_id)
+            order_checked = pack is not None
+            if pack is None:
+                message = "Account checks passed. Order not checked. Select a runnable strategy revision."
+            else:
+                message = transport.check_entry(pack, balances, read_bars)
+        except (
+            PreflightTransportError,
+            http.client.HTTPException,
+            IndexError,
+            AttributeError,
+            ArithmeticError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            KeyError,
+        ) as exc:
+            return PreflightResult(
+                schema_version=SCHEMA_VERSION,
+                code=CODE_PREFLIGHT_BLOCKED,
+                ok=False,
+                message=exc.message
+                if isinstance(exc, PreflightBlockedError)
+                else "The exchange could not confirm this order. No order was placed.",
+                effect="refused",
+                account_id=account_id,
+                revision_id=revision_id,
+                stored_mode=stored_mode,
+                permissions=perms.to_dict(),
+                balances=balances,
+            )
+
     return PreflightResult(
         schema_version=SCHEMA_VERSION,
         code=CODE_OK,
         ok=True,
-        message="sandbox preflight ok",
+        message=message,
+        order_checked=order_checked,
         effect="unchanged",
         account_id=account_id,
         revision_id=revision_id,
@@ -334,6 +380,72 @@ class VenueBackedPreflightTransport:
     account: str
     _venue: Any
 
+    def check_entry(self, pack: dict, balances: dict, read_bars: Callable | None) -> str:
+        """Use the tick's first-entry sizing and stop rule, without arming or sending."""
+        from krellbot import run
+        from krellbot.pack.evaluate import stop_price
+        from krellbot.venues.base import VenueRejectedError
+        from krellbot.venues.coinbase import CoinbaseVenue
+        from krellbot.venues.kraken import KrakenVenue, balance_assets
+
+        terms = run.arm_terms_from_pack(pack, venue=self.account, mode="live")
+        if isinstance(terms, int) or read_bars is None:
+            raise PreflightBlockedError("This strategy cannot run on the selected exchange.")
+        pair = terms.pair
+        bars = list(read_bars(self.account, pair, pack["timeframe"]))
+        stop = stop_price(pack, bars)
+        if stop is None or stop <= 0:
+            raise PreflightBlockedError("There are not enough closed bars to price the protective stop.")
+        close = Decimal(str(bars[-1].close))
+        if not close.is_finite() or close <= stop:
+            raise PreflightBlockedError("The protective stop must be below the last close.")
+        funds = {asset: Decimal(str(amount)) for asset, amount in balances.items()}
+        base, quote = run._base_quote(pair)
+        if isinstance(self._venue, KrakenVenue):
+            _, quote = balance_assets(pair, (base, quote), funds)
+        cash = funds.get(quote, Decimal(0))
+        if not cash.is_finite() or cash <= 0:
+            raise PreflightBlockedError("No available quote balance for this order.")
+        rules = self._venue.rules(pair)
+        qty = run._fundable_entry_qty(
+            cash * terms.cap / 100, close_price=close, rules=rules, fee_bps=run._fee_bps_for_venue(self.account)
+        )
+        if qty <= 0 or qty < rules.ordermin or qty * close < rules.costmin:
+            raise PreflightBlockedError("The first buy is below the exchange minimum.")
+        if isinstance(self._venue, KrakenVenue):
+            client = run.coid_for(
+                pack_id=terms.pack_id,
+                pack_version=terms.pack_version,
+                venue=self.account,
+                pair=pair,
+                bar_ts=int(bars[-1].ts_ms),
+                intent="entry",
+            )
+            try:
+                reply = self._venue.validate_entry_with_stop(client, qty, stop, pair=pair)
+            except VenueRejectedError as exc:
+                reasons = {
+                    "insufficient_funds": "Kraken reports there is not enough available cash for this buy.",
+                    "order_minimum_not_met": "The buy is below Kraken’s order minimum.",
+                    "invalid_nonce": "Kraken rejected the request number. Check the computer clock.",
+                }
+                raise PreflightBlockedError(reasons.get(exc.code, "Kraken refused the order check.")) from None
+            result = reply.get("result") if isinstance(reply, dict) and reply.get("error") == [] else None
+            description = result.get("descr") if isinstance(result, dict) and not result.get("txid") else None
+            order = description.get("order") if isinstance(description, dict) else None
+            if not isinstance(order, str) or not order.strip():
+                raise PreflightBlockedError("Kraken did not confirm the order check.")
+            return "Kraken accepts this order at the current size, including its stop. No order was placed."
+        if isinstance(self._venue, CoinbaseVenue):
+            reply = self._venue.preview_entry(qty, pair=pair, rules=rules)
+            if isinstance(reply, dict) and reply.get("errs") == ["PREVIEW_INSUFFICIENT_FUND"]:
+                raise PreflightBlockedError("Coinbase reports there is not enough available cash for this buy.")
+            preview = reply.get("preview_id") if isinstance(reply, dict) else None
+            if not isinstance(preview, str) or not preview.strip() or reply.get("errs") != []:
+                raise PreflightBlockedError("Coinbase did not confirm the buy preview.")
+            return "Coinbase accepts this order at the current size. Only the buy was checked. The stop depends on the fill. No order was placed."
+        raise PreflightBlockedError("This exchange has no order preview.")
+
     def send(self, *args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("VenueBackedPreflightTransport.send is never invoked by live.preflight")
 
@@ -360,14 +472,14 @@ class VenueBackedPreflightTransport:
                     code=CODE_KEY_WITHDRAW_CAPABLE,
                 ) from None
             raise PreflightBlockedError("key permissions refuse live preflight") from None
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        except (http.client.HTTPException, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             raise PreflightUnreachableError("venue unreachable; cannot verify permissions") from None
         return PreflightPermissions(can_trade=bool(perms.can_trade), can_withdraw=bool(perms.can_withdraw))
 
     def balances(self) -> dict[str, Any]:
         try:
             truth = self._venue.snapshot()
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        except (http.client.HTTPException, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             raise PreflightUnreachableError("venue unreachable; cannot read balances") from None
         out: dict[str, Any] = {}
         for bal in getattr(truth, "balances", ()) or ():

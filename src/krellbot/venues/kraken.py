@@ -1426,7 +1426,7 @@ class KrakenVenue:
     def _private(self, endpoint: str, form: dict[str, str], *, order_send: bool = False) -> Any:
         """POST one private call; ``order_send`` marks the call that places an order.
 
-        Only an order send turns a documented refusal into ``VenueRejectedError``.
+        Only an order send or validation turns a documented refusal into ``VenueRejectedError``.
         """
         for _attempt in range(3):
             payload = self._send_once(endpoint, form)
@@ -1437,7 +1437,8 @@ class KrakenVenue:
                     continue
                 if any("Permission" in str(item) or "Invalid key" in str(item) for item in err):
                     raise _PermissionDenied("kraken permission denied")
-                code = _documented_refusal(err) if order_send else None
+                validating = endpoint == ADD_ORDER and form.get("validate") == "true"
+                code = _documented_refusal(err) if order_send or validating else None
                 if code is not None:
                     raise VenueRejectedError("kraken", code)
                 raise RuntimeError(f"kraken {endpoint} rejected the request")

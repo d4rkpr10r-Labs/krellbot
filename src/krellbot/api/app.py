@@ -1952,7 +1952,32 @@ def create_app(
             ):
                 return JSONResponse({"detail": "invalid body"}, status_code=400)
             stored_mode = _stored_deployment_mode(s.home)
+
+            def preflight_pack(revision: str) -> dict | None:
+                from krellbot.application.live_preflight import PreflightBlockedError
+
+                # Only a canonical draft ID can enter the filesystem reader.
+                # Older account checks use a free-form label instead.
+                if len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision):
+                    return None
+                try:
+                    return _draft_service(s).pack_for_arm(revision)[1]
+                except (RevisionNotFound, DraftNotRunnable):
+                    raise PreflightBlockedError(
+                        "Select a saved, validated strategy revision to check this order."
+                    ) from None
+
+            def preflight_bars(exchange: str, pair: str, timeframe: str):
+                from krellbot.data.scheduled_venues import fetch_public_candles
+                from krellbot.data.spot_public import public_transport_for
+
+                return fetch_public_candles(
+                    exchange, pair, timeframe, public_transport_for(exchange), include_forming=False
+                )
+
             result = live_preflight_evaluate(
+                read_pack=preflight_pack,
+                read_bars=preflight_bars,
                 account_id=account_id,
                 revision_id=revision_id,
                 mode=mode,
