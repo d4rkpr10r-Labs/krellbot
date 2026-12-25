@@ -5,7 +5,6 @@ import {
   memo,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -102,10 +101,9 @@ import {
   formatQuantity,
   roundHalfEven,
 } from "../../components/format/decimalFormat";
-import { ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
+import { msToUtcFieldValue, ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
 import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
-import { sameDocument, scoredWindow, windowDocument } from "./windowExport";
 import { operatorTrigger, TRIGGER_KIND_WORDS } from "../strategies/explainPack";
 import { PreviewChip } from "../../shell/PreviewChip";
 import "./ResearchView.signal.css";
@@ -225,9 +223,8 @@ const RESEARCH_EXPORT_RESULT_BUSY_LABEL = "Exporting result\u2026";
 const RESEARCH_EXPORT_RESULT_NEXT_STEP =
   "Try Export result again. If it fails again, reload the page and open this result again.";
 const RESEARCH_EXPORT_WINDOW_BUSY_LABEL = "Exporting window\u2026";
-const RESEARCH_EXPORT_WINDOW_MISMATCH =
-  "The exported window does not match the result on screen, so no file was saved. " +
-  "Reload the page and open this result again.";
+const RESEARCH_EXPORT_WINDOW_UNKNOWN =
+  "This result keeps no readable bar times, so its exact window is unknown. Run the backtest again to export it.";
 const RESEARCH_RUN_BUSY_LABEL = "Running\u2026";
 const SUBMIT_FAILED_COPY =
   "Could not submit research run — check the workstation is running.";
@@ -931,15 +928,6 @@ export function ResearchView({
   const [jobError, setJobError] = useState<
     { code: string; message: string } | null
   >(null);
-  const [exportError, setExportError] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const exportInFlight = useRef(false);
-  const [exportResultStatus, setExportResultStatus] = useState("");
-  // The exact-window export (ADR 0718), beside the canonical one above.
-  const [windowExportError, setWindowExportError] = useState<string | null>(null);
-  const [windowExporting, setWindowExporting] = useState(false);
-  const windowExportInFlight = useRef(false);
-  const [windowExportStatus, setWindowExportStatus] = useState("");
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   // Every result read and every clearing of the result takes the next
@@ -1011,21 +999,9 @@ export function ResearchView({
     setCoverageResult(storedResult);
     setCoverageLoad(null);
   }
-  // An export's outcome belongs to the result it exported. Any change of the
-  // result on screen clears what either export last said, so no other result
-  // is reported as exported; a late answer for a replaced result says nothing.
-  const [exportedResult, setExportedResult] = useState<StoredResult | null>(null);
-  if (exportedResult !== storedResult) {
-    setExportedResult(storedResult);
-    setExportResultStatus("");
-    setWindowExportStatus("");
-    setWindowExportError(null);
-  }
-  const resultOnScreen = useRef<StoredResult | null>(storedResult);
-  // Before any later task can run, so an export settling after a new result shows is never its.
-  useLayoutEffect(() => {
-    resultOnScreen.current = storedResult;
-  }, [storedResult]);
+  // Export result and the exact-window export (ADR 0718), each kept with the result it exports.
+  const resultExport = useResultExport(storedResult);
+  const windowExport = useResultExport(storedResult);
 
   useEffect(() => {
     setMarkets([]);
@@ -1118,7 +1094,6 @@ export function ResearchView({
     setSubmitFailed(false);
     setLoadError(null);
     setCancelError(null);
-    setExportError(null);
     void client.getResult(id).then((result) => {
       if (current && liveJobIdRef.current === id && result !== null) showResult(read, result);
     }, (err: unknown) => {
@@ -1270,7 +1245,6 @@ export function ResearchView({
     }
     setSubmitError(null);
     setJobError(null);
-    setExportError(null);
     clearResult();
     try {
       const request: Parameters<ResearchClient["submitRun"]>[0] = {
@@ -1589,89 +1563,34 @@ export function ResearchView({
     setCoverageLoad((prev) => (prev !== null && prev.token === token ? { token, load } : prev));
   };
 
-  const handleExport = async (): Promise<void> => {
+  const handleExport = (): void => {
     if (!jobId) {
       return;
     }
-    const exported = storedResult;
-    setExportError(null);
-    setExportResultStatus("");
-    exportInFlight.current = true;
-    setExporting(true);
-    try {
-      const response = await client.getResultDownload(jobId);
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `research-receipt-${jobId}.json`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(url);
-      // Complete only once the file is handed to the browser, for the result still on screen.
-      if (resultOnScreen.current === exported) {
-        setExportResultStatus("Export complete");
-      }
-    } catch (err) {
-      setExportError(
-        err instanceof Error ? err.message : "export failed",
-      );
-    } finally {
-      exportInFlight.current = false;
-      setExporting(false);
-    }
+    void resultExport.start(
+      () => client.getResultDownload(jobId),
+      `research-receipt-${jobId}.json`,
+      (err) => (err instanceof Error ? err.message : "export failed"),
+    );
   };
 
-  // The loaded result's receipt with the exact bars its run scored (ADR 0718).
-  // The server reads the window from the job's own records; the file is handed
-  // over only when it says what the screen does.
+  // The loaded result's receipt with the exact bars its run scored (ADR 0718),
+  // which the server reads from the job's own records.
   const exactWindow = storedResult ? scoredWindow(storedResult) : null;
-  const exactWindowNote = useId();
-  const handleWindowExport = async (): Promise<void> => {
-    const exported = storedResult;
-    const scored = exported ? scoredWindow(exported) : null;
-    if (!jobId || exported === null || scored === null || client.getWindowDownload === undefined) {
+  const handleWindowExport = (): void => {
+    const download = client.getWindowDownload?.bind(client);
+    if (!jobId || exactWindow === null || download === undefined) {
       return;
     }
-    const fail = (message: string): void => {
-      if (resultOnScreen.current === exported) {
-        setWindowExportError(message);
-      }
-    };
-    setWindowExportError(null);
-    setWindowExportStatus("");
-    windowExportInFlight.current = true;
-    setWindowExporting(true);
-    try {
-      const response = await client.getWindowDownload(jobId);
-      const blob = await response.blob();
-      if (!sameDocument(await blob.text(), windowDocument(exported, scored))) {
-        fail(RESEARCH_EXPORT_WINDOW_MISMATCH);
-        return;
-      }
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `research-window-${jobId}.json`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(url);
-      if (resultOnScreen.current === exported) {
-        setWindowExportStatus("Export complete");
-      }
-    } catch (err) {
-      fail(
+    void windowExport.start(
+      () => download(jobId),
+      `research-window-${jobId}.json`,
+      (err) =>
         err instanceof WindowExportRefused
           ? err.message
           : `Export failed (${err instanceof Error ? err.message : "export failed"}). ` +
-              "Try Export exact window again. If it fails again, reload the page and open this result again.",
-      );
-    } finally {
-      windowExportInFlight.current = false;
-      setWindowExporting(false);
-    }
+            "Try Export exact window again. If it fails again, reload the page and open this result again.",
+    );
   };
 
   // The raw disclosure must always match the immutable loaded result.
@@ -2352,15 +2271,12 @@ export function ResearchView({
           type="button"
           className="kbot-research__action"
           data-testid="research-export-result"
-          aria-busy={exporting}
+          aria-busy={resultExport.busy}
           aria-keyshortcuts="Enter Space"
-          disabled={exporting}
-          onClick={() => {
-            if (exportInFlight.current) return;
-            void handleExport();
-          }}
+          disabled={resultExport.busy}
+          onClick={handleExport}
         >
-          {exporting ? RESEARCH_EXPORT_RESULT_BUSY_LABEL : "Export result"}
+          {resultExport.busy ? RESEARCH_EXPORT_RESULT_BUSY_LABEL : "Export result"}
         </button>
       ) : null}
       {storedResult ? (
@@ -2369,72 +2285,67 @@ export function ResearchView({
           data-testid="research-export-result-busy-status"
           aria-live="polite"
         >
-          {exporting ? RESEARCH_EXPORT_RESULT_BUSY_LABEL : exportError ? "Export failed" : exportResultStatus}
+          {exportStatus(resultExport, RESEARCH_EXPORT_RESULT_BUSY_LABEL)}
         </p>
       ) : null}
-      {exportError ? (
+      {resultExport.error !== null ? (
         <p
           className="kbot-research__error"
           role="alert"
           data-testid="research-export-error"
         >
-          {exportError}
+          {resultExport.error}
         </p>
       ) : null}
-      {exportError ? (
+      {resultExport.error !== null ? (
         <p className="kbot-research__hint" data-testid="research-export-next-step">
           {RESEARCH_EXPORT_RESULT_NEXT_STEP}
         </p>
       ) : null}
       {storedResult && client.getWindowDownload !== undefined ? (
-        <button
-          type="button"
-          className="kbot-research__action"
-          data-testid="research-export-window"
-          aria-busy={windowExporting}
-          aria-describedby={exactWindowNote}
-          aria-keyshortcuts="Enter Space"
-          disabled={windowExporting || exactWindow === null}
-          onClick={() => {
-            if (windowExportInFlight.current) return;
-            void handleWindowExport();
-          }}
-        >
-          {windowExporting ? RESEARCH_EXPORT_WINDOW_BUSY_LABEL : "Export exact window"}
-        </button>
+        <>
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-export-window"
+            aria-busy={windowExport.busy}
+            aria-describedby="kbot-research-export-window-range"
+            aria-keyshortcuts="Enter Space"
+            disabled={windowExport.busy || exactWindow === null}
+            onClick={handleWindowExport}
+          >
+            {windowExport.busy ? RESEARCH_EXPORT_WINDOW_BUSY_LABEL : "Export exact window"}
+          </button>
+          <p
+            className="kbot-research__hint"
+            id="kbot-research-export-window-range"
+            data-testid="research-export-window-range"
+          >
+            {exactWindow === null ? (
+              RESEARCH_EXPORT_WINDOW_UNKNOWN
+            ) : (
+              <>
+                Exact window (UTC): first bar opens <UtcBarOpen ms={exactWindow.fromMs} />, last bar opens{" "}
+                <UtcBarOpen ms={exactWindow.toMs} />.
+              </>
+            )}
+          </p>
+          <p
+            className="kbot-research__status"
+            data-testid="research-export-window-status"
+            aria-live="polite"
+          >
+            {exportStatus(windowExport, RESEARCH_EXPORT_WINDOW_BUSY_LABEL)}
+          </p>
+        </>
       ) : null}
-      {storedResult && client.getWindowDownload !== undefined ? (
-        <p className="kbot-research__hint" id={exactWindowNote} data-testid="research-export-window-range">
-          {exactWindow === null ? (
-            "Exact window unavailable for this result."
-          ) : (
-            <>
-              Exact window: first bar opens <BarOpen ms={exactWindow.fromMs} />, last bar opens{" "}
-              <BarOpen ms={exactWindow.toMs} />.
-            </>
-          )}
-        </p>
-      ) : null}
-      {storedResult && client.getWindowDownload !== undefined ? (
-        <p
-          className="kbot-research__status"
-          data-testid="research-export-window-status"
-          aria-live="polite"
-        >
-          {windowExporting
-            ? RESEARCH_EXPORT_WINDOW_BUSY_LABEL
-            : windowExportError
-              ? "Export failed"
-              : windowExportStatus}
-        </p>
-      ) : null}
-      {windowExportError ? (
+      {windowExport.error !== null ? (
         <p
           className="kbot-research__error"
           role="alert"
           data-testid="research-export-window-error"
         >
-          {windowExportError}
+          {windowExport.error}
         </p>
       ) : null}
       {/* issue282: an automatic result-read error describes the current
@@ -3610,18 +3521,66 @@ function buildRiskCells(risk: ResearchAnalytics["risk"]): MetricCell[] {
 }
 
 /**
- * A scored bar's open as plain local words, with seconds when it is not on a
- * whole minute, and its exact UTC stamp kept. Plain words leave out the epoch
- * itself, which a fixture's first bar can be, so that one reads as its stamp.
+ * An export button's state for the result on screen. A run belongs to the
+ * result it exports: once another result shows, it neither keeps the button
+ * busy nor reports, though its file, named by its job, is still handed over.
+ * A run is complete only once its file is handed to the browser.
  */
-function BarOpen({ ms }: { ms: number }): JSX.Element {
-  const iso = new Date(ms).toISOString();
-  const shown = plainTime(ms, { seconds: ms % 60_000 !== 0 });
-  return (
-    <time dateTime={iso} title={iso}>
-      {shown.iso === null ? iso : shown.text}
-    </time>
-  );
+function useResultExport(storedResult: StoredResult | null) {
+  const [run, setRun] = useState<{ result: StoredResult; busy: boolean; error: string | null } | null>(null);
+  // Set before any await, so a second activation before React commits is ignored.
+  const inFlight = useRef<StoredResult | null>(null);
+  const shown = run !== null && run.result === storedResult ? run : null;
+  const start = async (
+    download: () => Promise<Response>,
+    name: string,
+    failure: (err: unknown) => string,
+  ): Promise<void> => {
+    const exported = storedResult;
+    if (exported === null || inFlight.current === exported) return;
+    inFlight.current = exported;
+    setRun({ result: exported, busy: true, error: null });
+    let error: string | null = null;
+    try {
+      const url = URL.createObjectURL(await (await download()).blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      error = failure(err);
+    } finally {
+      if (inFlight.current === exported) inFlight.current = null;
+    }
+    setRun((prev) => (prev?.result === exported ? { result: exported, busy: false, error } : prev));
+  };
+  return { busy: shown?.busy === true, error: shown?.error ?? null, done: shown?.busy === false, start };
+}
+
+function exportStatus(state: { busy: boolean; error: string | null; done: boolean }, busyLabel: string): string {
+  if (state.busy) return busyLabel;
+  if (state.error !== null) return "Export failed";
+  return state.done ? "Export complete" : "";
+}
+
+/** The opens of the first and last bars the loaded result's run scored, which may differ from the form; else `null`. */
+function scoredWindow({ trace }: StoredResult): { fromMs: number; toMs: number } | null {
+  const fromMs: unknown = trace[0]?.bar_ts;
+  const toMs: unknown = trace.at(-1)?.bar_ts;
+  return isBarTime(fromMs) && isBarTime(toMs) && fromMs <= toMs ? { fromMs, toMs } : null;
+}
+
+/** Whole milliseconds a date can hold (a JavaScript Date spans 8.64e15 ms either side of 1970). */
+function isBarTime(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
+}
+
+/** A scored bar's open in UTC, to the minute unless it has seconds, as the From (UTC) and To (UTC) fields take it. */
+function UtcBarOpen({ ms }: { ms: number }): JSX.Element {
+  return <time dateTime={new Date(ms).toISOString()}>{msToUtcFieldValue(ms).replace("T", " ")}</time>;
 }
 
 /** An engine time as plain local words, with the exact UTC stamp kept (M40.9). */

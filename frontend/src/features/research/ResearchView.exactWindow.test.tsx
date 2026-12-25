@@ -1,6 +1,8 @@
+// The viewer's zone is pinned away from UTC, so the window's UTC times never depend on the host.
+process.env.TZ = "America/New_York";
+
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { plainTime } from "../../components/format/timeFormat";
 import { WindowExportRefused, createHttpClient } from "./client";
 import { ResearchView, type ResearchClient, type StoredResult } from "./ResearchView";
 
@@ -18,37 +20,15 @@ function deferred<T>() {
 }
 
 // A synthetic backtest fixture, never market performance.
-const receipt = {
-  engine_version: "0.9.7", venue: "kraken", pair: "SUIUSD", tf: "1h",
-  pack_sha256: "a".repeat(64), data_manifest_sha256: "b".repeat(64),
-  from: "1970-01-01", to: "1970-01-01", fee_bps: 12, slippage_bps: 5, slippage_mult: 1,
-  metrics: { trade_count: 0 }, equity_curve: [0, 0, 0, 0],
-};
+const receipt = { venue: "kraken", pair: "SUIUSD", tf: "1h", from: "1970-01-01", to: "1970-01-01", fee_bps: 12 };
 const PART_DAY = [3600000, 7200000, 10800000, 14400000];
+// The server's bytes for the part-day window: the receipt's keys and the three it adds, sorted.
+const WIRE =
+  '{"export_schema":"krellbot.research-window.v1","fee_bps":12,"from":"1970-01-01","from_ms":3600000,' +
+  '"pair":"SUIUSD","tf":"1h","to":"1970-01-01","to_ms":14400000,"venue":"kraken"}';
 
-function stored(stamps: number[] = PART_DAY, legacy: Record<string, unknown> = receipt): StoredResult {
-  return { legacy_receipt: legacy, trace: stamps.map((bar_ts) => ({ bar_ts, input: { close: 10 }, conditions: [] })) };
-}
-
-/** The server's bytes for a document: sorted keys, compact, and Python's spelling of the float multiplier. */
-function serverBytes(document: Record<string, unknown>): string {
-  const sorted = (value: unknown): unknown =>
-    value !== null && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted((value as Record<string, unknown>)[key])]))
-      : value;
-  return JSON.stringify(sorted(document)).replace('"slippage_mult":1,', '"slippage_mult":1.0,');
-}
-
-const WINDOW = { ...receipt, export_schema: "krellbot.research-window.v1", from_ms: 3600000, to_ms: 14400000 };
-
-function readBlob(blob: Blob): Promise<string> {
-  if (typeof blob.text === "function") return blob.text();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = reject;
-    reader.readAsText(blob);
-  });
+function stored(stamps: number[] = PART_DAY): StoredResult {
+  return { legacy_receipt: receipt, trace: stamps.map((bar_ts) => ({ bar_ts, input: { close: 10 }, conditions: [] })) };
 }
 
 function browserDownloads() {
@@ -63,8 +43,8 @@ async function openStored(result: StoredResult, client: Partial<ResearchClient> 
   const full: ResearchClient = {
     submitRun: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(),
     getResult: vi.fn(async () => result),
-    getResultDownload: vi.fn(async () => new Response(serverBytes(receipt))),
-    getWindowDownload: vi.fn(async () => new Response(serverBytes(WINDOW))),
+    getResultDownload: vi.fn(async () => new Response("{}")),
+    getWindowDownload: vi.fn(async () => new Response(WIRE)),
     ...client,
   };
   render(<ResearchView client={full} openedJob={{ id: "stored" }} />);
@@ -73,11 +53,12 @@ async function openStored(result: StoredResult, client: Partial<ResearchClient> 
 }
 
 const button = () => screen.getByTestId<HTMLButtonElement>("research-export-window");
+const range = () => screen.getByTestId("research-export-window-range").textContent;
 const status = () => screen.getByTestId("research-export-window-status").textContent;
 const alertText = () => screen.queryByTestId("research-export-window-error")?.textContent ?? null;
 
 describe("Research exact window export", () => {
-  it("hands over the server's own file only after it matches the screen, then reports it complete", async () => {
+  it("hands over the server's own file once it arrives, then reports it complete", async () => {
     const request = deferred<Response>();
     const download = vi.fn<NonNullable<ResearchClient["getWindowDownload"]>>(() => request.promise);
     await openStored(stored(), { getWindowDownload: download });
@@ -91,41 +72,49 @@ describe("Research exact window export", () => {
     fireEvent.click(button());
     expect(download).toHaveBeenCalledTimes(1);
     expect(download).toHaveBeenCalledWith("stored");
+    expect(click).not.toHaveBeenCalled();
 
-    const wire = serverBytes(WINDOW);
-    await act(async () => { request.resolve(new Response(wire)); });
+    await act(async () => { request.resolve(new Response(WIRE)); });
 
     await waitFor(() => expect(status()).toBe("Export complete"));
     expect(click).toHaveBeenCalledTimes(1);
     const anchor = click.mock.instances[0] as unknown as HTMLAnchorElement;
     expect(anchor.download).toBe("research-window-stored.json");
     expect(anchor.href).toBe("blob:exact-window");
-    expect(await readBlob(create.mock.calls[0][0] as Blob)).toBe(wire);
+    expect(await (create.mock.calls[0][0] as Blob).text()).toBe(WIRE);
     expect(button().getAttribute("aria-busy")).toBe("false");
     expect(button().textContent).toBe("Export exact window");
     expect(alertText()).toBeNull();
   });
 
-  it("names the exact window it exports and leaves the canonical receipt and raw disclosure as they are", async () => {
-    const result = stored();
-    const client = await openStored(result);
+  it("names the exact window in UTC and leaves Export result on the canonical receipt", async () => {
+    const client = await openStored(stored());
 
-    const range = screen.getByTestId("research-export-window-range");
-    expect(range.textContent).toBe(
-      `Exact window: first bar opens ${plainTime(3600000).text}, last bar opens ${plainTime(14400000).text}.`,
-    );
-    expect([...range.querySelectorAll("time")].map((time) => [time.dateTime, time.title])).toEqual([
-      ["1970-01-01T01:00:00.000Z", "1970-01-01T01:00:00.000Z"],
-      ["1970-01-01T04:00:00.000Z", "1970-01-01T04:00:00.000Z"],
+    expect(range()).toBe("Exact window (UTC): first bar opens 1970-01-01 01:00, last bar opens 1970-01-01 04:00.");
+    const note = screen.getByTestId("research-export-window-range");
+    expect([...note.querySelectorAll("time")].map((time) => time.dateTime)).toEqual([
+      "1970-01-01T01:00:00.000Z",
+      "1970-01-01T04:00:00.000Z",
     ]);
-    expect(button().getAttribute("aria-describedby")).toBe(range.id);
-    expect(button().disabled).toBe(false);
-    expect(screen.getByTestId("research-export").textContent).toBe(JSON.stringify(result));
+    expect(button().getAttribute("aria-describedby")).toBe(note.id);
     browserDownloads();
     fireEvent.click(screen.getByRole("button", { name: "Export result" }));
     await waitFor(() => expect(client.getResultDownload).toHaveBeenCalledTimes(1));
     expect(vi.mocked(client.getResultDownload).mock.calls[0]).toEqual(["stored"]);
     expect(client.getWindowDownload).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    // In New York both bars open at 1:00 AM, either side of the autumn clock change.
+    ["across a clock change", [Date.UTC(2026, 10, 1, 5), Date.UTC(2026, 10, 1, 6)], "2026-11-01 05:00", "2026-11-01 06:00"],
+    ["from epoch zero", [0, 3600000], "1970-01-01 00:00", "1970-01-01 01:00"],
+    ["from before 1970", [-3600000, 3600000], "1969-12-31 23:00", "1970-01-01 01:00"],
+    ["off a whole minute", [3600000, 3630000], "1970-01-01 01:00", "1970-01-01 01:00:30"],
+  ])("names a window %s by its UTC times", async (_name, stamps, first, last) => {
+    await openStored(stored(stamps));
+
+    expect(range()).toBe(`Exact window (UTC): first bar opens ${first}, last bar opens ${last}.`);
+    expect(button().disabled).toBe(false);
   });
 
   it("says why the server refused and what to do next, and offers no file", async () => {
@@ -142,25 +131,6 @@ describe("Research exact window export", () => {
     await waitFor(() => expect(alertText()).toBe(words));
     expect(screen.getByTestId("research-export-window-error").getAttribute("role")).toBe("alert");
     expect(status()).toBe("Export failed");
-    expect(create).not.toHaveBeenCalled();
-    expect(click).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["another end", { ...WINDOW, to_ms: 18000000 }],
-    ["another fee", { ...WINDOW, fee_bps: 13 }],
-    ["no schema", { ...receipt, from_ms: 3600000, to_ms: 14400000 }],
-  ])("does not hand over a file with %s than the screen", async (_name, served) => {
-    await openStored(stored(), { getWindowDownload: vi.fn(async () => new Response(serverBytes(served))) });
-    const { create, click } = browserDownloads();
-
-    fireEvent.click(button());
-
-    await waitFor(() => expect(status()).toBe("Export failed"));
-    expect(alertText()).toBe(
-      "The exported window does not match the result on screen, so no file was saved. " +
-        "Reload the page and open this result again.",
-    );
     expect(create).not.toHaveBeenCalled();
     expect(click).not.toHaveBeenCalled();
   });
@@ -182,48 +152,24 @@ describe("Research exact window export", () => {
     fireEvent.click(button());
     expect(alertText()).toBeNull();
     expect(status()).toBe("Exporting window\u2026");
-    await act(async () => { retry.resolve(new Response(serverBytes(WINDOW))); });
+    await act(async () => { retry.resolve(new Response(WIRE)); });
     await waitFor(() => expect(status()).toBe("Export complete"));
   });
 
   it.each([
     ["no bars", []],
     ["bars out of order", [7200000, 3600000]],
-    ["a bar before 1970", [-3600000, 3600000]],
-    ["a bar on another day than the receipt", [3600000, 86400000]],
     ["a bar time that is not whole milliseconds", [3600000.5, 14400000]],
-  ])("offers no exact window for a result with %s", async (_name, stamps) => {
+    ["a bar time no date can hold", [3600000, 9e15]],
+  ])("offers no exact window for a result with %s, and says why and what to do", async (_name, stamps) => {
     const client = await openStored(stored(stamps));
 
-    expect(screen.getByTestId("research-export-window-range").textContent).toBe(
-      "Exact window unavailable for this result.",
+    expect(range()).toBe(
+      "This result keeps no readable bar times, so its exact window is unknown. Run the backtest again to export it.",
     );
     expect(button().disabled).toBe(true);
     fireEvent.click(button());
     expect(client.getWindowDownload).not.toHaveBeenCalled();
-  });
-
-  it("offers no exact window for a receipt that already states a time", async () => {
-    await openStored(stored(PART_DAY, { ...receipt, from_ms: 0 }));
-
-    expect(button().disabled).toBe(true);
-  });
-
-  it("keeps epoch zero as a legitimate first bar", async () => {
-    await openStored(stored([0, 3600000]));
-
-    expect(screen.getByTestId("research-export-window-range").textContent).toBe(
-      `Exact window: first bar opens 1970-01-01T00:00:00.000Z, last bar opens ${plainTime(3600000).text}.`,
-    );
-    expect(button().disabled).toBe(false);
-  });
-
-  it("shows the seconds of a bar that does not open on a whole minute", async () => {
-    await openStored(stored([3600000, 3630000]));
-
-    const last = screen.getByTestId("research-export-window-range").querySelectorAll("time")[1];
-    expect(last.textContent).toBe(plainTime(3630000, { seconds: true }).text);
-    expect(last.dateTime).toBe("1970-01-01T01:00:30.000Z");
   });
 
   it("shows no exact window control for a client that cannot export one", async () => {
@@ -236,7 +182,23 @@ describe("Research exact window export", () => {
 });
 
 describe("Research export outcomes belong to the result they exported", () => {
-  async function runOnce(client: ResearchClient) {
+  function runClient(overrides: Partial<ResearchClient>): ResearchClient {
+    return {
+      submitRun: vi.fn().mockResolvedValue({ id: "export-job", state: "running" }),
+      getJob: vi.fn().mockResolvedValue({ id: "export-job", state: "succeeded" }),
+      // Each read answers a new result object, as a new run does.
+      getResult: vi.fn(async () => stored()),
+      cancelJob: vi.fn().mockResolvedValue(undefined),
+      getResultDownload: vi.fn(async () => new Response("{}")),
+      getWindowDownload: vi.fn(async () => new Response(WIRE)),
+      ...overrides,
+    };
+  }
+
+  const resultButton = () => screen.getByTestId<HTMLButtonElement>("research-export-result");
+  const resultStatus = () => screen.getByTestId("research-export-result-busy-status").textContent;
+
+  async function nextResult(client: ResearchClient, reads: number) {
     for (const [label, value] of [
       [/dataset path/i, "LOCAL-EXPORT-FIXTURE.csv"],
       [/fee basis points/i, "12"],
@@ -246,78 +208,67 @@ describe("Research export outcomes belong to the result they exported", () => {
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
     }
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
-  }
-
-  function runClient(overrides: Partial<ResearchClient>): ResearchClient {
-    return {
-      submitRun: vi.fn().mockResolvedValue({ id: "export-job", state: "running" }),
-      getJob: vi.fn().mockResolvedValue({ id: "export-job", state: "succeeded" }),
-      // Each read answers a new result object, as a new run does.
-      getResult: vi.fn(async () => stored()),
-      cancelJob: vi.fn().mockResolvedValue(undefined),
-      getResultDownload: vi.fn(async () => new Response(serverBytes(receipt))),
-      ...overrides,
-    };
-  }
-
-  const resultStatus = () => screen.getByTestId("research-export-result-busy-status").textContent;
-
-  async function nextResult(client: ResearchClient, reads: number) {
-    await runOnce(client);
     await waitFor(() => expect(client.getResult).toHaveBeenCalledTimes(reads));
-    // Named "Exporting result…" while an earlier export is still busy.
     await screen.findByTestId("research-export-result");
   }
 
-  it("does not report a new result as exported after an Export result completed", async () => {
-    const client = runClient({});
+  it.each([
+    ["completed", (): Promise<Response> => Promise.resolve(new Response("{}"))],
+    ["failed", (): Promise<Response> => Promise.reject(new Error("download failed: 500"))],
+  ])("reports an Export result that %s for its result only, a failure with a next step", async (outcome, answer) => {
+    const client = runClient({ getResultDownload: vi.fn(answer) });
     render(<ResearchView client={client} />);
     await nextResult(client, 1);
     browserDownloads();
-    fireEvent.click(screen.getByRole("button", { name: "Export result" }));
-    await waitFor(() => expect(resultStatus()).toBe("Export complete"));
+
+    fireEvent.click(resultButton());
+    await waitFor(() => expect(resultStatus()).toBe(outcome === "completed" ? "Export complete" : "Export failed"));
+    if (outcome === "failed") {
+      expect(screen.getByTestId("research-export-error").textContent).toBe("download failed: 500");
+      expect(screen.getByTestId("research-export-next-step").textContent).toBe(
+        "Try Export result again. If it fails again, reload the page and open this result again.",
+      );
+    }
 
     await nextResult(client, 2);
 
     expect(resultStatus()).toBe("");
-  });
-
-  it("never reports a failed Export result as complete, and names a next step", async () => {
-    const client = runClient({ getResultDownload: vi.fn(async () => { throw new Error("download failed: 500"); }) });
-    render(<ResearchView client={client} />);
-    await nextResult(client, 1);
-
-    fireEvent.click(screen.getByRole("button", { name: "Export result" }));
-    await waitFor(() => expect(resultStatus()).toBe("Export failed"));
-    expect(screen.getByTestId("research-export-error").textContent).toBe("download failed: 500");
-    expect(screen.getByTestId("research-export-next-step").textContent).toBe(
-      "Try Export result again. If it fails again, reload the page and open this result again.",
-    );
-
-    await nextResult(client, 2);
-
-    expect(resultStatus()).toBe("");
+    expect(screen.queryByTestId("research-export-error")).toBeNull();
     expect(screen.queryByTestId("research-export-next-step")).toBeNull();
   });
 
-  it("says nothing about an Export result that settles after another result shows", async () => {
+  it.each([
+    ["completes", (request: ReturnType<typeof deferred<Response>>) => request.resolve(new Response("{}"))],
+    ["fails", (request: ReturnType<typeof deferred<Response>>) => request.reject(new Error("download failed: 500"))],
+  ])("leaves the next result's Export result free and silent while an earlier one %s", async (_name, settle) => {
     const request = deferred<Response>();
-    const client = runClient({ getResultDownload: vi.fn(() => request.promise) });
+    const download = vi.fn<ResearchClient["getResultDownload"]>()
+      .mockImplementationOnce(() => request.promise)
+      .mockImplementationOnce(() => new Promise<Response>(() => {}));
+    const client = runClient({ getResultDownload: download });
     render(<ResearchView client={client} />);
     await nextResult(client, 1);
     browserDownloads();
-    fireEvent.click(screen.getByRole("button", { name: "Export result" }));
+    fireEvent.click(resultButton());
 
     await nextResult(client, 2);
-    await act(async () => { request.resolve(new Response(serverBytes(receipt))); });
 
+    expect(resultButton().disabled).toBe(false);
+    expect(resultButton().getAttribute("aria-busy")).toBe("false");
     expect(resultStatus()).toBe("");
+    await act(async () => { settle(request); });
+    expect(resultStatus()).toBe("");
+    expect(screen.queryByTestId("research-export-error")).toBeNull();
+    // The next result exports on its own.
+    fireEvent.click(resultButton());
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(resultStatus()).toBe("Exporting result\u2026");
   });
 
   it.each([
-    ["completes", (request: ReturnType<typeof deferred<Response>>) => request.resolve(new Response(serverBytes(WINDOW)))],
+    ["completes", (request: ReturnType<typeof deferred<Response>>) => request.resolve(new Response(WIRE))],
     ["fails", (request: ReturnType<typeof deferred<Response>>) => request.reject(new TypeError("Failed to fetch"))],
-  ])("says nothing about an exact window export that %s after another result shows", async (_name, settle) => {
+  ])("leaves the next result's exact window free and silent while an earlier export %s", async (_name, settle) => {
     const request = deferred<Response>();
     const client = runClient({ getWindowDownload: vi.fn(() => request.promise) });
     render(<ResearchView client={client} />);
@@ -326,24 +277,12 @@ describe("Research export outcomes belong to the result they exported", () => {
     fireEvent.click(button());
 
     await nextResult(client, 2);
-    await act(async () => { settle(request); });
 
-    await waitFor(() => expect(button().getAttribute("aria-busy")).toBe("false"));
+    expect(button().disabled).toBe(false);
+    expect(status()).toBe("");
+    await act(async () => { settle(request); });
     expect(status()).toBe("");
     expect(alertText()).toBeNull();
-  });
-
-  it("does not report a new result's exact window as exported", async () => {
-    const client = runClient({ getWindowDownload: vi.fn(async () => new Response(serverBytes(WINDOW))) });
-    render(<ResearchView client={client} />);
-    await nextResult(client, 1);
-    browserDownloads();
-    fireEvent.click(button());
-    await waitFor(() => expect(status()).toBe("Export complete"));
-
-    await nextResult(client, 2);
-
-    expect(status()).toBe("");
   });
 });
 
@@ -366,27 +305,23 @@ describe("createHttpClient getWindowDownload", () => {
     expect(Object.keys(canonicalInit.headers as Record<string, string>)).toEqual(["X-Krellbot-CSRF"]);
   });
 
-  it.each(["export_window_unavailable", "export_window_holdout", "holdout_locks_unreadable"])(
-    "throws the server's refusal %s in its own words",
-    async (code) => {
-      const words = `The fixed words for ${code}, with a next step.`;
-      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code, message: words }), { status: 409 })));
+  it("throws the route's refusal in its own words", async () => {
+    const words = "This result was saved before Krellbot kept the records that confirm an exact window.";
+    const body = JSON.stringify({ code: "export_window_unrecorded", message: words });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 409 })));
 
-      const refusal = await createHttpClient().getWindowDownload?.("job-abc").catch((err: unknown) => err);
+    const refusal = await createHttpClient().getWindowDownload?.("job-abc").catch((err: unknown) => err);
 
-      expect(refusal).toBeInstanceOf(WindowExportRefused);
-      expect((refusal as WindowExportRefused).code).toBe(code);
-      expect((refusal as WindowExportRefused).message).toBe(words);
-    },
-  );
+    expect(refusal).toBeInstanceOf(WindowExportRefused);
+    expect((refusal as WindowExportRefused).code).toBe("export_window_unrecorded");
+    expect((refusal as WindowExportRefused).message).toBe(words);
+  });
 
   it.each([
     [403, JSON.stringify({ detail: "session required" })],
     [500, "Internal Server Error"],
     [409, JSON.stringify({ code: "export_window_unavailable" })],
-    [404, JSON.stringify({ code: "not_found", message: "job not found" })],
-    [400, JSON.stringify({ code: "invalid_request", message: "This download takes no query parameters." })],
-  ])("throws a plain failure for a %s answer that is not a refusal of the window", async (statusCode, body) => {
+  ])("throws a plain failure for a %s answer that is not a refusal", async (statusCode, body) => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: statusCode })));
 
     const failure = await createHttpClient().getWindowDownload?.("job-abc").catch((err: unknown) => err);

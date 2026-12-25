@@ -8408,17 +8408,14 @@ def create_app(
     async def download_job_window(request: Request, job_id: str) -> Response:
         """Return a saved backtest's receipt with its exact scored window as a download (ADR 0718).
 
-        The same session gate as the canonical download (``_gate_get``);
-        read-only, and it takes no query parameters. The body is the
-        canonical JSON of the stored receipt with ``export_schema``,
-        ``from_ms`` and ``to_ms`` added: the opens of the first and last bars
-        the run scored, in UTC milliseconds, read from the job's own records
-        only when they agree (``research_window.exact_window``). The
-        canonical download, the stored result and the job file stay as they
-        are, and nothing is written. A confirmation run, a run whose bars a
-        holdout covers and a record that does not check out are refused, one
-        fixed message per code. The check reads the holdout lock store, so it
-        runs in a worker thread. Every answer past the gate is ``no-store``.
+        The canonical download's session gate (``_gate_get``); read-only, and
+        it takes no query. The body is the stored receipt with
+        ``export_schema``, ``from_ms`` and ``to_ms`` added, from the job's own
+        records only when they agree (``research_window.exact_window``, in a
+        worker thread). A job with no backtest result is
+        ``result_unavailable``, as the canonical download answers it. Every
+        refusal has fixed words; every answer past the gate is ``no-store``.
+        Nothing is written.
         """
 
         s = _state(request.app)
@@ -8433,23 +8430,18 @@ def create_app(
 
         if request.url.query:
             return refused(research_window.CODE_INVALID_REQUEST)
-        snap = s.jobs.get(job_id)
-        if snap is None:
-            return JSONResponse(
-                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"}, status_code=404, headers=no_store
-            )
-        if snap.state != "succeeded":
-            return refused(JOB_ERROR_RESULT_UNAVAILABLE)
+        if s.jobs.get(job_id) is None:
+            return refused(JOB_ERROR_NOT_FOUND)
 
         def checked() -> tuple[bytes | None, str | None]:
             evidence = s.jobs.window_evidence(job_id)
             if evidence is None:
-                return None, research_window.CODE_WINDOW_UNAVAILABLE
+                return None, JOB_ERROR_RESULT_UNAVAILABLE
             return research_window.exact_window(s.home, *evidence)
 
         body, code = await asyncio.to_thread(checked)
         if body is None:
-            return refused(code or research_window.CODE_WINDOW_UNAVAILABLE)
+            return refused(code or JOB_ERROR_RESULT_UNAVAILABLE)
         return Response(
             content=body,
             media_type="application/json",

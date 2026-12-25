@@ -468,14 +468,7 @@ export class ResearchReadFailed extends Error {
   }
 }
 
-/** The `export_schema` of a window export (ADR 0718). */
-export const WINDOW_EXPORT_SCHEMA = "krellbot.research-window.v1";
-
-// The window route's refusals of a result itself, as opposed to a gate, a
-// request or a missing job; each one's fixed words name a next step.
-const WINDOW_REFUSAL_CODES = ["export_window_unavailable", "export_window_holdout", "holdout_locks_unreadable"];
-
-/** The server refused to export a result's exact window; `message` is its fixed words, which name a next step. */
+/** The server refused to export a result's exact window (ADR 0718); `message` is its fixed words, with a next step. */
 export class WindowExportRefused extends Error {
   readonly code: string;
 
@@ -494,8 +487,8 @@ export type ResearchClient = {
   /**
    * A saved backtest's receipt with the exact window its run scored, as a
    * download (ADR 0718); the canonical receipt is `getResultDownload`.
-   * Throws `WindowExportRefused` with the server's words when it refuses the
-   * result's window, and an `Error` for any other failure.
+   * Throws `WindowExportRefused` with the server's words when it refuses, and
+   * an `Error` for any other failure.
    */
   getWindowDownload?(jobId: string): Promise<Response>;
   /** Null when the run recorded no fills (404) or the body is malformed. */
@@ -3829,17 +3822,15 @@ export function createHttpClient(): ResearchClient {
         },
       );
       if (!response.ok) {
-        // A refusal of the window is `{code, message}`; a gate's, a missing job's or any other body is not one.
+        // The route refuses in the house error shape, in fixed words; a session gate's answer is not one.
         let refusal: unknown = null;
         try {
           refusal = await response.json();
         } catch {
           refusal = null;
         }
-        const body: Record<string, unknown> = isRecord(refusal) ? refusal : {};
-        const { code, message } = body;
-        if (typeof code === "string" && WINDOW_REFUSAL_CODES.includes(code) && typeof message === "string" && message !== "") {
-          throw new WindowExportRefused(code, message);
+        if (isRecord(refusal) && typeof refusal.code === "string" && typeof refusal.message === "string") {
+          throw new WindowExportRefused(refusal.code, refusal.message);
         }
         throw new Error(`download failed: ${response.status}`);
       }

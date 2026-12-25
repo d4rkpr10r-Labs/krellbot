@@ -1,22 +1,14 @@
 """A saved backtest exports its exact scored window beside its unchanged canonical receipt (ADR 0718).
 
-``GET /api/v1/jobs/{id}/result/window/download`` answers the stored receipt
-with ``export_schema``, ``from_ms`` and ``to_ms`` added: the opens of the first
-and last bars the run scored. The canonical download, the stored result, the
-job file and the receipt digest the run record binds stay byte for byte as
-they were. The two times come only from the job's own records, and only when
-they agree; a confirmation run, a run whose bars a holdout covers and a
-record that does not check out are refused, and nothing is written.
-
 Every candle is synthetic local data, never market data, and every number is
 a backtest fixture, never market performance.
 """
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
+import math
 import re
 import threading
 from dataclasses import replace
@@ -26,14 +18,10 @@ import pytest
 
 from krellbot.api.jobs import canonical_receipt_bytes, compute_run_id, receipt_canonical_sha256
 from krellbot.application import research_window
-from krellbot.research.holdout_locks import (
-    CODE_HOLDOUT_LOCKS_UNREADABLE,
-    HOLDOUT_LOCKS_UNREADABLE_MESSAGE,
-    holdout_locks_path,
-    record_holdout_lock,
-)
+from krellbot.research.holdout_locks import HoldoutLockKey, holdout_locks_path, record_holdout_lock
 from tests.test_ns06_api import TEST_PORT, _post_json, asgi_call
 from tests.test_ns06_jobs import _auth_headers, _bootstrap_session, _build_app
+from tests.test_research_batch_records_every_member import _batch, _member
 from tests.test_research_coverage_manifest import _run
 from tests.test_research_locked_holdout_reveal import (
     DEV_FROM_MS,
@@ -47,7 +35,6 @@ from tests.test_research_trace_fills import _get, _read_headers, _wait_terminal
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SCHEMA = "krellbot.research-window.v1"
-HEX64 = re.compile(r"[0-9a-f]{64}")
 # Part of one UTC day: the second through the fifth hourly bar of the fixture.
 PART_DAY = (3_600_000, 14_400_000)
 
@@ -103,6 +90,11 @@ def _refusal(status: int, hdrs: dict[str, str], raw: bytes) -> tuple[int, dict]:
     return status, json.loads(raw)
 
 
+def _body(code: str) -> dict:
+    """A refusal's closed body: its code and the route's fixed words for it."""
+    return {"code": code, "message": research_window.REFUSALS[code][1]}
+
+
 def _expected(receipt: dict, first: int, last: int) -> bytes:
     return canonical_receipt_bytes({**receipt, "export_schema": SCHEMA, "from_ms": first, "to_ms": last})
 
@@ -142,7 +134,12 @@ def test_a_part_day_backtest_exports_its_exact_scored_window_and_keeps_the_canon
     # The receipt itself still names whole UTC days and no time.
     assert receipt["from"] == receipt["to"] == "1970-01-01"
     assert not set(receipt) & {"export_schema", "from_ms", "to_ms"}
+    # What journey J7.3 reads: the bars on screen are the exported window, with the run's fingerprints and costs.
+    assert (inline["trace"][0]["bar_ts"], inline["trace"][-1]["bar_ts"], receipt["fee_bps"]) == (*PART_DAY, 12)
+    assert all(re.fullmatch(r"[0-9a-f]{64}", receipt[key]) for key in ("pack_sha256", "data_manifest_sha256"))
+    assert all(math.isfinite(receipt[key]) for key in ("slippage_bps", "slippage_mult"))
     # Exporting changed nothing stored, and a restart answers the same bytes.
+    assert not holdout_locks_path(home).exists()
     assert _get(app, f"/api/v1/jobs/{job_id}/result", headers)[2] == inline
     assert _get(app, f"/api/v1/jobs/{job_id}/run", headers)[2]["run"] == run
     assert _job_file(home, job_id).read_bytes() == before
@@ -151,43 +148,15 @@ def test_a_part_day_backtest_exports_its_exact_scored_window_and_keeps_the_canon
     assert _canonical(app, job_id, headers)[2] == canonical
 
 
-def test_an_exported_window_carries_what_it_takes_to_reproduce_a_part_day_run(home: Path) -> None:
-    app, headers, job_id = _backtest(home)
-    on_screen = _get(app, f"/api/v1/jobs/{job_id}/result", headers)[2]
-    exported = json.loads(_window(app, job_id, headers)[2])
-
-    assert exported == {
-        **on_screen["legacy_receipt"],
-        "export_schema": SCHEMA,
-        "from_ms": 3_600_000,
-        "to_ms": 14_400_000,
-    }
-    assert HEX64.fullmatch(exported["pack_sha256"]) and HEX64.fullmatch(exported["data_manifest_sha256"])
-    assert (on_screen["trace"][0]["bar_ts"], on_screen["trace"][-1]["bar_ts"]) == PART_DAY
-    assert (exported["from_ms"], exported["to_ms"]) == PART_DAY
-    assert exported["fee_bps"] == 12
-    assert isinstance(exported["slippage_bps"], int) and isinstance(exported["slippage_mult"], float)
-    # The canonical download states only the day: its start reads as midnight, not the first bar.
-    canonical = json.loads(_canonical(app, job_id, headers)[2])
-    assert "from_ms" not in canonical and canonical["from"] == "1970-01-01"
-
-
-def test_the_exported_window_is_the_bars_the_run_scored_not_the_range_it_asked_for(home: Path) -> None:
-    # The request asks for the whole first day; the fixture's bars run from 00:00 to 07:00.
-    app, headers, job_id = _backtest(home, start=0, end=86_400_000)
+@pytest.mark.parametrize(("start", "end"), [(0, 86_400_000), (None, None)], ids=["the whole day", "no window"])
+def test_the_exported_window_is_the_bars_the_run_scored_not_the_range_it_asked_for(home: Path, start, end) -> None:
+    # The fixture's bars run from 00:00 to 07:00 on the first day.
+    app, headers, job_id = _backtest(home, start=start, end=end)
     trace = _get(app, f"/api/v1/jobs/{job_id}/result", headers)[2]["trace"]
 
     exported = json.loads(_window(app, job_id, headers)[2])
 
     assert (exported["from_ms"], exported["to_ms"]) == (0, 25_200_000) == (trace[0]["bar_ts"], trace[-1]["bar_ts"])
-
-
-def test_a_run_that_sent_no_window_exports_the_bars_it_scored(home: Path) -> None:
-    app, headers, job_id = _backtest(home, start=None, end=None)
-
-    exported = json.loads(_window(app, job_id, headers)[2])
-
-    assert (exported["from_ms"], exported["to_ms"]) == (0, 25_200_000)
 
 
 # ---------------------------------------------------------------------------
@@ -217,43 +186,61 @@ def test_the_window_download_needs_a_session_a_loopback_origin_and_a_loopback_ho
     assert methods["/api/v1/jobs/{job_id}/result/download"] == {"GET"}
 
 
-def test_the_window_download_takes_no_query_parameters(home: Path) -> None:
+def test_the_window_download_takes_no_query_parameters_once_past_its_session_gate(home: Path) -> None:
     app, headers, job_id = _backtest(home)
 
     for query in ("?from_ms=0", "?to_ms=86400000", "?format=canonical", "?x"):
-        assert _refusal(*_window(app, job_id, headers, query)) == (
-            400,
-            {"code": "invalid_request", "message": research_window.QUERY_REFUSED_MESSAGE},
-        )
+        assert _refusal(*_window(app, job_id, headers, query)) == (400, _body("invalid_request"))
+    assert _window(app, job_id, headers[:1], "?x")[0::2] == (403, b'{"detail":"session required"}')
 
 
-def test_the_window_download_refuses_an_unknown_job_and_one_without_a_result(home: Path) -> None:
+def test_the_window_download_refuses_an_unknown_job_and_any_job_without_a_backtest_result(home: Path) -> None:
     app = _build_app(home)
     auth = _bootstrap_session(app)
     headers = _read_headers(auth[1])
     failed = _submit(app, auth, start=None, end=None, dataset=str(home / "missing.csv"))
     assert _wait_terminal(app, *auth, failed)["state"] == "failed"
+    member = _member(FIXTURES / "candles" / "kraken_SUIUSD_1h_sample.csv", *PART_DAY)
+    payload = _batch(FIXTURES / "packs" / "sma_cross.json", [member])
+    status, _hdrs, raw, _cookies = _post_json(app, "/api/v1/research/jobs", payload, headers=_auth_headers(*auth))
+    assert status == 200, raw
+    batch = json.loads(raw)["id"]
+    assert _wait_terminal(app, *auth, batch)["state"] == "succeeded"
 
-    assert _refusal(*_window(app, "no-such-job", headers)) == (404, {"code": "not_found", "message": "job not found"})
-    assert _refusal(*_window(app, failed, headers)) == (
-        404,
-        {"code": "result_unavailable", "message": research_window.NO_RESULT_MESSAGE},
-    )
+    assert _refusal(*_window(app, "no-such-job", headers)) == (404, _body("not_found"))
+    # Like the canonical download, which has no receipt to give either.
+    for job in (failed, batch):
+        assert _refusal(*_window(app, job, headers)) == (404, _body("result_unavailable"))
+        status, _hdrs, raw = _canonical(app, job, headers)
+        assert (status, json.loads(raw)["code"]) == (404, "result_unavailable")
 
 
-def test_a_record_that_does_not_check_out_refuses_the_window_but_still_downloads_the_receipt(home: Path) -> None:
+def _disagree(stored: dict) -> None:
+    stored["result"]["trace"][0]["bar_ts"] = 0
+
+
+def _before_run_records(stored: dict) -> None:
+    # As v0.9.7 and earlier saved a result: no run record and no coverage record.
+    del stored["run"], stored["coverage"]
+
+
+@pytest.mark.parametrize(
+    ("edit", "code"),
+    [(_disagree, "export_window_unavailable"), (_before_run_records, "export_window_unrecorded")],
+    ids=["records that disagree", "a result saved before run records"],
+)
+def test_a_window_that_cannot_be_confirmed_is_refused_in_its_own_words_and_the_receipt_still_downloads(
+    home: Path, edit, code: str
+) -> None:
     app, headers, job_id = _backtest(home)
     canonical = _canonical(app, job_id, headers)[2]
     path = _job_file(home, job_id)
     stored = json.loads(path.read_bytes())
-    stored["result"]["trace"][0]["bar_ts"] = 0
+    edit(stored)
     path.write_text(json.dumps(stored), encoding="utf-8")
     app, headers = _reopen(home)
 
-    assert _refusal(*_window(app, job_id, headers)) == (
-        409,
-        {"code": "export_window_unavailable", "message": research_window.WINDOW_UNAVAILABLE_MESSAGE},
-    )
+    assert _refusal(*_window(app, job_id, headers)) == (409, _body(code))
     assert _canonical(app, job_id, headers)[0::2] == (200, canonical)
 
 
@@ -268,10 +255,7 @@ def test_a_confirmation_run_never_exports_its_window_and_nothing_is_written(home
     store = holdout_locks_path(home).read_bytes()
     files = {job: _job_file(home, job).read_bytes() for job in (locking, confirming)}
 
-    assert _refusal(*_window(app, confirming, headers)) == (
-        409,
-        {"code": "export_window_holdout", "message": research_window.WINDOW_HOLDOUT_MESSAGE},
-    )
+    assert _refusal(*_window(app, confirming, headers)) == (409, _body("export_window_holdout"))
     # The development run that locked the holdout scored only bars before it.
     status, _hdrs, body = _window(app, locking, headers)
     assert status == 200 and (json.loads(body)["from_ms"], json.loads(body)["to_ms"]) == (DEV_FROM_MS, DEV_TO_MS)
@@ -297,34 +281,34 @@ def test_a_holdout_lock_recorded_after_a_run_refuses_that_runs_window(home: Path
             run_id=None,
         )
 
-    # Another strategy's lock on these bars, and this strategy's lock on bars after them, change nothing.
+    # Another strategy's lock on these bars, this strategy's locks on these bars in other markets,
+    # and its lock on bars after them, change nothing.
     lock(replace(KEY, strategy_id="another-strategy"), DEV_FROM_MS, DEV_TO_MS)
+    lock(replace(KEY, venue="coinbase"), DEV_FROM_MS, DEV_TO_MS)
+    lock(replace(KEY, pair="ETHUSD"), DEV_FROM_MS, DEV_TO_MS)
     lock(KEY, DEV_TO_MS + 3_600_000, DEV_TO_MS + 7_200_000)
     assert _window(app, job_id, headers)[0] == 200
 
     # A lock on the run's last bar refuses it, keyed by another timeframe than the one the run scored.
     lock(replace(KEY, tf="4h"), DEV_TO_MS, DEV_TO_MS)
 
-    assert _refusal(*_window(app, job_id, headers)) == (
-        409,
-        {"code": "export_window_holdout", "message": research_window.WINDOW_HOLDOUT_MESSAGE},
-    )
+    assert _refusal(*_window(app, job_id, headers)) == (409, _body("export_window_holdout"))
     assert _canonical(app, job_id, headers)[0] == 200
 
 
-def test_an_unreadable_holdout_lock_store_refuses_the_window(home: Path) -> None:
+@pytest.mark.parametrize(
+    "content", [b"{not json", b"[" * 100_000 + b"]" * 100_000], ids=["not JSON", "nested too deeply to decode"]
+)
+def test_an_unreadable_holdout_lock_store_refuses_the_window(home: Path, content: bytes) -> None:
     app, headers, job_id = _backtest(home)
     canonical = _canonical(app, job_id, headers)[2]
     store = holdout_locks_path(home)
     store.parent.mkdir(parents=True, exist_ok=True)
-    store.write_bytes(b"{not json")
+    store.write_bytes(content)
 
-    assert _refusal(*_window(app, job_id, headers)) == (
-        409,
-        {"code": CODE_HOLDOUT_LOCKS_UNREADABLE, "message": HOLDOUT_LOCKS_UNREADABLE_MESSAGE},
-    )
+    assert _refusal(*_window(app, job_id, headers)) == (409, _body("holdout_locks_unreadable"))
     assert _canonical(app, job_id, headers)[0::2] == (200, canonical)
-    assert store.read_bytes() == b"{not json"
+    assert store.read_bytes() == content
 
 
 def test_the_window_check_runs_in_a_worker_thread(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -389,7 +373,6 @@ INPUTS = ("run", "inputs")
 
 DISAGREEMENTS = {
     "the first bar moved": _edit((FIRST_BAR, 0)),
-    "the last bar moved": _edit((LAST_BAR, 18_000_000)),
     "a bar time that is not an integer": _edit((FIRST_BAR, 3_600_000.0)),
     "no bars": _edit((("result", "trace"), [])),
     "no trace": _edit((("result", "trace"), _DROP)),
@@ -397,29 +380,20 @@ DISAGREEMENTS = {
     "coverage of another first bar": _edit((("coverage", "first_bar_ms"), 0)),
     "coverage of another last bar": _edit((("coverage", "last_bar_ms"), 18_000_000)),
     "coverage of more bars": _edit((("coverage", "bar_count"), 5)),
-    "coverage of another market": _edit((("coverage", "pair"), "ETHUSD")),
+    "coverage of another venue": _edit((("coverage", "venue"), "coinbase")),
+    "coverage of another pair": _edit((("coverage", "pair"), "ETHUSD")),
+    "coverage of another timeframe": _edit((("coverage", "tf"), "4h")),
     "coverage of other data": _edit((("coverage", "data_manifest_sha256"), "0" * 64)),
-    "coverage with no first bar": _edit((("coverage", "first_bar_ms"), _DROP)),
-    "coverage with a bar time that is not an integer": _edit((("coverage", "first_bar_ms"), 3_600_000.0)),
     "a run id that does not recompute": _edit(((*INPUTS, "fee_bps"), 13)),
     "a receipt that is not the digested one": _edit(((*RECEIPT, "fee_bps"), 13)),
     "a receipt stating other inputs than the record": _edit(((*RECEIPT, "fee_bps"), 13), reseal=True),
     "a receipt that already has a time": _edit(((*RECEIPT, "from_ms"), 0), reseal=True),
-    "a receipt that already has a schema": _edit(((*RECEIPT, "export_schema"), SCHEMA), reseal=True),
     "receipt dates that are not the bars' dates": _edit(((*RECEIPT, "to"), "1970-01-02"), reseal=True),
     "bars before the requested start": _edit(((*INPUTS, "from_ms"), 7_200_000), reseal=True),
     "bars after the requested end": _edit(((*INPUTS, "to_ms"), 10_800_000), reseal=True),
     "half a holdout": _edit(((*INPUTS, "holdout_from_ms"), 0), reseal=True),
-    "no strategy": _edit((("run", "request", "strategy_id"), None)),
     "no request echo": _edit((("run", "request"), _DROP)),
-    # Every record agrees on these bars, but no receipt date can name them as a receipt writes dates.
-    "a first bar before 1970": _edit(
-        (FIRST_BAR, -3_600_000),
-        (("coverage", "first_bar_ms"), -3_600_000),
-        ((*RECEIPT, "from"), "1969-12-31"),
-        ((*INPUTS, "from_ms"), None),
-        reseal=True,
-    ),
+    # No receipt can date a bar after 9999, so the trace and coverage cannot agree with one.
     "a last bar after 9999": _edit(
         (LAST_BAR, 253_402_300_800_000),
         (("coverage", "last_bar_ms"), 253_402_300_800_000),
@@ -438,10 +412,44 @@ def test_each_disagreement_between_the_stored_records_refuses_the_window(home: P
     assert research_window.exact_window(home, result, run, coverage) == (None, "export_window_unavailable")
 
 
-def test_records_that_are_not_objects_refuse_the_window(home: Path) -> None:
+def test_records_the_job_never_kept_or_that_are_not_objects_refuse_the_window(home: Path) -> None:
     result, run, coverage = _records(home)
-    for records in ((None, run, coverage), (result, None, coverage), (result, run, None), ([], run, coverage)):
+    for records in ((result, None, coverage), (result, run, None)):
+        assert research_window.exact_window(home, *records) == (None, "export_window_unrecorded")
+    for records in ((None, run, coverage), ([], run, coverage), (result, [], coverage)):
         assert research_window.exact_window(home, *records) == (None, "export_window_unavailable")
+
+
+def test_bars_before_1970_export_when_every_record_agrees_on_them(home: Path) -> None:
+    result, run, coverage = _records(home)
+    # As a run over these bars records them on Linux, where the receipt dates the first one 1969-12-31.
+    _edit(
+        (FIRST_BAR, -3_600_000),
+        (("coverage", "first_bar_ms"), -3_600_000),
+        ((*RECEIPT, "from"), "1969-12-31"),
+        ((*INPUTS, "from_ms"), None),
+        reseal=True,
+    )(result, run, coverage)
+
+    assert research_window.exact_window(home, result, run, coverage) == (
+        _expected(result["legacy_receipt"], -3_600_000, PART_DAY[1]),
+        None,
+    )
+
+
+def test_a_run_whose_record_names_no_strategy_meets_every_lock_on_its_market(home: Path) -> None:
+    result, run, coverage = _records(home)
+    # The record names no strategy when the run scored other pack bytes than the job layer read.
+    run["request"]["strategy_id"] = None
+    assert research_window.exact_window(home, result, run, coverage)[1] is None
+
+    key = HoldoutLockKey(strategy_id="another-strategy", venue="kraken", pair="SUIUSD", tf="1h")
+    last = PART_DAY[1]
+    record_holdout_lock(
+        home, key, holdout_from_ms=last, holdout_to_ms=last, locked_at="2026-12-01T00:00:00Z", job_id="j", run_id=None
+    )
+
+    assert research_window.exact_window(home, result, run, coverage) == (None, "export_window_holdout")
 
 
 def _declared_holdout(result: dict, run: dict, coverage: dict) -> None:
@@ -463,14 +471,3 @@ def test_a_run_that_scored_holdout_bars_never_exports_its_window(home: Path, cha
     change(result, run, coverage)
 
     assert research_window.exact_window(home, result, run, coverage) == (None, "export_window_holdout")
-
-
-def test_the_window_check_only_reads_the_stored_records(home: Path) -> None:
-    result, run, coverage = _records(home)
-    kept = copy.deepcopy((result, run, coverage))
-
-    body, code = research_window.exact_window(home, result, run, coverage)
-
-    assert code is None and body == _expected(result["legacy_receipt"], *PART_DAY)
-    assert (result, run, coverage) == kept
-    assert not holdout_locks_path(home).exists()

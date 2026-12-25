@@ -113,9 +113,11 @@ only, in UTC.
 
 If your test started or ended partway through a day, use **Export exact
 window** beside it. That file is the same receipt with the opening times of
-the first and last bars the test scored. Krellbot does not export the exact
-window of a test that scored bars of a holdout, such as a confirmation run.
-For those tests the file alone does not give the exact window, and a rerun
-from it can cover more bars and give a different result. Keep a note of
-their exact start and end times. Krellbot does not read an exact-window file
+the first and last bars the test scored, in UTC. Krellbot does not export
+the exact window of a test that scored bars of a holdout, such as a
+confirmation run. For such a test the file alone does not give the exact
+window, and a rerun from it can cover more bars and give a different result.
+Keep a note of its exact start and end times. A test saved by Krellbot 0.9.7
+or earlier kept no run record, so its exact window cannot be confirmed: run
+it again to export the window. Krellbot does not read an exact-window file
 back yet: enter its two times yourself when you rerun.

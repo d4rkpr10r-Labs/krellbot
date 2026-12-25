@@ -302,17 +302,22 @@ cannot be repeated from its receipt alone. In **Research**, **Export exact
 window** saves the loaded result's receipt with three keys added:
 `export_schema` (`krellbot.research-window.v1`), and `from_ms` and `to_ms`,
 the opening times of the first and last bars the run scored, in UTC
-milliseconds. The screen names both bars before you export. The
-authenticated route is `GET /api/v1/jobs/{job_id}/result/window/download`.
-Every other key and value is the stored receipt's: without the three keys,
-the file is the canonical receipt, with the digest its run recorded. A run
-over the same pack and data with those two times as its window scores the
-same bars, because a window keeps both of its ends.
+milliseconds. The screen shows both times in UTC first. Without the three
+keys, the file is the canonical receipt, with the digest its run recorded.
+The authenticated route is `GET /api/v1/jobs/{job_id}/result/window/download`.
 
-The two times come only from the job's saved records, and only when those
-records agree. Otherwise the route refuses with `export_window_unavailable`.
-A run that scored bars of a holdout, such as a confirmation run, is refused
-with `export_window_holdout`. **Export result** still saves the exact stored
+To score the same bars again with the same pack and data, enter the first
+time in **From (UTC)** and the last in **To (UTC)**, or the file's `from_ms`
+and `to_ms` in the **From** and **To** millisecond fields. The end is the
+last bar's opening time, not its close: a window keeps both of its ends.
+Windows before 1970 export like any other.
+
+The times come only from the job's saved records, and only when they agree;
+otherwise the route refuses with `export_window_unavailable`. A result saved
+by Krellbot 0.9.7 or earlier kept no run record to confirm its window
+(`export_window_unrecorded`): run the backtest again to export it. A run that
+scored bars of a holdout, such as a confirmation run, is refused with
+`export_window_holdout`. **Export result** still saves the exact stored
 receipt. [ADR 0718](adr/0718-exact-research-window.md) lists the checks.
 
 ### Entry locks under different costs
