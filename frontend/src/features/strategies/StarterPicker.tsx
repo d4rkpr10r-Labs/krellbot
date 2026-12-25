@@ -1,6 +1,6 @@
-import { PinnedStarterRun } from "../onboarding/PinnedStarterRun";
 import { useEffect, useRef, useState, type JSX } from "react";
 import { formatStrategyName } from "../../components/format/strategyName";
+import { StarterRunSlot, StarterRunToggle } from "../onboarding/StarterRunExample";
 import type { StarterCatalogue, StarterExample } from "./StarterPicker.client";
 import { fetchStarters } from "./StarterPicker.client";
 import {
@@ -68,6 +68,8 @@ export function StarterPicker({
   // is the only way a second load ever happens; a successful load
   // never bumps it, so nothing refetches on its own.
   const [retryTrigger, setRetryTrigger] = useState(0);
+  // The consumer card whose example run is open, if any. In memory only.
+  const [exampleId, setExampleId] = useState<string | null>(null);
   const consumer = variant === "consumer";
 
   useEffect(() => {
@@ -237,7 +239,23 @@ export function StarterPicker({
                 >
                   {compact ? card.title : "Use"}
                 </button>
-                {consumer && <PinnedStarterRun id={example.id} pack={example.pack} />}
+                {consumer ? (
+                  <StarterRunToggle
+                    title={card.title}
+                    open={exampleId === example.id}
+                    controls={`starter-picker-example-${example.id}`}
+                    onToggle={() => setExampleId(exampleId === example.id ? null : example.id)}
+                  />
+                ) : null}
+                {consumer && exampleId === example.id ? (
+                  <StarterRunSlot
+                    domId={`starter-picker-example-${example.id}`}
+                    id={example.id}
+                    title={card.title}
+                    pack={example.pack}
+                    level={3}
+                  />
+                ) : null}
               </li>
             );
           })}

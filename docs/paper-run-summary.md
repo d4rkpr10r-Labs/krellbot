@@ -2,7 +2,7 @@
 
 Look for the summary on the starter review, in Run and in the prediction
 market setup. The same five rows cover the market, trigger, order size,
-maximum loss and reasons a trade may be blocked.
+the most you can lose and reasons a trade may be blocked.
 
 ## Spot
 

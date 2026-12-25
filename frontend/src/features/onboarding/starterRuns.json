@@ -1,762 +1,216 @@
-[
-  {
-    "pack": {
-      "schema_version": 1,
+{
+  "schema": 1,
+  "venue": "kraken",
+  "pair": "SUIUSD",
+  "base": "SUI",
+  "quote": "USD",
+  "timeframe": "1h",
+  "bar_count": 84,
+  "starting_cash": "1000",
+  "fee_bps": 40,
+  "slippage_bps": 5,
+  "fill_model": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings.",
+  "starters": [
+    {
       "id": "starter-dual-ma-crossover",
-      "version": "1.0.0",
-      "label": "Dual MA crossover (educational example)",
-      "author": "krellbot",
-      "origin": "Shipped starter example. A local copy becomes yours when you save it as a draft.",
-      "timeframe": "1h",
-      "indicators": {
-        "fast_sma": {
-          "fn": "sma",
-          "src": "close",
-          "len": 10
-        },
-        "slow_sma": {
-          "fn": "sma",
-          "src": "close",
-          "len": 30
-        }
-      },
-      "entry": [
-        "fast_sma",
-        "crosses_above",
-        "slow_sma"
-      ],
-      "exit": [
-        "fast_sma",
-        "crosses_below",
-        "slow_sma"
-      ],
-      "risk": {
-        "max_account_pct": 25,
-        "stop": {
-          "type": "pct",
-          "pct": 5
-        }
-      },
-      "markets": [
+      "pack_sha256": "b4977cae9db7091018c34a901900ee1455c0b96265b0719a3b7663074c6b9b74",
+      "original_percent": 25,
+      "trades": [
         {
-          "venue": "kraken",
-          "pair": "SUIUSD"
+          "buy": {
+            "index": 33,
+            "price": "20.5102500"
+          },
+          "sell": {
+            "index": 65,
+            "price": "23.5882000",
+            "stop": null
+          }
+        },
+        {
+          "buy": {
+            "index": 81,
+            "price": "23.4117000"
+          },
+          "sell": {
+            "index": 82,
+            "price": "20.1899000",
+            "stop": "22.2300"
+          }
+        }
+      ],
+      "sizes": [
+        {
+          "percent": 5,
+          "qty": [
+            "2.42809311",
+            "2.14216207"
+          ],
+          "net": [
+            "7.045248617497782",
+            "-7.275224531971248"
+          ],
+          "final": "999.770024085526534"
+        },
+        {
+          "percent": 10,
+          "qty": [
+            "4.85618623",
+            "4.31429710"
+          ],
+          "net": [
+            "14.090497264011126",
+            "-14.652243422521440"
+          ],
+          "final": "999.438253841489686"
+        },
+        {
+          "percent": 25,
+          "qty": [
+            "12.14046557",
+            "11.01053998"
+          ],
+          "net": [
+            "35.226243145520034",
+            "-37.394066347531872"
+          ],
+          "final": "997.832176797988162"
         }
       ]
     },
-    "versions": [
-      {
-        "allocation": 5,
-        "entry": 43,
-        "trial": {
-          "schema_version": "1",
-          "status": "simulated",
-          "engine_version": "0.9.7",
-          "venue": "kraken",
-          "pair": "SUIUSD",
-          "pack_id": "starter-dual-ma-crossover",
-          "pack_sha256": "e608070338a48c18d661b66819d0d33785cf52c8698a0a85fe638f8c0bca685e",
-          "data_manifest_sha256": "3dc2d64b8f0212edb2447dca299ad2b6359367b8622320c0b7d34ff003216303",
-          "stop_model": {
-            "id": "static_v1",
-            "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-          },
-          "fill_model": {
-            "id": "next_open",
-            "version": 1,
-            "resolution": "bar",
-            "timeframe": "1h",
-            "size": "unknown",
-            "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-          },
-          "fee_bps": 40,
-          "slippage_bps": 5,
-          "starting_cash": "1000",
-          "history_bars": 0,
-          "trade_from_ms": 1700000000000,
-          "to_ms": 1700172800000,
-          "selected": {
-            "bar_ts": 1700158400000,
-            "index": 44,
-            "signal": "flat",
-            "queued": null,
-            "position_before": "flat",
-            "position_after": "long",
-            "stop_before": null,
-            "stop_after": "28.50",
-            "fills": [
-              {
-                "kind": "buy",
-                "trigger": null,
-                "price": "31.01550",
-                "qty": "1.60567447"
-              }
-            ],
-            "unfunded": false
-          },
-          "scenario_sha256": "51c3be79273557e0a936264aef7a7eb7ade10d668805372e2fe111e1ef43ea8a",
-          "ordered_decision_sha256": "60ee6d54485c066cf919dccabedc40339e395458f61710f7188f9319d63ced09",
-          "cash_sha256": "00bbba82724c74740adc97f24a6bf88027bc22a6818569a5ba86e6f73c1e4e9e",
-          "bar_count": 49,
-          "stop_count": 1,
-          "first_stop": {
-            "index": 48,
-            "bar_ts": 1700172800000,
-            "trigger": "28.50",
-            "price": "27.98600"
-          },
-          "raise_count": 0,
-          "final_equity": "994.75666038416818",
-          "pnl": "-5.24333961583182"
-        }
-      },
-      {
-        "allocation": 10,
-        "entry": 43,
-        "trial": {
-          "schema_version": "1",
-          "status": "simulated",
-          "engine_version": "0.9.7",
-          "venue": "kraken",
-          "pair": "SUIUSD",
-          "pack_id": "starter-dual-ma-crossover",
-          "pack_sha256": "a36d60723b5fbd336d826cb589f62eba13a7c82f8d85d7df454e32c74032573b",
-          "data_manifest_sha256": "3dc2d64b8f0212edb2447dca299ad2b6359367b8622320c0b7d34ff003216303",
-          "stop_model": {
-            "id": "static_v1",
-            "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-          },
-          "fill_model": {
-            "id": "next_open",
-            "version": 1,
-            "resolution": "bar",
-            "timeframe": "1h",
-            "size": "unknown",
-            "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-          },
-          "fee_bps": 40,
-          "slippage_bps": 5,
-          "starting_cash": "1000",
-          "history_bars": 0,
-          "trade_from_ms": 1700000000000,
-          "to_ms": 1700172800000,
-          "selected": {
-            "bar_ts": 1700158400000,
-            "index": 44,
-            "signal": "flat",
-            "queued": null,
-            "position_before": "flat",
-            "position_after": "long",
-            "stop_before": null,
-            "stop_after": "28.50",
-            "fills": [
-              {
-                "kind": "buy",
-                "trigger": null,
-                "price": "31.01550",
-                "qty": "3.21134895"
-              }
-            ],
-            "unfunded": false
-          },
-          "scenario_sha256": "c2fc3ac6530173c877d355c3ae014a206e79b296abd9ba1a5e75574b45bf8279",
-          "ordered_decision_sha256": "a0ea3565207b4674ac200cf6cfddb26fcb69fcb1ac8533236d179b727ea10bd0",
-          "cash_sha256": "a89eda9e3a0b399245764a1c886e58fd742f7822d4967a1a59ee4bd1d4cfd84c",
-          "bar_count": 49,
-          "stop_count": 1,
-          "first_stop": {
-            "index": 48,
-            "bar_ts": 1700172800000,
-            "trigger": "28.50",
-            "price": "27.98600"
-          },
-          "raise_count": 0,
-          "final_equity": "989.5133207356813",
-          "pnl": "-10.4866792643187"
-        }
-      },
-      {
-        "allocation": 25,
-        "entry": 43,
-        "trial": {
-          "schema_version": "1",
-          "status": "simulated",
-          "engine_version": "0.9.7",
-          "venue": "kraken",
-          "pair": "SUIUSD",
-          "pack_id": "starter-dual-ma-crossover",
-          "pack_sha256": "b4977cae9db7091018c34a901900ee1455c0b96265b0719a3b7663074c6b9b74",
-          "data_manifest_sha256": "3dc2d64b8f0212edb2447dca299ad2b6359367b8622320c0b7d34ff003216303",
-          "stop_model": {
-            "id": "static_v1",
-            "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-          },
-          "fill_model": {
-            "id": "next_open",
-            "version": 1,
-            "resolution": "bar",
-            "timeframe": "1h",
-            "size": "unknown",
-            "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-          },
-          "fee_bps": 40,
-          "slippage_bps": 5,
-          "starting_cash": "1000",
-          "history_bars": 0,
-          "trade_from_ms": 1700000000000,
-          "to_ms": 1700172800000,
-          "selected": {
-            "bar_ts": 1700158400000,
-            "index": 44,
-            "signal": "flat",
-            "queued": null,
-            "position_before": "flat",
-            "position_after": "long",
-            "stop_before": null,
-            "stop_after": "28.50",
-            "fills": [
-              {
-                "kind": "buy",
-                "trigger": null,
-                "price": "31.01550",
-                "qty": "8.02837239"
-              }
-            ],
-            "unfunded": false
-          },
-          "scenario_sha256": "cad57ac3b6cac8c0a0b7b270fb8c26f7c560da160f49e2a4059a6f2aec3d004b",
-          "ordered_decision_sha256": "747aa55568668616e96ce844ddcd2fff93bc37a08f5570762943ec100201f38b",
-          "cash_sha256": "e20eaad07df1ba1835b781ff4da00038bcf3a32ec1c55540feb56ec6f0f6f812",
-          "bar_count": 49,
-          "stop_count": 1,
-          "first_stop": {
-            "index": 48,
-            "bar_ts": 1700172800000,
-            "trigger": "28.50",
-            "price": "27.98600"
-          },
-          "raise_count": 0,
-          "final_equity": "973.78330179022066",
-          "pnl": "-26.21669820977934"
-        }
-      }
-    ]
-  },
-  {
-    "pack": {
-      "schema_version": 1,
+    {
       "id": "starter-mean-reversion-band",
-      "version": "1.0.0",
-      "label": "Mean reversion band (educational example)",
-      "author": "krellbot",
-      "origin": "Shipped starter example. A local copy becomes yours when you save it as a draft.",
-      "timeframe": "1h",
-      "indicators": {
-        "basis": {
-          "fn": "sma",
-          "src": "close",
-          "len": 20
+      "pack_sha256": "2ce0d614f4f960da7a08d687d8bf2c83836c3f9ed01bfe127a57e4824a555182",
+      "original_percent": 20,
+      "trades": [
+        {
+          "buy": {
+            "index": 71,
+            "price": "21.4107000"
+          },
+          "sell": {
+            "index": 75,
+            "price": "23.7881000",
+            "stop": null
+          }
         },
-        "dev": {
-          "fn": "stdev",
-          "src": "close",
-          "len": 20
+        {
+          "buy": {
+            "index": 81,
+            "price": "23.4117000"
+          },
+          "sell": {
+            "index": 82,
+            "price": "20.1899000",
+            "stop": "22.4640"
+          }
         }
-      },
-      "entry": {
-        "all": [
-          [
-            "close",
-            "<",
-            "basis"
-          ],
-          [
-            "dev",
-            ">",
-            0.75
-          ]
-        ]
-      },
-      "exit": [
-        "close",
-        ">=",
-        "basis"
       ],
-      "risk": {
-        "max_account_pct": 20,
-        "stop": {
-          "type": "pct",
-          "pct": 4
-        }
-      },
-      "markets": [
+      "sizes": [
         {
-          "venue": "kraken",
-          "pair": "SUIUSD"
-        }
-      ]
-    },
-    "versions": [
-      {
-        "allocation": 5,
-        "entry": 19,
-        "trial": {
-          "schema_version": "1",
-          "status": "simulated",
-          "engine_version": "0.9.7",
-          "venue": "kraken",
-          "pair": "SUIUSD",
-          "pack_id": "starter-mean-reversion-band",
-          "pack_sha256": "b9d719b927b4b36d3d7b2065ca4610fde6cf187949143d6e38a3426c4cf0f3f0",
-          "data_manifest_sha256": "3dc2d64b8f0212edb2447dca299ad2b6359367b8622320c0b7d34ff003216303",
-          "stop_model": {
-            "id": "static_v1",
-            "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-          },
-          "fill_model": {
-            "id": "next_open",
-            "version": 1,
-            "resolution": "bar",
-            "timeframe": "1h",
-            "size": "unknown",
-            "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-          },
-          "fee_bps": 40,
-          "slippage_bps": 5,
-          "starting_cash": "1000",
-          "history_bars": 0,
-          "trade_from_ms": 1700000000000,
-          "to_ms": 1700172800000,
-          "selected": {
-            "bar_ts": 1700072000000,
-            "index": 20,
-            "signal": "entry",
-            "queued": null,
-            "position_before": "flat",
-            "position_after": "flat",
-            "stop_before": null,
-            "stop_after": null,
-            "fills": [
-              {
-                "kind": "buy",
-                "trigger": null,
-                "price": "23.01150",
-                "qty": "2.16416995"
-              },
-              {
-                "kind": "stop",
-                "trigger": "23.04",
-                "price": "22.98850",
-                "qty": "2.16416995"
-              }
-            ],
-            "unfunded": false
-          },
-          "scenario_sha256": "efb653ab26418b7d0fbb26929db9d6f32a0dc126bca6d01638586b270e811625",
-          "ordered_decision_sha256": "1bc360c4f351d67aa98c9fb2c72ac1323734c10bcad4d35577a8c870495d1fa1",
-          "cash_sha256": "c357b8932e6120b0ba8d2a8a5f7faa2fe0c1b3a8e14e371739a373333bb8e429",
-          "bar_count": 49,
-          "stop_count": 7,
-          "first_stop": {
-            "index": 20,
-            "bar_ts": 1700072000000,
-            "trigger": "23.04",
-            "price": "22.98850"
-          },
-          "raise_count": 0,
-          "final_equity": "1029.35297290537600",
-          "pnl": "29.35297290537600"
-        }
-      },
-      {
-        "allocation": 10,
-        "entry": 19,
-        "trial": {
-          "schema_version": "1",
-          "status": "simulated",
-          "engine_version": "0.9.7",
-          "venue": "kraken",
-          "pair": "SUIUSD",
-          "pack_id": "starter-mean-reversion-band",
-          "pack_sha256": "6f6ce6fe36d2e0a20d644dbd4bc034e847fd3a7b215ca5c6539d583e38503159",
-          "data_manifest_sha256": "3dc2d64b8f0212edb2447dca299ad2b6359367b8622320c0b7d34ff003216303",
-          "stop_model": {
-            "id": "static_v1",
-            "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-          },
-          "fill_model": {
-            "id": "next_open",
-            "version": 1,
-            "resolution": "bar",
-            "timeframe": "1h",
-            "size": "unknown",
-            "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-          },
-          "fee_bps": 40,
-          "slippage_bps": 5,
-          "starting_cash": "1000",
-          "history_bars": 0,
-          "trade_from_ms": 1700000000000,
-          "to_ms": 1700172800000,
-          "selected": {
-            "bar_ts": 1700072000000,
-            "index": 20,
-            "signal": "entry",
-            "queued": null,
-            "position_before": "flat",
-            "position_after": "flat",
-            "stop_before": null,
-            "stop_after": null,
-            "fills": [
-              {
-                "kind": "buy",
-                "trigger": null,
-                "price": "23.01150",
-                "qty": "4.32833990"
-              },
-              {
-                "kind": "stop",
-                "trigger": "23.04",
-                "price": "22.98850",
-                "qty": "4.32833990"
-              }
-            ],
-            "unfunded": false
-          },
-          "scenario_sha256": "89f8705ba29b88c56cc8980892bf27af65e9ae9d6d194a0582c4ee6bb369c5ab",
-          "ordered_decision_sha256": "ea5617909e911869d92d6bcd6b63fea63b43d217882ca7c9ff2dca9d602ed72f",
-          "cash_sha256": "3b8c74e0e46867dbbdc3d156a0a0032e8287c0dd8be53a80d4f358458af95031",
-          "bar_count": 49,
-          "stop_count": 7,
-          "first_stop": {
-            "index": 20,
-            "bar_ts": 1700072000000,
-            "trigger": "23.04",
-            "price": "22.98850"
-          },
-          "raise_count": 0,
-          "final_equity": "1058.51080249690384",
-          "pnl": "58.51080249690384"
-        }
-      },
-      {
-        "allocation": 20,
-        "entry": 19,
-        "trial": {
-          "schema_version": "1",
-          "status": "simulated",
-          "engine_version": "0.9.7",
-          "venue": "kraken",
-          "pair": "SUIUSD",
-          "pack_id": "starter-mean-reversion-band",
-          "pack_sha256": "2ce0d614f4f960da7a08d687d8bf2c83836c3f9ed01bfe127a57e4824a555182",
-          "data_manifest_sha256": "3dc2d64b8f0212edb2447dca299ad2b6359367b8622320c0b7d34ff003216303",
-          "stop_model": {
-            "id": "static_v1",
-            "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-          },
-          "fill_model": {
-            "id": "next_open",
-            "version": 1,
-            "resolution": "bar",
-            "timeframe": "1h",
-            "size": "unknown",
-            "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-          },
-          "fee_bps": 40,
-          "slippage_bps": 5,
-          "starting_cash": "1000",
-          "history_bars": 0,
-          "trade_from_ms": 1700000000000,
-          "to_ms": 1700172800000,
-          "selected": {
-            "bar_ts": 1700072000000,
-            "index": 20,
-            "signal": "entry",
-            "queued": null,
-            "position_before": "flat",
-            "position_after": "flat",
-            "stop_before": null,
-            "stop_after": null,
-            "fills": [
-              {
-                "kind": "buy",
-                "trigger": null,
-                "price": "23.01150",
-                "qty": "8.65667980"
-              },
-              {
-                "kind": "stop",
-                "trigger": "23.04",
-                "price": "22.98850",
-                "qty": "8.65667980"
-              }
-            ],
-            "unfunded": false
-          },
-          "scenario_sha256": "4c518a8fbf29160cb11857caac7e65cb95ead2bd91f6cab3462c6538894b3587",
-          "ordered_decision_sha256": "ca803206a9510749493b5830459082de72caef4d967683c635ce752d21127839",
-          "cash_sha256": "44274abbbcfa0ba66c96a6e1386d40730fbe2d57257785b72162fe515c7b7387",
-          "bar_count": 49,
-          "stop_count": 7,
-          "first_stop": {
-            "index": 20,
-            "bar_ts": 1700072000000,
-            "trigger": "23.04",
-            "price": "22.98850"
-          },
-          "raise_count": 0,
-          "final_equity": "1116.24423487670200",
-          "pnl": "116.24423487670200"
-        }
-      }
-    ]
-  },
-  {
-    "pack": {
-      "schema_version": 1,
-      "id": "starter-range-breakout",
-      "version": "1.0.0",
-      "label": "Range breakout (educational example)",
-      "author": "krellbot",
-      "origin": "Shipped starter example. A local copy becomes yours when you save it as a draft.",
-      "timeframe": "1h",
-      "indicators": {
-        "range_top": {
-          "fn": "sma",
-          "src": "high",
-          "len": 20
+          "percent": 5,
+          "qty": [
+            "2.32597704",
+            "2.13804386"
+          ],
+          "net": [
+            "5.109252330753792",
+            "-7.261238240812704"
+          ],
+          "final": "997.848014089941088"
         },
-        "range_floor": {
-          "fn": "sma",
-          "src": "low",
-          "len": 20
-        }
-      },
-      "entry": {
-        "all": [
-          [
-            "close",
-            ">",
-            "range_top"
-          ],
-          [
-            "volume",
-            ">",
-            150
-          ]
-        ]
-      },
-      "exit": {
-        "any": [
-          [
-            "close",
-            "<",
-            "range_floor"
-          ],
-          [
-            "volume",
-            "<=",
-            150
-          ]
-        ]
-      },
-      "risk": {
-        "max_account_pct": 20,
-        "stop": {
-          "type": "atr",
-          "len": 14,
-          "mult": 2.5
-        }
-      },
-      "markets": [
         {
-          "venue": "kraken",
-          "pair": "SUIUSD"
+          "percent": 10,
+          "qty": [
+            "4.65195409",
+            "4.29782429"
+          ],
+          "net": [
+            "10.218504683473632",
+            "-14.596298359773456"
+          ],
+          "final": "995.622206323700176"
+        },
+        {
+          "percent": 20,
+          "qty": [
+            "9.30390819",
+            "8.68259479"
+          ],
+          "net": [
+            "20.437009388913312",
+            "-29.487883994404656"
+          ],
+          "final": "990.949125394508656"
         }
       ]
     },
-    "versions": [
-      {
-        "allocation": 5,
-        "entry": 44,
-        "trial": {
-          "schema_version": "1",
-          "status": "simulated",
-          "engine_version": "0.9.7",
-          "venue": "kraken",
-          "pair": "SUIUSD",
-          "pack_id": "starter-range-breakout",
-          "pack_sha256": "ec86dcc7c6b1e6e517e000e4f02580925ff8511f9867a5ce299403610ef6d0bd",
-          "data_manifest_sha256": "3dc2d64b8f0212edb2447dca299ad2b6359367b8622320c0b7d34ff003216303",
-          "stop_model": {
-            "id": "static_v1",
-            "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
+    {
+      "id": "starter-range-breakout",
+      "pack_sha256": "9bc4dca7bf419fd3f2b3a40e3c1d7e1880fbd58ff57cb9a4dcc02c86d80df1d2",
+      "original_percent": 20,
+      "trades": [
+        {
+          "buy": {
+            "index": 35,
+            "price": "21.5107500"
           },
-          "fill_model": {
-            "id": "next_open",
-            "version": 1,
-            "resolution": "bar",
-            "timeframe": "1h",
-            "size": "unknown",
-            "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
+          "sell": {
+            "index": 42,
+            "price": "24.9875000",
+            "stop": null
+          }
+        },
+        {
+          "buy": {
+            "index": 78,
+            "price": "26.0130000"
           },
-          "fee_bps": 40,
-          "slippage_bps": 5,
-          "starting_cash": "1000",
-          "history_bars": 0,
-          "trade_from_ms": 1700000000000,
-          "to_ms": 1700172800000,
-          "selected": {
-            "bar_ts": 1700162000000,
-            "index": 45,
-            "signal": "entry",
-            "queued": null,
-            "position_before": "flat",
-            "position_after": "long",
-            "stop_before": null,
-            "stop_after": "27.25996206494294825",
-            "fills": [
-              {
-                "kind": "buy",
-                "trigger": null,
-                "price": "32.01600",
-                "qty": "1.55549715"
-              }
-            ],
-            "unfunded": false
-          },
-          "scenario_sha256": "678be6f7eecce47d40f21adfbc2e5f92c0ac7c35b71ae633daf761c4889dfafe",
-          "ordered_decision_sha256": "a6408a2d589fef16d3489f7f64af09d20ded101762d4d0d416dcefbf9715aa3a",
-          "cash_sha256": "3f7732494597f650acd087541ab5079a900d77db2a77b4e41a54827c094465eb",
-          "bar_count": 49,
-          "stop_count": 0,
-          "first_stop": null,
-          "raise_count": 0,
-          "final_equity": "993.3580147255228",
-          "pnl": "-6.6419852744772"
+          "sell": {
+            "index": 80,
+            "price": "24.7117549304427421446250",
+            "stop": "24.72411698893721075"
+          }
         }
-      },
-      {
-        "allocation": 10,
-        "entry": 44,
-        "trial": {
-          "schema_version": "1",
-          "status": "simulated",
-          "engine_version": "0.9.7",
-          "venue": "kraken",
-          "pair": "SUIUSD",
-          "pack_id": "starter-range-breakout",
-          "pack_sha256": "c4a84fd03788c1a3c7513f06e9b66c8887739dbb18c157c058fad40426053c82",
-          "data_manifest_sha256": "3dc2d64b8f0212edb2447dca299ad2b6359367b8622320c0b7d34ff003216303",
-          "stop_model": {
-            "id": "static_v1",
-            "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-          },
-          "fill_model": {
-            "id": "next_open",
-            "version": 1,
-            "resolution": "bar",
-            "timeframe": "1h",
-            "size": "unknown",
-            "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-          },
-          "fee_bps": 40,
-          "slippage_bps": 5,
-          "starting_cash": "1000",
-          "history_bars": 0,
-          "trade_from_ms": 1700000000000,
-          "to_ms": 1700172800000,
-          "selected": {
-            "bar_ts": 1700162000000,
-            "index": 45,
-            "signal": "entry",
-            "queued": null,
-            "position_before": "flat",
-            "position_after": "long",
-            "stop_before": null,
-            "stop_after": "27.25996206494294825",
-            "fills": [
-              {
-                "kind": "buy",
-                "trigger": null,
-                "price": "32.01600",
-                "qty": "3.11099430"
-              }
-            ],
-            "unfunded": false
-          },
-          "scenario_sha256": "a65076d3d4221904d2b3dedab4571fc0be78fb69f16afa72c5b2e55435e5a333",
-          "ordered_decision_sha256": "8118e9560b2a3af20e3a11c0c0b55ebd5c47194d54e5c4ce19b7c0ea9802fcab",
-          "cash_sha256": "4794e914b7daaa0a4496dfb3560f323d127e2de31607f32cc1565b94fe70a4b9",
-          "bar_count": 49,
-          "stop_count": 0,
-          "first_stop": null,
-          "raise_count": 0,
-          "final_equity": "986.7160294510456",
-          "pnl": "-13.2839705489544"
+      ],
+      "sizes": [
+        {
+          "percent": 5,
+          "qty": [
+            "2.31515855",
+            "1.92904356"
+          ],
+          "net": [
+            "7.618624204522350",
+            "-2.90155946873577559590187292"
+          ],
+          "final": "1004.717064735786574404098127"
+        },
+        {
+          "percent": 10,
+          "qty": [
+            "4.63031710",
+            "3.88725821"
+          ],
+          "net": [
+            "15.237248409044700",
+            "-5.84699646007287777673988753"
+          ],
+          "final": "1009.390251948971822223260112"
+        },
+        {
+          "percent": 20,
+          "qty": [
+            "9.26063420",
+            "7.89120071"
+          ],
+          "net": [
+            "30.474496818089400",
+            "-11.8695029052609756436923242"
+          ],
+          "final": "1018.604993912828424356307676"
         }
-      },
-      {
-        "allocation": 20,
-        "entry": 44,
-        "trial": {
-          "schema_version": "1",
-          "status": "simulated",
-          "engine_version": "0.9.7",
-          "venue": "kraken",
-          "pair": "SUIUSD",
-          "pack_id": "starter-range-breakout",
-          "pack_sha256": "9bc4dca7bf419fd3f2b3a40e3c1d7e1880fbd58ff57cb9a4dcc02c86d80df1d2",
-          "data_manifest_sha256": "3dc2d64b8f0212edb2447dca299ad2b6359367b8622320c0b7d34ff003216303",
-          "stop_model": {
-            "id": "static_v1",
-            "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-          },
-          "fill_model": {
-            "id": "next_open",
-            "version": 1,
-            "resolution": "bar",
-            "timeframe": "1h",
-            "size": "unknown",
-            "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-          },
-          "fee_bps": 40,
-          "slippage_bps": 5,
-          "starting_cash": "1000",
-          "history_bars": 0,
-          "trade_from_ms": 1700000000000,
-          "to_ms": 1700172800000,
-          "selected": {
-            "bar_ts": 1700162000000,
-            "index": 45,
-            "signal": "entry",
-            "queued": null,
-            "position_before": "flat",
-            "position_after": "long",
-            "stop_before": null,
-            "stop_after": "27.25996206494294825",
-            "fills": [
-              {
-                "kind": "buy",
-                "trigger": null,
-                "price": "32.01600",
-                "qty": "6.22198860"
-              }
-            ],
-            "unfunded": false
-          },
-          "scenario_sha256": "251664ce56c5372f1e7fb589fdcfe3e68d219cbe19be3c4301810bec0cdb14d4",
-          "ordered_decision_sha256": "6a523aa74b75e4f08fcbee70dbc2c7c51516445681874fb957f6b6c1c0e1fe53",
-          "cash_sha256": "3f46395adf00dcc1b014234f7c7d9cd073c3e9efdada249a882fd2f4b4efe279",
-          "bar_count": 49,
-          "stop_count": 0,
-          "first_stop": null,
-          "raise_count": 0,
-          "final_equity": "973.4320589020912",
-          "pnl": "-26.5679410979088"
-        }
-      }
-    ]
-  }
-]
+      ]
+    }
+  ]
+}

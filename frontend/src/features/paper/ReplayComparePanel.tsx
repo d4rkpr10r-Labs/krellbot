@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
@@ -8,7 +8,8 @@ import "./ReplayComparePanel.signal.css";
 
 type Market = { venue: string; pair: string; pack: string };
 type Link = { index: number; stamp: number; fingerprint: string };
-type Request = { start: "first" | number; link?: Link; identity?: string };
+// `focus`: the person moved to this page, so focus follows to what it shows.
+type Request = { start: "first" | number; link?: Link; identity?: string; focus?: boolean };
 type Tag = { index: number; bar_ts: number };
 type Fill = { kind: string; qty: string | null; price: string | null; bar_ts?: number };
 type Side = { signal: string; action: string | null; position: string | null; fill: Fill | null };
@@ -30,7 +31,7 @@ type Bar = {
 };
 type Answer = {
   schema_version: string; status: string; mode: string;
-  venue: string; pair: string; pack_id: string;
+  venue: string; pair: string; pack_id: string; label: string;
   unavailable?: { message: string };
   window: { from_bar_ms: number; to_bar_ms: number };
   replay: ReplayReference;
@@ -39,7 +40,9 @@ type Answer = {
     version: string;
     first_divergence: Tag | null; first_unknown: Tag | null;
     rules: Record<string, unknown>;
-    attribution: { coverage: { status: string; unobserved_rows: number; missing_both: number } };
+    attribution: {
+      coverage: { status: string; unobserved_rows: number; missing_both: number; first_missing_both_ms: number | null };
+    };
     page: { start: number; next: number | null; previous: number | null };
   };
   model_differences: Array<{ id: string; paper: string; backtest: string }>;
@@ -53,11 +56,18 @@ const labels: Record<string, string> = {
 };
 const sections = ["Journal", "Rule", "Trigger", "Fill"];
 
+// The link this document has already opened or followed. A later mount (after Stop
+// and a new arm, or a re-read) leaves it closed. A reload or history traversal opens it.
+let followed: string | null = null;
+if (typeof window !== "undefined") window.addEventListener("popstate", () => { followed = null; });
+
 function clearLink(prefix: string) {
   if (window.location.hash.startsWith("#" + prefix)) {
     window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
   }
 }
+
+const plural = (count: number, noun: string) => count + " " + noun + (count === 1 ? "" : "s");
 
 function when(stamp?: number | null) {
   return stamp ? plainTime(stamp).text : "unknown";
@@ -113,28 +123,41 @@ function Evidence({ bar, anchor, rules }: { bar: Bar; anchor: string; rules: Ans
 
 const cannotVerify = "Cannot verify this comparison. Refresh the run and try again.";
 
-function Window({ market, request, open, prefix }: {
+function Window({ market, request, open, prefix, announce }: {
   market: Market; request: Request; open: (request: Request) => void; prefix: string;
+  announce: (text: string) => void;
 }) {
   const query = new URLSearchParams({
     venue: market.venue, pair: market.pair, start: String(request.start), limit: "25",
   });
   const response = useSnapshot<Answer>("/api/v1/paper/replay-compare?" + query, 0);
   const [selected, select] = useState<number | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const notice = useRef<HTMLParagraphElement>(null);
   const link = request.link;
-  useEffect(() => {
-    if (!response.loading && link) document.getElementById(window.location.hash.slice(1))?.focus();
-  }, [response.loading, link]);
+  useLayoutEffect(() => {
+    if (response.loading) return;
+    if (link || request.focus) {
+      // The pressed control is gone once a new page mounts: move focus in the same step, to the
+      // linked evidence, the bar, or the reason it cannot be shown. Focus reads it out.
+      const target = link ? document.getElementById(window.location.hash.slice(1)) : null;
+      (target ?? heading.current ?? notice.current)?.focus();
+    } else if (notice.current?.getAttribute("role") !== "alert") {
+      // Focus stays on Why different?. A new live region is silent, so the panel's speaks. An alert speaks itself.
+      announce((heading.current ?? notice.current)?.textContent ?? "");
+    }
+  }, [response.loading, link, request.focus]);
+  const say = (role: "alert" | undefined, text: string) => <p role={role} ref={notice} tabIndex={-1}>{text}</p>;
   if (response.loading) return <p role="status">Comparing the full interval…</p>;
-  if ("error" in response) return <p role="alert">Comparison unavailable. {response.error}</p>;
+  if ("error" in response) return say("alert", "Comparison unavailable. " + response.error);
   const data = response.value;
   if (data?.schema_version !== "1" || data.mode !== "paper" || data.pack_id !== market.pack ||
-      data.venue !== market.venue || data.pair !== market.pair) return <p role="alert">{cannotVerify}</p>;
-  if (data.status === "unavailable") return <p role="status">Unavailable · {data.unavailable?.message ?? "Unknown reason"}</p>;
+      data.venue !== market.venue || data.pair !== market.pair) return say("alert", cannotVerify);
+  if (data.status === "unavailable") return say(undefined, "Unavailable · " + (data.unavailable?.message ?? "Unknown reason"));
   const info = data.comparison;
-  if (data.status !== "compared" || info?.version !== "1" || !info.attribution?.coverage ||
-      !info.page || !info.rules || !Array.isArray(data.bars) || !data.bars.length ||
-      !data.replay?.pack_sha256 || !data.replay.data_manifest_sha256) return <p role="alert">{cannotVerify}</p>;
+  if (data.status !== "compared" || typeof data.label !== "string" || info?.version !== "1" ||
+      !info.attribution?.coverage || !info.page || !info.rules || !Array.isArray(data.bars) || (!data.bars.length && !link) ||
+      !data.replay?.pack_sha256 || !data.replay.data_manifest_sha256) return say("alert", cannotVerify);
   const identity = JSON.stringify([data.replay.pack_sha256, data.replay.data_manifest_sha256, data.window, data.bar_count]);
   const { page, first_divergence: first, first_unknown: unknown } = info;
   const focus = request.start === "first" ? first?.index ?? unknown?.index : undefined;
@@ -143,46 +166,58 @@ function Window({ market, request, open, prefix }: {
   const fingerprint = data.replay.pack_sha256 + "-" + data.replay.data_manifest_sha256;
   if ((request.identity && identity !== request.identity) || !bar ||
       (link && selected === null && (link.stamp !== bar.bar_ts || link.fingerprint !== fingerprint))) {
-    return <p role="alert">The evidence changed. Close and reopen the comparison.</p>;
+    return say("alert", "The evidence changed. Close and reopen the comparison.");
   }
   const coverage = info.attribution.coverage;
+  // An unknown bar, or a due bar neither side has, before the first difference
+  // could hide an earlier one: those bars are not agreement.
+  const unseen = !!first && ((!!unknown && unknown.index < first.index) ||
+    (typeof coverage.first_missing_both_ms === "number" && coverage.first_missing_both_ms < first.bar_ts));
   const move = (start: number | "first") => {
     clearLink(prefix);
+    announce("");
     if (start === request.start) select(null);
-    else open({ start, identity });
+    else open({ start, identity, focus: true });
   };
   const anchor = prefix + index + "-" + bar.bar_ts + "-" + fingerprint + "-";
   return <section className="kbot-replay-compare" aria-label="Paper and replay">
     <h3>Paper and replay</h3>
-    <p>Both are simulations. {data.counts.match} matching decisions across {data.bar_count} bars.
+    <p>{data.label} {data.counts.match} matching decisions across {data.bar_count} bars.
       {" "}Prices and sizes can differ even when decisions agree.</p>
-    {coverage.status !== "observed" && <p>Coverage unknown · {coverage.unobserved_rows} bars with incomplete
-      evidence · {coverage.missing_both} intervals missing on both sides.</p>}
-    <p>{first ? "First difference at index " + first.index : "No observed decision difference."}
-      {unknown ? " First unknown at index " + unknown.index + "." : ""}</p>
+    {coverage.status !== "observed" && <p>Coverage unknown · {plural(coverage.unobserved_rows, "bar")} with incomplete
+      evidence · {plural(coverage.missing_both, "due bar")} missing on both sides.</p>}
+    <p>{!first ? "No observed decision difference." : unseen
+      ? "First observed difference at index " + first.index + ". Evidence before it is incomplete, so an earlier "
+        + "difference cannot be ruled out."
+      : "First difference at index " + first.index + "."}
+      {unknown ? " First unknown at index " + unknown.index + "." : ""}
+      {first || unknown ? " Indexes count from zero." : ""}</p>
     <div className="kbot-paper-status__actions">
-      {first && <button type="button" onClick={() => move("first")}>First difference</button>}
+      {first && <button type="button" onClick={() => move("first")}>
+        {unseen ? "First observed difference" : "First difference"}</button>}
       {unknown && <button type="button" onClick={() => move(unknown.index)}>First unknown</button>}
       {page.previous !== null && <button type="button" onClick={() => move(page.previous!)}>Earlier bars</button>}
       {page.next !== null && <button type="button" onClick={() => move(page.next!)}>Later bars</button>}
     </div>
     <DecisionMarkers bars={data.bars} start={page.start} active={index} open={input => {
+      // A bar on this page is selected like the bar list does; one off it opens a page that starts there.
       if (input < page.start || input >= page.start + data.bars.length) move(input);
-      else { clearLink(prefix); select(input); }
+      else { clearLink(prefix); announce(""); select(input); }
     }} />
     <label>Inspect bar
-      <select value={index} onChange={event => { clearLink(prefix); select(Number(event.target.value)); }}>
+      <select value={index} onChange={event => { clearLink(prefix); announce(""); select(Number(event.target.value)); }}>
         {data.bars.map((row, offset) => <option key={row.bar_ts} value={page.start + offset}>
           {page.start + offset} · {when(row.bar_ts)} · {labels[row.class] ?? "Unknown"}
         </option>)}
       </select>
     </label>
-    <h4 aria-live="polite">Bar {index} · {labels[bar.class] ?? "Unknown"}</h4>
+    <h4 ref={heading} tabIndex={-1} aria-live="polite">Bar {index} · {labels[bar.class] ?? "Unknown"}</h4>
     <p>{bar.reason ?? "Reason unknown."}</p>
     <dl>{Object.entries(bar.attribution).map(([key, value]) =>
       <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{value.replaceAll("_", " ")}</dd></div>)}</dl>
-    {bar.replay && <RerunDecision market={market} stamp={bar.bar_ts} replay={data.replay} />}
     <Evidence bar={bar} anchor={anchor} rules={info.rules} />
+    {bar.replay && <RerunDecision key={JSON.stringify([market, identity, bar.bar_ts])} market={market}
+      replay={data.replay} bars={data.bars} start={page.start} index={index} stamp={bar.bar_ts} announce={announce} />}
     <details>
       <summary>All counts and model differences</summary>
       {Object.entries(data.counts).map(([name, count]) => <p key={name}>{labels[name] ?? name} · {count}</p>)}
@@ -208,11 +243,18 @@ export function ReplayComparePanel(market: Market) {
     return { start: index, link: { index, stamp: Number(parts[2]), fingerprint: parts[3] } };
   }
   const [navigation, increment] = useState(0);
-  const [request, setRequest] = useState<Request | null>(fromHash);
+  const [request, setRequest] = useState<Request | null>(() => (window.location.hash === followed ? null : fromHash()));
+  const [said, setSaid] = useState("");
+  useEffect(() => {
+    if (request?.link) followed = window.location.hash;
+    else if (request === null && window.location.hash === followed) clearLink(prefix);
+  }, [request, prefix]);
   useEffect(() => {
     const back = () => {
+      followed = window.location.hash;
       const link = fromHash();
       if (link && !document.getElementById(window.location.hash.slice(1))) {
+        setSaid("");
         // A history traversal can stay on this page but target a different bar.
         // Clear local selection so the target digest is checked again.
         increment(value => value + 1);
@@ -224,7 +266,9 @@ export function ReplayComparePanel(market: Market) {
   }, [prefix]);
   return <div>
     <button type="button" className="kbot-paper-status__action" aria-expanded={request !== null}
-      onClick={() => { clearLink(prefix); setRequest(request ? null : { start: "first" }); }}>Why different?</button>
-    {request && <Window key={navigation + "-" + request.start} market={market} request={request} open={setRequest} prefix={prefix} />}
+      onClick={() => { clearLink(prefix); setSaid(""); setRequest(request ? null : { start: "first" }); }}>Why different?</button>
+    {request && <p role="status" className="kbot-replay-compare__said">{said}</p>}
+    {request && <Window key={navigation + "-" + request.start} market={market} request={request} open={setRequest}
+      prefix={prefix} announce={setSaid} />}
   </div>;
 }

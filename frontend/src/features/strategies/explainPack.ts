@@ -5,6 +5,7 @@
  * marks anything "valid" or "safe": unknown constructs are reported as
  * unsupported, with the raw detail shown safely as text.
  */
+import { publicPair, publicVenue } from "../paper/marketAvailability";
 
 export const NOT_SUPPLIED = "not supplied";
 
@@ -379,7 +380,25 @@ function describeTimeframe(value: Json): ExplainResult["timeframe"] {
   return { supported: true, interval: value, text: `${value} (one bar per ${perBar})` };
 }
 
-function describeMarkets(value: Json): MarketExplanation[] {
+// JSON.parse reads 2.0, 2e0 or 20e-1 as 2, but the engine refuses a registry
+// number written with a fraction or exponent. Any such spelling of the key in
+// the bytes counts as a value no registry admits.
+const NON_INTEGER_REGISTRY = /"venue_registry_version"\s*:\s*-?\d+[.eE]/;
+
+/**
+ * Which markets the pack's registry admits. Without `venue_registry_version`
+ * the original venues; with the integer 2 exactly one public market
+ * (Hyperliquid UBTC-USDC or HollaEx BTC-USDT); any other value none, as the
+ * engine refuses it.
+ */
+function registryAdmits(registry: Json | undefined, count: number, venue: string, pair: unknown): boolean {
+  if (registry === undefined) {
+    return (KNOWN_VENUES as readonly string[]).includes(venue);
+  }
+  return registry === 2 && count === 1 && publicVenue(venue) && publicPair(venue) === pair;
+}
+
+function describeMarkets(value: Json, registry: Json | undefined): MarketExplanation[] {
   if (!Array.isArray(value) || value.length === 0) {
     return [
       {
@@ -401,7 +420,7 @@ function describeMarkets(value: Json): MarketExplanation[] {
     }
     const venue = entry.venue;
     const pair = entry.pair;
-    const venueOk = typeof venue === "string" && (KNOWN_VENUES as readonly string[]).includes(venue);
+    const venueOk = typeof venue === "string" && registryAdmits(registry, value.length, venue, pair);
     const pairOk = typeof pair === "string" && /^[A-Z0-9]{2,16}(-[A-Z0-9]{2,16})?$/.test(pair);
     if (!venueOk || !pairOk) {
       return {
@@ -710,7 +729,8 @@ export function explainPack(bytes: string, revisionId: string | null): ExplainRe
   const timeframe = describeTimeframe(pack.timeframe);
   const entry = describeCondition(pack.entry, 1);
   const exit = describeCondition(pack.exit, 1);
-  const markets = describeMarkets(pack.markets);
+  const registry = NON_INTEGER_REGISTRY.test(bytes) ? "not an integer" : pack.venue_registry_version;
+  const markets = describeMarkets(pack.markets, registry);
   const allocation = isRecord(pack.risk)
     ? describeAllocation(pack.risk.max_account_pct)
     : { supported: false, text: `an unsupported risk block (${safelyStringify(pack.risk)})` };
