@@ -1,0 +1,1220 @@
+{
+  "borrow": {
+    "body": {
+      "result": {
+        "carry": [
+          {
+            "bar": 3,
+            "collateral_change": "-2.000000",
+            "mark": "100",
+            "rate": "0.001"
+          },
+          {
+            "bar": 4,
+            "collateral_change": "-2.000000",
+            "mark": "100",
+            "rate": "0.001"
+          }
+        ],
+        "cash": "896.000000",
+        "collateral": "0",
+        "decisions": [
+          {
+            "bar": 1,
+            "cash": "1000",
+            "collateral": "0",
+            "equity": "1000",
+            "first_fill": 0,
+            "liquidation_price": null,
+            "maintenance": "0",
+            "reason": "warmup",
+            "signal": "warmup",
+            "signed_quantity": "0",
+            "stop": null
+          },
+          {
+            "bar": 2,
+            "cash": "500.000",
+            "collateral": "500.000",
+            "equity": "1000.000",
+            "first_fill": 0,
+            "liquidation_price": "119.04761904762",
+            "maintenance": "100.00000",
+            "reason": "entry",
+            "signal": "entry",
+            "signed_quantity": "-20.000",
+            "stop": "105"
+          },
+          {
+            "bar": 3,
+            "cash": "500.000",
+            "collateral": "498.000000",
+            "equity": "998.000000",
+            "first_fill": 1,
+            "liquidation_price": "118.952380952381",
+            "maintenance": "100.00000",
+            "reason": "hold",
+            "signal": "entry",
+            "signed_quantity": "-20.000",
+            "stop": "105"
+          },
+          {
+            "bar": 4,
+            "cash": "896.000000",
+            "collateral": "0",
+            "equity": "896.000000",
+            "first_fill": 1,
+            "liquidation_price": null,
+            "maintenance": "0",
+            "reason": "stop",
+            "signal": "entry",
+            "signed_quantity": "0",
+            "stop": null
+          }
+        ],
+        "entry_price": null,
+        "equity": "896.000000",
+        "fills": [
+          {
+            "bar": 2,
+            "cash": "500.000",
+            "cash_change": "-500.000",
+            "collateral": "500",
+            "fee": "0.000",
+            "price": "100",
+            "qty": "20.000",
+            "reason": "entry",
+            "side": "sell",
+            "uncovered": "0"
+          },
+          {
+            "bar": 4,
+            "cash": "896.000000",
+            "cash_change": "396.000000",
+            "collateral": "396.000000",
+            "fee": "0.000",
+            "price": "105",
+            "qty": "20.000",
+            "reason": "stop",
+            "side": "buy",
+            "uncovered": "0"
+          }
+        ],
+        "leverage": 4,
+        "liquidation_price": null,
+        "liquidations": 0,
+        "mode": "paper_replay",
+        "model": {
+          "assumptions": "Signals from the closed bar act at the next trade open. One isolated position takes the most whole lots whose margin, the notional divided by the leverage, and fee fit the account cap. It posts that margin rounded up to 12 decimals, or the cap less the fee when rounding up would exceed it. Each bar runs in time order, its open first. Carry due at the open settles on the opening mark for a position held before it: positive funding moves from long to short, and borrow interest from the short. Then an opening mark at or past the liquidation price liquidates there, a trade open at or past the stop closes there, and an exit signal closes at the trade open. An entry is refused on a frozen bar or when the opening mark already puts it at or below maintenance. During the bar, a mark extreme at or past the liquidation price liquidates at that price before a trade extreme at or past the stop closes at the stop. Every fill pays the recording's fee, and a liquidation also pays the liquidation fee, but a close never charges more than its collateral holds at the fill price. A liquidation fee of at least the maintenance rate takes all that is left. Only a loss beyond the collateral is uncovered, and it is never taken from cash. Size is unknown.",
+          "id": "isolated_mark",
+          "resolution": "bar",
+          "size": "unknown",
+          "timeframe": "1h",
+          "version": 1
+        },
+        "net_carry": "-4.000000",
+        "product": "spot_margin_short",
+        "quote": "USDT",
+        "sha256": {
+          "cash": "cb4b3f28afa973c9c271161b1dec2fedbdd002314a663eedfdd4a3e0d644551d",
+          "decisions": "36bc2cf602d4e0fe37502c8689b7475e11a57d0077fa51f2cd4975141f8c59df",
+          "pack": "347ffda640d73a50eba492823e2aaccb56963ee305afd20265469eb98da89074",
+          "recording": "e0d276a04ecb8c34f61f3b7f3401a916163706308cb7413bc605f1be66eee092"
+        },
+        "side": "short",
+        "signed_quantity": "0",
+        "starting_cash": "1000",
+        "stop": null,
+        "uncovered": "0",
+        "version": 1
+      },
+      "revision_id": "347ffda640d73a50eba492823e2aaccb56963ee305afd20265469eb98da89074"
+    },
+    "plan": {
+      "author": "krellbot tests",
+      "entry": [
+        "sma2",
+        ">",
+        1
+      ],
+      "execution": {
+        "entries": [
+          {
+            "order_type": "market",
+            "time_in_force": "ioc",
+            "weight_bps": 10000
+          }
+        ],
+        "margin": {
+          "collateral": "isolated",
+          "leverage": 4,
+          "model": "isolated_mark",
+          "product": "spot_margin_short",
+          "side": "short"
+        }
+      },
+      "exit": [
+        "volume",
+        ">",
+        5
+      ],
+      "id": "isolated-margin",
+      "indicators": {
+        "sma2": {
+          "fn": "sma",
+          "len": 2,
+          "src": "close"
+        }
+      },
+      "label": "Isolated margin",
+      "markets": [
+        {
+          "pair": "BTCUSDT",
+          "venue": "binance"
+        }
+      ],
+      "origin": "Test fixture.",
+      "risk": {
+        "max_account_pct": 50,
+        "stop": {
+          "pct": 5,
+          "type": "pct"
+        }
+      },
+      "schema_version": 1.1,
+      "timeframe": "1h",
+      "version": "1.0.0"
+    },
+    "recording": {
+      "cash": "1000",
+      "fee_bps": 0,
+      "frames": [
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 0,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 3600000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 7200000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 10800000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "106",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 14400000,
+          "volume": "1"
+        }
+      ],
+      "instrument": {
+        "first_rate_ms": 0,
+        "liquidation_fee_bps": 25,
+        "lot": "0.001",
+        "maintenance_bps": 500,
+        "max_leverage": 10,
+        "pair": "BTCUSDT",
+        "product": "spot_margin_short",
+        "quote": "USDT",
+        "rate_period_bars": 1,
+        "source": "public_recording",
+        "venue": "binance"
+      },
+      "marks": [
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 0,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 3600000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 7200000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 10800000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 14400000,
+          "volume": "1"
+        }
+      ],
+      "pair": "BTCUSDT",
+      "rates": [
+        {
+          "rate": "0.001",
+          "ts_ms": 0
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 3600000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 7200000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 10800000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 14400000
+        }
+      ],
+      "timeframe": "1h",
+      "venue": "binance"
+    }
+  },
+  "gap": {
+    "body": {
+      "result": {
+        "carry": [
+          {
+            "bar": 3,
+            "collateral_change": "2.000000",
+            "mark": "100",
+            "rate": "0.001"
+          },
+          {
+            "bar": 4,
+            "collateral_change": "2.600000",
+            "mark": "130",
+            "rate": "0.001"
+          }
+        ],
+        "cash": "500.000",
+        "collateral": "0",
+        "decisions": [
+          {
+            "bar": 1,
+            "cash": "1000",
+            "collateral": "0",
+            "equity": "1000",
+            "first_fill": 0,
+            "liquidation_price": null,
+            "maintenance": "0",
+            "reason": "warmup",
+            "signal": "warmup",
+            "signed_quantity": "0",
+            "stop": null
+          },
+          {
+            "bar": 2,
+            "cash": "500.000",
+            "collateral": "500.000",
+            "equity": "1000.000",
+            "first_fill": 0,
+            "liquidation_price": "119.04761904762",
+            "maintenance": "100.00000",
+            "reason": "entry",
+            "signal": "entry",
+            "signed_quantity": "-20.000",
+            "stop": "150"
+          },
+          {
+            "bar": 3,
+            "cash": "500.000",
+            "collateral": "502.000000",
+            "equity": "1002.000000",
+            "first_fill": 1,
+            "liquidation_price": "119.142857142858",
+            "maintenance": "100.00000",
+            "reason": "hold",
+            "signal": "entry",
+            "signed_quantity": "-20.000",
+            "stop": "150"
+          },
+          {
+            "bar": 4,
+            "cash": "500.000",
+            "collateral": "0",
+            "equity": "500.000",
+            "first_fill": 1,
+            "liquidation_price": null,
+            "maintenance": "0",
+            "reason": "liquidation",
+            "signal": "entry",
+            "signed_quantity": "0",
+            "stop": null
+          }
+        ],
+        "entry_price": null,
+        "equity": "500.000",
+        "fills": [
+          {
+            "bar": 2,
+            "cash": "500.000",
+            "cash_change": "-500.000",
+            "collateral": "500",
+            "fee": "0.000",
+            "price": "100",
+            "qty": "20.000",
+            "reason": "entry",
+            "side": "sell",
+            "uncovered": "0"
+          },
+          {
+            "bar": 4,
+            "cash": "500.000",
+            "cash_change": "0",
+            "collateral": "-95.400000",
+            "fee": "0",
+            "price": "130",
+            "qty": "20.000",
+            "reason": "liquidation",
+            "side": "buy",
+            "uncovered": "95.400000"
+          }
+        ],
+        "leverage": 4,
+        "liquidation_price": null,
+        "liquidations": 1,
+        "mode": "paper_replay",
+        "model": {
+          "assumptions": "Signals from the closed bar act at the next trade open. One isolated position takes the most whole lots whose margin, the notional divided by the leverage, and fee fit the account cap. It posts that margin rounded up to 12 decimals, or the cap less the fee when rounding up would exceed it. Each bar runs in time order, its open first. Carry due at the open settles on the opening mark for a position held before it: positive funding moves from long to short, and borrow interest from the short. Then an opening mark at or past the liquidation price liquidates there, a trade open at or past the stop closes there, and an exit signal closes at the trade open. An entry is refused on a frozen bar or when the opening mark already puts it at or below maintenance. During the bar, a mark extreme at or past the liquidation price liquidates at that price before a trade extreme at or past the stop closes at the stop. Every fill pays the recording's fee, and a liquidation also pays the liquidation fee, but a close never charges more than its collateral holds at the fill price. A liquidation fee of at least the maintenance rate takes all that is left. Only a loss beyond the collateral is uncovered, and it is never taken from cash. Size is unknown.",
+          "id": "isolated_mark",
+          "resolution": "bar",
+          "size": "unknown",
+          "timeframe": "1h",
+          "version": 1
+        },
+        "net_carry": "4.600000",
+        "product": "linear_perpetual",
+        "quote": "USDT",
+        "sha256": {
+          "cash": "523af3f9bd54827c9d69f6d4aa15606da82cfa9ef16eb1bfcbe98203583ac8fa",
+          "decisions": "4ebd39a3b9a637f6de49ed07d5c6a0088540e1545ef79ea7c583988dffcdec10",
+          "pack": "be5984a5641d351a52784571ed467c6d17853b40b34a866e9e73078b8bc07691",
+          "recording": "67608856c31b0bf3f7c2b83c6aaff4118333219119456ac5d5304738f220bed0"
+        },
+        "side": "short",
+        "signed_quantity": "0",
+        "starting_cash": "1000",
+        "stop": null,
+        "uncovered": "95.400000",
+        "version": 1
+      },
+      "revision_id": "be5984a5641d351a52784571ed467c6d17853b40b34a866e9e73078b8bc07691"
+    },
+    "plan": {
+      "author": "krellbot tests",
+      "entry": [
+        "sma2",
+        ">",
+        1
+      ],
+      "execution": {
+        "entries": [
+          {
+            "order_type": "market",
+            "time_in_force": "ioc",
+            "weight_bps": 10000
+          }
+        ],
+        "margin": {
+          "collateral": "isolated",
+          "leverage": 4,
+          "model": "isolated_mark",
+          "product": "linear_perpetual",
+          "side": "short"
+        }
+      },
+      "exit": [
+        "volume",
+        ">",
+        5
+      ],
+      "id": "isolated-margin",
+      "indicators": {
+        "sma2": {
+          "fn": "sma",
+          "len": 2,
+          "src": "close"
+        }
+      },
+      "label": "Isolated margin",
+      "markets": [
+        {
+          "pair": "BTCUSDT",
+          "venue": "binance"
+        }
+      ],
+      "origin": "Test fixture.",
+      "risk": {
+        "max_account_pct": 50,
+        "stop": {
+          "pct": 50,
+          "type": "pct"
+        }
+      },
+      "schema_version": 1.1,
+      "timeframe": "1h",
+      "version": "1.0.0"
+    },
+    "recording": {
+      "cash": "1000",
+      "fee_bps": 0,
+      "frames": [
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 0,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 3600000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 7200000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 10800000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 14400000,
+          "volume": "1"
+        }
+      ],
+      "instrument": {
+        "first_rate_ms": 0,
+        "liquidation_fee_bps": 25,
+        "lot": "0.001",
+        "maintenance_bps": 500,
+        "max_leverage": 10,
+        "pair": "BTCUSDT",
+        "product": "linear_perpetual",
+        "quote": "USDT",
+        "rate_period_bars": 1,
+        "source": "public_recording",
+        "venue": "binance"
+      },
+      "marks": [
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 0,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 3600000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 7200000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 10800000,
+          "volume": "1"
+        },
+        {
+          "close": "130",
+          "high": "130",
+          "low": "130",
+          "open": "130",
+          "ts_ms": 14400000,
+          "volume": "1"
+        }
+      ],
+      "pair": "BTCUSDT",
+      "rates": [
+        {
+          "rate": "0.001",
+          "ts_ms": 0
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 3600000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 7200000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 10800000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 14400000
+        }
+      ],
+      "timeframe": "1h",
+      "venue": "binance"
+    }
+  },
+  "refused": {
+    "body": {
+      "result": {
+        "carry": [],
+        "cash": "500.000",
+        "collateral": "500.000",
+        "decisions": [
+          {
+            "bar": 1,
+            "cash": "1000",
+            "collateral": "0",
+            "equity": "1000",
+            "first_fill": 0,
+            "liquidation_price": null,
+            "maintenance": "0",
+            "reason": "warmup",
+            "signal": "warmup",
+            "signed_quantity": "0",
+            "stop": null
+          },
+          {
+            "bar": 2,
+            "cash": "1000",
+            "collateral": "0",
+            "equity": "1000",
+            "first_fill": 0,
+            "liquidation_price": null,
+            "maintenance": "0",
+            "reason": "frozen",
+            "signal": "entry",
+            "signed_quantity": "0",
+            "stop": null
+          },
+          {
+            "bar": 3,
+            "cash": "1000",
+            "collateral": "0",
+            "equity": "1000",
+            "first_fill": 0,
+            "liquidation_price": null,
+            "maintenance": "0",
+            "reason": "below_maintenance",
+            "signal": "entry",
+            "signed_quantity": "0",
+            "stop": null
+          },
+          {
+            "bar": 4,
+            "cash": "500.000",
+            "collateral": "500.000",
+            "equity": "1000.000",
+            "first_fill": 0,
+            "liquidation_price": "119.04761904762",
+            "maintenance": "100.00000",
+            "reason": "entry",
+            "signal": "entry",
+            "signed_quantity": "-20.000",
+            "stop": "150"
+          }
+        ],
+        "entry_price": "100",
+        "equity": "1000.000",
+        "fills": [
+          {
+            "bar": 4,
+            "cash": "500.000",
+            "cash_change": "-500.000",
+            "collateral": "500",
+            "fee": "0.000",
+            "price": "100",
+            "qty": "20.000",
+            "reason": "entry",
+            "side": "sell",
+            "uncovered": "0"
+          }
+        ],
+        "leverage": 4,
+        "liquidation_price": "119.04761904762",
+        "liquidations": 0,
+        "mode": "paper_replay",
+        "model": {
+          "assumptions": "Signals from the closed bar act at the next trade open. One isolated position takes the most whole lots whose margin, the notional divided by the leverage, and fee fit the account cap. It posts that margin rounded up to 12 decimals, or the cap less the fee when rounding up would exceed it. Each bar runs in time order, its open first. Carry due at the open settles on the opening mark for a position held before it: positive funding moves from long to short, and borrow interest from the short. Then an opening mark at or past the liquidation price liquidates there, a trade open at or past the stop closes there, and an exit signal closes at the trade open. An entry is refused on a frozen bar or when the opening mark already puts it at or below maintenance. During the bar, a mark extreme at or past the liquidation price liquidates at that price before a trade extreme at or past the stop closes at the stop. Every fill pays the recording's fee, and a liquidation also pays the liquidation fee, but a close never charges more than its collateral holds at the fill price. A liquidation fee of at least the maintenance rate takes all that is left. Only a loss beyond the collateral is uncovered, and it is never taken from cash. Size is unknown.",
+          "id": "isolated_mark",
+          "resolution": "bar",
+          "size": "unknown",
+          "timeframe": "1h",
+          "version": 1
+        },
+        "net_carry": "0",
+        "product": "linear_perpetual",
+        "quote": "USDT",
+        "sha256": {
+          "cash": "8dacf2b021204d84aa6340d6e9a23a1b37710f4df15b67f5e4ccd77732f80162",
+          "decisions": "4c384b8a60dbcad649c54c05bb741b98f2022cdd29676bedd81563a8d7533ea9",
+          "pack": "be5984a5641d351a52784571ed467c6d17853b40b34a866e9e73078b8bc07691",
+          "recording": "5dff8d12767c3f180e2e37959d8908a2a7c45dfd2772a3a9525f153bad7923a1"
+        },
+        "side": "short",
+        "signed_quantity": "-20.000",
+        "starting_cash": "1000",
+        "stop": "150",
+        "uncovered": "0",
+        "version": 1
+      },
+      "revision_id": "be5984a5641d351a52784571ed467c6d17853b40b34a866e9e73078b8bc07691"
+    },
+    "plan": {
+      "author": "krellbot tests",
+      "entry": [
+        "sma2",
+        ">",
+        1
+      ],
+      "execution": {
+        "entries": [
+          {
+            "order_type": "market",
+            "time_in_force": "ioc",
+            "weight_bps": 10000
+          }
+        ],
+        "margin": {
+          "collateral": "isolated",
+          "leverage": 4,
+          "model": "isolated_mark",
+          "product": "linear_perpetual",
+          "side": "short"
+        }
+      },
+      "exit": [
+        "volume",
+        ">",
+        5
+      ],
+      "id": "isolated-margin",
+      "indicators": {
+        "sma2": {
+          "fn": "sma",
+          "len": 2,
+          "src": "close"
+        }
+      },
+      "label": "Isolated margin",
+      "markets": [
+        {
+          "pair": "BTCUSDT",
+          "venue": "binance"
+        }
+      ],
+      "origin": "Test fixture.",
+      "risk": {
+        "max_account_pct": 50,
+        "stop": {
+          "pct": 50,
+          "type": "pct"
+        }
+      },
+      "schema_version": 1.1,
+      "timeframe": "1h",
+      "version": "1.0.0"
+    },
+    "recording": {
+      "cash": "1000",
+      "fee_bps": 0,
+      "frames": [
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 0,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 3600000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 7200000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 10800000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 14400000,
+          "volume": "1"
+        }
+      ],
+      "frozen_ms": [
+        7200000
+      ],
+      "instrument": {
+        "first_rate_ms": 0,
+        "liquidation_fee_bps": 25,
+        "lot": "0.001",
+        "maintenance_bps": 500,
+        "max_leverage": 10,
+        "pair": "BTCUSDT",
+        "product": "linear_perpetual",
+        "quote": "USDT",
+        "rate_period_bars": 1,
+        "source": "public_recording",
+        "venue": "binance"
+      },
+      "marks": [
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 0,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 3600000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 7200000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "125",
+          "low": "100",
+          "open": "125",
+          "ts_ms": 10800000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 14400000,
+          "volume": "1"
+        }
+      ],
+      "pair": "BTCUSDT",
+      "rates": [
+        {
+          "rate": "0.001",
+          "ts_ms": 0
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 3600000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 7200000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 10800000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 14400000
+        }
+      ],
+      "timeframe": "1h",
+      "venue": "binance"
+    }
+  },
+  "short": {
+    "body": {
+      "result": {
+        "carry": [
+          {
+            "bar": 3,
+            "collateral_change": "2.000000",
+            "mark": "100",
+            "rate": "0.001"
+          },
+          {
+            "bar": 4,
+            "collateral_change": "2.000000",
+            "mark": "100",
+            "rate": "0.001"
+          }
+        ],
+        "cash": "500.000",
+        "collateral": "504.000000",
+        "decisions": [
+          {
+            "bar": 1,
+            "cash": "1000",
+            "collateral": "0",
+            "equity": "1000",
+            "first_fill": 0,
+            "liquidation_price": null,
+            "maintenance": "0",
+            "reason": "warmup",
+            "signal": "warmup",
+            "signed_quantity": "0",
+            "stop": null
+          },
+          {
+            "bar": 2,
+            "cash": "500.000",
+            "collateral": "500.000",
+            "equity": "1000.000",
+            "first_fill": 0,
+            "liquidation_price": "119.04761904762",
+            "maintenance": "100.00000",
+            "reason": "entry",
+            "signal": "entry",
+            "signed_quantity": "-20.000",
+            "stop": "150"
+          },
+          {
+            "bar": 3,
+            "cash": "500.000",
+            "collateral": "502.000000",
+            "equity": "1002.000000",
+            "first_fill": 1,
+            "liquidation_price": "119.142857142858",
+            "maintenance": "100.00000",
+            "reason": "hold",
+            "signal": "entry",
+            "signed_quantity": "-20.000",
+            "stop": "150"
+          },
+          {
+            "bar": 4,
+            "cash": "500.000",
+            "collateral": "504.000000",
+            "equity": "1004.000000",
+            "first_fill": 1,
+            "liquidation_price": "119.238095238096",
+            "maintenance": "100.00000",
+            "reason": "hold",
+            "signal": "entry",
+            "signed_quantity": "-20.000",
+            "stop": "150"
+          }
+        ],
+        "entry_price": "100",
+        "equity": "1004.000000",
+        "fills": [
+          {
+            "bar": 2,
+            "cash": "500.000",
+            "cash_change": "-500.000",
+            "collateral": "500",
+            "fee": "0.000",
+            "price": "100",
+            "qty": "20.000",
+            "reason": "entry",
+            "side": "sell",
+            "uncovered": "0"
+          }
+        ],
+        "leverage": 4,
+        "liquidation_price": "119.238095238096",
+        "liquidations": 0,
+        "mode": "paper_replay",
+        "model": {
+          "assumptions": "Signals from the closed bar act at the next trade open. One isolated position takes the most whole lots whose margin, the notional divided by the leverage, and fee fit the account cap. It posts that margin rounded up to 12 decimals, or the cap less the fee when rounding up would exceed it. Each bar runs in time order, its open first. Carry due at the open settles on the opening mark for a position held before it: positive funding moves from long to short, and borrow interest from the short. Then an opening mark at or past the liquidation price liquidates there, a trade open at or past the stop closes there, and an exit signal closes at the trade open. An entry is refused on a frozen bar or when the opening mark already puts it at or below maintenance. During the bar, a mark extreme at or past the liquidation price liquidates at that price before a trade extreme at or past the stop closes at the stop. Every fill pays the recording's fee, and a liquidation also pays the liquidation fee, but a close never charges more than its collateral holds at the fill price. A liquidation fee of at least the maintenance rate takes all that is left. Only a loss beyond the collateral is uncovered, and it is never taken from cash. Size is unknown.",
+          "id": "isolated_mark",
+          "resolution": "bar",
+          "size": "unknown",
+          "timeframe": "1h",
+          "version": 1
+        },
+        "net_carry": "4.000000",
+        "product": "linear_perpetual",
+        "quote": "USDT",
+        "sha256": {
+          "cash": "892a202384ab519d47185b84c3e6fde112e458dae5d34c140f06fa285d80ccb9",
+          "decisions": "4b0f56b853c9e19993d11cd25dfa49dc851596ad8cea8d1833ac519b5b7c34f0",
+          "pack": "be5984a5641d351a52784571ed467c6d17853b40b34a866e9e73078b8bc07691",
+          "recording": "5d8b5008ad9952e24232846fa8359c83b561dc50365e95711ee21747f5b0c37d"
+        },
+        "side": "short",
+        "signed_quantity": "-20.000",
+        "starting_cash": "1000",
+        "stop": "150",
+        "uncovered": "0",
+        "version": 1
+      },
+      "revision_id": "be5984a5641d351a52784571ed467c6d17853b40b34a866e9e73078b8bc07691"
+    },
+    "plan": {
+      "author": "krellbot tests",
+      "entry": [
+        "sma2",
+        ">",
+        1
+      ],
+      "execution": {
+        "entries": [
+          {
+            "order_type": "market",
+            "time_in_force": "ioc",
+            "weight_bps": 10000
+          }
+        ],
+        "margin": {
+          "collateral": "isolated",
+          "leverage": 4,
+          "model": "isolated_mark",
+          "product": "linear_perpetual",
+          "side": "short"
+        }
+      },
+      "exit": [
+        "volume",
+        ">",
+        5
+      ],
+      "id": "isolated-margin",
+      "indicators": {
+        "sma2": {
+          "fn": "sma",
+          "len": 2,
+          "src": "close"
+        }
+      },
+      "label": "Isolated margin",
+      "markets": [
+        {
+          "pair": "BTCUSDT",
+          "venue": "binance"
+        }
+      ],
+      "origin": "Test fixture.",
+      "risk": {
+        "max_account_pct": 50,
+        "stop": {
+          "pct": 50,
+          "type": "pct"
+        }
+      },
+      "schema_version": 1.1,
+      "timeframe": "1h",
+      "version": "1.0.0"
+    },
+    "recording": {
+      "cash": "1000",
+      "fee_bps": 0,
+      "frames": [
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 0,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 3600000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 7200000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 10800000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 14400000,
+          "volume": "1"
+        }
+      ],
+      "instrument": {
+        "first_rate_ms": 0,
+        "liquidation_fee_bps": 25,
+        "lot": "0.001",
+        "maintenance_bps": 500,
+        "max_leverage": 10,
+        "pair": "BTCUSDT",
+        "product": "linear_perpetual",
+        "quote": "USDT",
+        "rate_period_bars": 1,
+        "source": "public_recording",
+        "venue": "binance"
+      },
+      "marks": [
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 0,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 3600000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 7200000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 10800000,
+          "volume": "1"
+        },
+        {
+          "close": "100",
+          "high": "100",
+          "low": "100",
+          "open": "100",
+          "ts_ms": 14400000,
+          "volume": "1"
+        }
+      ],
+      "pair": "BTCUSDT",
+      "rates": [
+        {
+          "rate": "0.001",
+          "ts_ms": 0
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 3600000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 7200000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 10800000
+        },
+        {
+          "rate": "0.001",
+          "ts_ms": 14400000
+        }
+      ],
+      "timeframe": "1h",
+      "venue": "binance"
+    }
+  }
+}
