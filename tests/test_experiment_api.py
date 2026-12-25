@@ -13,12 +13,14 @@ import contextlib
 import hashlib
 import json
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from krellbot.api import experiments as api
 from krellbot.application import experiment_transfer as transfer
 from krellbot.application.experiment_verifier import record
+from krellbot.research import experiment_manifest as manifest
 from tests.test_experiment_manifest import options
 from tests.test_experiment_verifier import candles, lock, nothing_runs, rehash
 from tests.test_markets_read_api import call, session
@@ -47,6 +49,7 @@ TOO_LARGE = {
 INVALID_REQUEST = {
     "error": {"code": "invalid_request", "message": "Send one JSON object of text fields, without query parameters."}
 }
+INVALID_FILE = {"error": {"code": "invalid_file", "message": "The pack and the data must each be one JSON file."}}
 
 
 def _files(home):
@@ -120,6 +123,13 @@ class Upload:
         }
         await app(scope, self.receive, self.send)
         return self.status, json.loads(self.output) if self.output else None
+
+
+def raising(error):
+    def fail(*_args, **_kwargs):
+        raise error
+
+    return fail
 
 
 def held(monkeypatch):
@@ -226,7 +236,7 @@ def test_a_draft_of_local_files_verifies_only_with_files_of_the_same_digests(tmp
     assert status == 200 and answer["result"]["status"] == "verified"
 
 
-def test_data_under_a_holdout_locked_on_the_exporting_home_never_leaves_in_a_draft(tmp_path):
+def test_export_refuses_a_spot_draft_whose_data_overlaps_a_holdout_locked_for_its_pack(tmp_path):
     home = tmp_path / "producer"
     lock(home, 0)
     app, headers = workstation(home)
@@ -269,7 +279,6 @@ def test_every_refusal_has_a_fixed_code_and_words_and_never_echoes_what_was_sent
     app, headers = workstation(tmp_path)
     draft = rehearsal_draft(tmp_path / "source")
     spot = {"source": "spot", "pack": json.dumps(_pack()), "data": json.dumps(candles()), **SPOT}
-    invalid_file = {"error": {"code": "invalid_file", "message": "The pack and the data must each be one JSON file."}}
     cases = [
         ("export", b'{"source":"rehearsal","source":"rehearsal"}', 400, INVALID_REQUEST),
         ("export", {"source": "rehearsal", "note": CANARY}, 400, INVALID_REQUEST),
@@ -294,9 +303,22 @@ def test_every_refusal_has_a_fixed_code_and_words_and_never_echoes_what_was_sent
             400,
             {"error": {"code": "invalid_experiment", "message": "Invalid spot settings."}},
         ),
-        ("export", {**spot, "pack": "{" + CANARY}, 400, invalid_file),
-        ("export", {**spot, "data": '{"a":1,"a":2,"b":"' + CANARY + '"}'}, 400, invalid_file),
-        ("export", {**spot, "data": '{"price":NaN}'}, 400, invalid_file),
+        ("export", {**spot, "pack": "{" + CANARY}, 400, INVALID_FILE),
+        ("export", {**spot, "data": '{"a":1,"a":2,"b":"' + CANARY + '"}'}, 400, INVALID_FILE),
+        ("export", {**spot, "data": '{"price":NaN}'}, 400, INVALID_FILE),
+        # The library reads a pack of the other kind as settings it cannot use.
+        (
+            "export",
+            {"source": "event", "pack": json.dumps(_pack()), "data": json.dumps(candles())},
+            400,
+            {"error": {"code": "invalid_experiment", "message": "This is a spot pack, not a prediction pack."}},
+        ),
+        (
+            "export",
+            {**spot, "pack": json.dumps(exact()["pack"])},
+            400,
+            {"error": {"code": "invalid_experiment", "message": "This is a prediction pack, not a spot pack."}},
+        ),
         (
             "export",
             {**spot, "data": json.dumps({**candles(), "venue": CANARY})},
@@ -377,6 +399,90 @@ def test_size_limits_hold_while_the_body_arrives_and_before_any_field_is_parsed(
         status, answer_headers, answer = post(app, headers, command, body)
         assert (status, answer) == (413, TOO_LARGE), (command, len(json.dumps(body)))
         assert answer_headers["cache-control"] == "no-store"
+
+
+def test_an_honest_body_that_json_escapes_to_twice_its_size_is_not_too_large(tmp_path, monkeypatch):
+    app, headers = workstation(tmp_path)
+    monkeypatch.setitem(api._LIMITS, "document", 10_000)
+
+    # Each quote is sent as two bytes, so this body is twice its field, and the field is at its limit.
+    status, _, answer = post(app, headers, "inspect", {"document": '"' * 10_000})
+
+    assert (status, answer["error"]["code"]) == (400, "invalid_draft")
+
+
+def test_a_body_that_is_not_one_flat_object_of_text_is_refused_before_it_is_parsed(tmp_path, monkeypatch):
+    app, headers = workstation(tmp_path)
+    parsed = []
+    monkeypatch.setattr(api, "json", SimpleNamespace(loads=lambda *args, **_kwargs: parsed.append(args)))
+
+    for body in [
+        b'{"document":["x"]}',
+        b'[{"document":"x"}]',
+        b'{"document":"x"}{"document":"x"}',
+        # An escaped backslash ends no text, so the brackets after it are outside.
+        b'{"document":"\\\\"}[{"a":"b"}]',
+        # More quotes than the largest body has.
+        json.dumps({"document": "x", **{f"k{n}": "x" for n in range(8)}}).encode(),
+    ]:
+        assert post(app, headers, "inspect", body)[::2] == (400, INVALID_REQUEST), body
+    assert parsed == []
+
+
+def test_a_file_holding_more_objects_and_arrays_than_a_draft_may_is_refused_as_a_file(tmp_path, monkeypatch):
+    app, headers = workstation(tmp_path)
+    monkeypatch.setattr(manifest, "_MAX_CONTAINERS", 3)
+
+    body = {"source": "spot", "pack": json.dumps(_pack()), "data": json.dumps(candles()), **SPOT}
+
+    assert post(app, headers, "export", body)[::2] == (400, INVALID_FILE)
+
+
+def test_only_listed_fixed_words_leave_whatever_the_libraries_or_a_failing_thread_say(tmp_path, monkeypatch, caplog):
+    app, headers = workstation(tmp_path)
+    draft = rehearsal_draft(tmp_path / "source")
+    for command, body, name, code, words in [
+        (
+            "export",
+            REHEARSAL,
+            "export",
+            "invalid_experiment",
+            "Krellbot could not record this experiment. Check the files and the settings.",
+        ),
+        ("inspect", {"document": draft}, "inspect", "invalid_draft", "Invalid experiment draft."),
+        (
+            "verify",
+            {"document": draft},
+            "attach",
+            "invalid_draft",
+            "Krellbot could not check this draft with these files.",
+        ),
+    ]:
+        with monkeypatch.context() as patched:
+            patched.setattr(transfer, name, raising(ValueError(CANARY)))
+            assert post(app, headers, command, body)[::2] == (400, {"error": {"code": code, "message": words}})
+    # Listed words leave as they are.
+    with monkeypatch.context() as patched:
+        patched.setattr(manifest, "MAX_BYTES", 5000)
+        too_large = {"error": {"code": "invalid_experiment", "message": "Experiment too large."}}
+        assert post(app, headers, "export", REHEARSAL)[::2] == (400, too_large)
+
+    # A refusal for a reason this route does not know names none.
+    refused = {"status": "refused", "group": None, "index": None, "expected": None, "actual": None}
+    with monkeypatch.context() as patched:
+        patched.setattr(api, "verify", lambda *_args: {**refused, "reason": CANARY, "message": CANARY})
+        status, _, checked = post(app, headers, "verify", {"document": draft})
+    message = "This workstation refused the run, so it was not verified."
+    assert (status, checked["result"]) == (200, {**refused, "reason": "refused", "message": message})
+
+    # A failure no library promised answers in fixed words, logs only its type, and gives back the place.
+    with monkeypatch.context() as patched:
+        patched.setattr(transfer, "inspect", raising(RuntimeError(CANARY)))
+        status, _, answer = post(app, headers, "inspect", {"document": draft})
+    failed = {"error": {"code": "experiment_failed", "message": "The experiment command could not finish. Try again."}}
+    assert (status, answer) == (500, failed)
+    assert "RuntimeError" in caplog.text and CANARY not in caplog.text
+    assert post(app, headers, "inspect", {"document": draft})[0] == 200
 
 
 def test_one_command_runs_at_a_time_and_keeps_its_place_until_its_thread_ends(tmp_path, monkeypatch):

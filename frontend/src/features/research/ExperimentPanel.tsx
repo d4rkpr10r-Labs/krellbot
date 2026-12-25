@@ -1,12 +1,12 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type RefObject } from "react";
 import { getCsrf } from "../../session";
 
 /**
  * Share an experiment as a draft, or read and verify a draft from someone else (X-10, docs/experiments.md).
  *
- * Nothing runs until a button is pressed, and only Verify reruns a strategy. Every answer names the SHA-256 of
- * the bytes the workstation read. One that does not name the bytes chosen here, or that arrives after any input
- * changed, is never shown.
+ * Nothing runs until a button is pressed, and only Verify reruns a strategy. A draft or verification names the
+ * SHA-256 of the bytes the workstation read. One that does not name the bytes chosen here, or that arrives after any
+ * input changed, is never shown. The status line announces each outcome once, and an error is its own alert.
  */
 
 const MIB = 1024 * 1024;
@@ -18,6 +18,11 @@ const UNREADABLE = "Krellbot could not read that file. Choose it again.";
 const NO_FILES = "Choose the pack and the data files.";
 const UNAVAILABLE = "The answer could not be checked, so nothing is shown. Try again.";
 const OFFLINE = "The files could not be sent or the workstation did not answer. Try again.";
+// The workstation runs each command to its end, whatever happens to the request that sent it.
+const NO_STOP = "Changing anything here or closing this panel does not stop it.";
+const LEFT = "An earlier command may still be finishing on this workstation. Its answer will not be shown.";
+const LEFT_BUSY =
+  "An earlier command is still finishing on this workstation, and its answer will not be shown. Try again when it ends.";
 const HEX = /^[0-9a-f]{64}$/;
 
 type Source = "rehearsal" | "spot" | "event";
@@ -37,16 +42,22 @@ type Result =
   | { status: "mismatch"; group: string; index: number | null; expected: unknown; actual: unknown }
   | { status: "refused"; message: string };
 type Answer = { status: number; body: unknown };
+// A command whose answer this panel dropped may still hold the workstation, until the workstation answers again.
+type Panel = { left: boolean; leave: () => void; answered: () => void };
 
+// Each setting, with what to type in it.
 const SETTINGS = [
-  ["starting_cash", "Starting cash"],
-  ["fee_bps", "Fee per side (basis points)"],
-  ["slippage_bps", "Slippage (basis points)"],
-  ["slippage_mult", "Slippage multiplier"],
+  ["starting_cash", "Starting cash", "a number above 0, such as 10000 or 2500.5, with no thousands separators"],
+  ["fee_bps", "Fee per side (basis points)", "a whole number from 0 to 10000, such as 40 for 0.40%"],
+  ["slippage_bps", "Slippage (basis points)", "a whole number from 0 to 10000, such as 5"],
+  ["slippage_mult", "Slippage multiplier", "a number of 0 or more, such as 1 or 1.5, with no thousands separators"],
 ] as const;
 type Settings = Record<(typeof SETTINGS)[number][0], string>;
 // The rehearsal's own costs, which research uses for Kraken.
 const DEFAULT_SETTINGS: Settings = { starting_cash: "10000", fee_bps: "40", slippage_bps: "5", slippage_mult: "1" };
+// The manifest's amount: no sign, exponent, separator or trailing zero.
+const AMOUNT = /^(?:0|[1-9][0-9]{0,35})(?:\.[0-9]{0,59}[1-9])?$/;
+const MAX_CASH = "1" + "0".repeat(20);
 // Groups a step can differ in, in the verifier's order, with the step fields each compares.
 const STEP_GROUPS: Record<string, { name: string; fields: [string, string][] }> = {
   time: { name: "time", fields: [["at_ms", "Time (UTC)"]] },
@@ -138,6 +149,34 @@ function resultOf(value: unknown, draft: Draft): Result | null {
   return null;
 }
 
+/** The settings without spaces or a fraction's trailing zeros, trimmed as text and never read as floats. */
+function tidy(settings: Settings): Settings {
+  const tidied = { ...settings };
+  for (const [key] of SETTINGS) {
+    const text = settings[key].trim();
+    tidied[key] = /^[0-9]+\.[0-9]*$/.test(text) ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
+  }
+  return tidied;
+}
+
+/** Words naming the first setting the library refuses and what to type there, or "" when it takes them all. */
+function settingsProblem(settings: Settings): string {
+  for (const [key, label, rule] of SETTINGS) {
+    const text = settings[key];
+    const valid = key.endsWith("_bps")
+      ? /^[0-9]{1,5}$/.test(text) && Number(text) <= 10000
+      : AMOUNT.test(text) && (key === "slippage_mult" || /[1-9]/.test(text));
+    if (!valid) return `${label}: type ${rule}.`;
+  }
+  const { starting_cash: cash, slippage_bps: bps, slippage_mult: mult } = settings;
+  if (cash.split(".")[0].length > 20 && cash !== MAX_CASH) return `Starting cash: type at most ${MAX_CASH}.`;
+  // Slippage stays below the price: the multiplier times the basis points is under 10000.
+  const [whole, fraction = ""] = mult.split(".");
+  return BigInt(whole + fraction) * BigInt(bps) < 10000n * 10n ** BigInt(fraction.length)
+    ? ""
+    : "Slippage (basis points) times the slippage multiplier must be below 10000.";
+}
+
 function hex(digest: ArrayBuffer): string {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -173,28 +212,31 @@ async function post(command: string, body: Record<string, string>, signal: Abort
   return { status: response.status, body: await response.json().catch(() => null) };
 }
 
-function refusal({ status, body }: Answer): string {
+function refusal({ status, body }: Answer, left: boolean): string {
   // Only Tailscale answers 401: it no longer knows this login, as after a restart.
   if (status === 401) return "This page's session has ended. Reload the page and log in again.";
   if (status === 403 && isRecord(body) && body.code === "remote_read_only")
     return "This Tailscale session is read-only, so it can't make or check drafts. Use a local session on this computer.";
   if (status === 403) return "This page's session has ended. Reload the page, then try again.";
+  const error = isRecord(body) && isRecord(body.error) ? body.error : {};
+  if (left && error.code === "experiment_busy") return LEFT_BUSY;
   // The routes answer in fixed words only.
-  const message = isRecord(body) && isRecord(body.error) ? body.error.message : null;
-  return typeof message === "string" && message ? message : UNAVAILABLE;
+  return typeof error.message === "string" && error.message ? error.message : UNAVAILABLE;
 }
 
 /**
  * The commands of one section. Each input change or new command makes every earlier answer and file read late,
- * and a late one is dropped.
+ * and a late one is dropped. The workstation still runs a command it was sent, so `leave` hears of each one dropped.
  */
-function useCommands() {
+function useCommands(leave: () => void) {
   const turn = useRef(0);
   const request = useRef<AbortController | null>(null);
   function change() {
     turn.current += 1;
-    request.current?.abort();
+    if (!request.current) return;
+    request.current.abort();
     request.current = null;
+    leave();
   }
   // Closing the panel makes every answer late.
   useEffect(() => change, []);
@@ -202,30 +244,19 @@ function useCommands() {
     change,
     start() {
       change();
-      const controller = new AbortController();
-      request.current = controller;
-      return { token: turn.current, signal: controller.signal };
+      return turn.current;
     },
     late: (token: number) => token !== turn.current,
-    end(token: number) {
-      if (token === turn.current) request.current = null;
+    async send(command: string, body: Record<string, string>) {
+      const controller = new AbortController();
+      request.current = controller;
+      try {
+        return await post(command, body, controller.signal);
+      } finally {
+        if (request.current === controller) request.current = null;
+      }
     },
   };
-}
-
-/**
- * Once a command ends with something to show below its button, focus it, unless the person moved focus
- * elsewhere meanwhile. The status line announces every outcome either way.
- */
-function useOutcomeFocus(busy: boolean, pressed: RefObject<HTMLElement | null>, outcome: RefObject<HTMLElement | null>) {
-  const wasBusy = useRef(false);
-  useLayoutEffect(() => {
-    const finished = wasBusy.current && !busy;
-    wasBusy.current = busy;
-    const active = document.activeElement;
-    if (!finished || (active && active !== document.body && active !== pressed.current)) return;
-    if (outcome.current?.firstElementChild) outcome.current.focus();
-  }, [busy, pressed, outcome]);
 }
 
 function download(made: Made) {
@@ -302,17 +333,13 @@ async function chosen(field: RefObject<HTMLInputElement | null>, limit: number):
   return file ? readFile(file, limit) : NO_FILES;
 }
 
-function MakeDraft() {
-  const commands = useCommands();
+function MakeDraft({ panel }: { panel: Panel }) {
+  const commands = useCommands(panel.leave);
   const [source, setSource] = useState<Source>("rehearsal");
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [made, setMade] = useState<Made | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const button = useRef<HTMLButtonElement>(null);
-  const outcome = useRef<HTMLDivElement>(null);
-  useOutcomeFocus(busy, button, outcome);
-
   const pack = useRef<HTMLInputElement>(null);
   const data = useRef<HTMLInputElement>(null);
   const hint = useId();
@@ -327,13 +354,19 @@ function MakeDraft() {
   async function make() {
     // The button stays focusable while busy, so a repeated press must not send a second command.
     if (busy) return;
-    const { token, signal } = commands.start();
+    const token = commands.start();
     setMade(null);
     setError("");
     setBusy(true);
     try {
       let body: Record<string, string> = { source };
       if (source !== "rehearsal") {
+        const costs = source === "spot" ? tidy(settings) : null;
+        const wrong = costs && settingsProblem(costs);
+        if (wrong) {
+          setError(wrong);
+          return;
+        }
         // The files the controls hold now, read once.
         const files = [await chosen(pack, LIMITS.pack), await chosen(data, LIMITS.data)];
         if (commands.late(token)) return;
@@ -343,20 +376,21 @@ function MakeDraft() {
           return;
         }
         const [packFile, dataFile] = files as Read[];
-        body = { ...body, pack: packFile.text, data: dataFile.text, ...(source === "spot" ? settings : {}) };
+        body = { ...body, pack: packFile.text, data: dataFile.text, ...costs };
       }
       let answer: Answer;
       try {
-        answer = await post("export", body, signal);
+        answer = await commands.send("export", body);
       } catch {
         if (!commands.late(token)) setError(OFFLINE);
         return;
       }
       if (commands.late(token)) return;
       if (answer.status !== 200) {
-        setError(refusal(answer));
+        setError(refusal(answer, panel.left));
         return;
       }
+      panel.answered();
       const sent = answer.body;
       const draft = shaped(sent, "document sha256 draft") ? draftOf(sent.draft) : null;
       const text = isRecord(sent) ? sent.document : null;
@@ -373,10 +407,7 @@ function MakeDraft() {
     } catch {
       if (!commands.late(token)) setError(UNAVAILABLE);
     } finally {
-      if (!commands.late(token)) {
-        commands.end(token);
-        setBusy(false);
-      }
+      if (!commands.late(token)) setBusy(false);
     }
   }
 
@@ -388,9 +419,11 @@ function MakeDraft() {
       </h2>
       <p className="kbot-research__panel-note">
         A draft holds the experiment's steps without its pack, market names or data: only their SHA-256 links them.
-        It still shows each step's time, codes, fills, fees and cash, the costs, the starting cash, any holdout dates
-        and the engine version. It is not anonymous. A digest can identify a public pack or dataset, and prices
-        with their times can identify the market. Review it before you share it. Nothing is saved here.
+        It still shows the Krellbot and Python versions and the dependency lock's digest, the timeframe, the costs,
+        the starting cash, any holdout dates and their lock's digest, and each step's time, codes, limit, stop and
+        requested amounts, fills, fees, cash, quantity and payout. A prediction draft's fee model can name its venue.
+        It is not anonymous. A digest can identify a public pack or dataset, and prices with their times can
+        identify the market. Review it before you share it. Nothing is saved here.
       </p>
       <label className="kbot-research__field">
         <span className="kbot-research__field-label">Experiment</span>
@@ -446,26 +479,20 @@ function MakeDraft() {
             </label>
           ))}
           <p className="kbot-research__hint" id={hint}>
-            Write amounts as plain decimals with no trailing zeros, such as 10000 or 1.5. Fees and slippage are whole
-            basis points: 40 is 0.40%.
+            Write amounts as plain decimals, such as 10000 or 1.5. Fees and slippage are whole basis points: 40 is
+            0.40%.
           </p>
         </>
       )}
       {/* aria-disabled, not disabled, while busy: a disabled button would drop keyboard focus. */}
-      <button
-        type="button"
-        ref={button}
-        className="kbot-research__action kbot-research__action--primary"
-        aria-disabled={busy}
-        onClick={() => void make()}
-      >
+      <button type="button" className="kbot-research__action" aria-disabled={busy} onClick={() => void make()}>
         Make draft
       </button>
-      {/* Mounted before any command, so each outcome is announced once. */}
+      {/* Mounted before any command, so a change of its text is announced. */}
       <p className="kbot-research__panel-note" role="status">
-        {busy ? "Making the draft…" : made ? `Draft ready: ${summary(made.draft)}.` : ""}
+        {busy ? `Making the draft… ${NO_STOP}` : made ? `Draft ready: ${summary(made.draft)}.` : ""}
       </p>
-      <div ref={outcome} tabIndex={-1}>
+      <div>
         {error && (
           <p className="kbot-research__error" role="alert">
             {error}
@@ -528,11 +555,12 @@ function engine(value: unknown): string | null {
 function Mismatch({ result }: { result: Extract<Result, { status: "mismatch" }> }) {
   if (result.index === null) {
     const [recorded, here] = [engine(result.expected), engine(result.actual)];
-    return result.group === "engine" && recorded && here ? (
+    if (result.group !== "engine" || !recorded || !here) return null;
+    return (
       <p className="kbot-research__hint">
-        Draft: {recorded}. Here: {here}.
+        {recorded === here ? `Both use ${here}. Only the dependency lock differs.` : `Draft: ${recorded}. Here: ${here}.`}
       </p>
-    ) : null;
+    );
   }
   const group = STEP_GROUPS[result.group];
   const expected = result.expected as Step | null;
@@ -562,18 +590,12 @@ function verdict(result: Result): string {
   return `Does not verify. First mismatch at step ${result.index}: ${STEP_GROUPS[result.group].name}.`;
 }
 
-function CheckDraft() {
-  const commands = useCommands();
+function CheckDraft({ panel }: { panel: Panel }) {
+  const commands = useCommands(panel.leave);
   const [read, setRead] = useState<{ file: Read; draft: Draft } | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState<"" | "reading" | "verifying">("");
   const [error, setError] = useState("");
-  const pressed = useRef<HTMLButtonElement | null>(null);
-  const readButton = useRef<HTMLButtonElement>(null);
-  const verifyButton = useRef<HTMLButtonElement>(null);
-  const outcome = useRef<HTMLDivElement>(null);
-  useOutcomeFocus(busy !== "", pressed, outcome);
-
   const draftFile = useRef<HTMLInputElement>(null);
   const pack = useRef<HTMLInputElement>(null);
   const data = useRef<HTMLInputElement>(null);
@@ -592,8 +614,7 @@ function CheckDraft() {
 
   async function readDraft() {
     if (busy) return;
-    pressed.current = readButton.current;
-    const { token, signal } = commands.start();
+    const token = commands.start();
     setRead(null);
     setResult(null);
     setError("");
@@ -607,16 +628,17 @@ function CheckDraft() {
       }
       let answer: Answer;
       try {
-        answer = await post("inspect", { document: file.text }, signal);
+        answer = await commands.send("inspect", { document: file.text });
       } catch {
         if (!commands.late(token)) setError(OFFLINE);
         return;
       }
       if (commands.late(token)) return;
       if (answer.status !== 200) {
-        setError(refusal(answer));
+        setError(refusal(answer, panel.left));
         return;
       }
+      panel.answered();
       const sent = answer.body;
       const draft = shaped(sent, "sha256 draft") && sent.sha256 === file.sha256 ? draftOf(sent.draft) : null;
       if (draft) setRead({ file, draft });
@@ -624,17 +646,13 @@ function CheckDraft() {
     } catch {
       if (!commands.late(token)) setError(UNAVAILABLE);
     } finally {
-      if (!commands.late(token)) {
-        commands.end(token);
-        setBusy("");
-      }
+      if (!commands.late(token)) setBusy("");
     }
   }
 
   async function verifyDraft() {
     if (busy || !read) return;
-    pressed.current = verifyButton.current;
-    const { token, signal } = commands.start();
+    const token = commands.start();
     setResult(null);
     setError("");
     setBusy("verifying");
@@ -654,16 +672,17 @@ function CheckDraft() {
       }
       let answer: Answer;
       try {
-        answer = await post("verify", body, signal);
+        answer = await commands.send("verify", body);
       } catch {
         if (!commands.late(token)) setError(OFFLINE);
         return;
       }
       if (commands.late(token)) return;
       if (answer.status !== 200) {
-        setError(refusal(answer));
+        setError(refusal(answer, panel.left));
         return;
       }
+      panel.answered();
       const sent = answer.body;
       const checked = shaped(sent, "sha256 result") && sent.sha256 === read.file.sha256 ? resultOf(sent.result, read.draft) : null;
       if (checked) setResult(checked);
@@ -671,22 +690,19 @@ function CheckDraft() {
     } catch {
       if (!commands.late(token)) setError(UNAVAILABLE);
     } finally {
-      if (!commands.late(token)) {
-        commands.end(token);
-        setBusy("");
-      }
+      if (!commands.late(token)) setBusy("");
     }
   }
 
   const title = useId();
   const status =
     busy === "reading"
-      ? "Reading the draft…"
+      ? `Reading the draft… ${NO_STOP}`
       : busy === "verifying"
-        ? "Verifying the draft…"
+        ? `Verifying the draft… ${NO_STOP}`
         : result
           ? verdict(result)
-          : read
+          : read && !error
             ? `Draft read: ${summary(read.draft)}. Not verified.`
             : "";
   return (
@@ -700,13 +716,7 @@ function CheckDraft() {
         reproduce these steps, not that they are genuine or that the strategy profits.
       </p>
       <FileField label="Draft file" input={draftFile} onChange={clearDraft} />
-      <button
-        type="button"
-        ref={readButton}
-        className="kbot-research__action"
-        aria-disabled={busy !== ""}
-        onClick={() => void readDraft()}
-      >
+      <button type="button" className="kbot-research__action" aria-disabled={busy !== ""} onClick={() => void readDraft()}>
         Read draft
       </button>
       {read && (
@@ -720,8 +730,7 @@ function CheckDraft() {
           )}
           <button
             type="button"
-            ref={verifyButton}
-            className="kbot-research__action kbot-research__action--primary"
+            className="kbot-research__action"
             aria-disabled={busy !== ""}
             onClick={() => void verifyDraft()}
           >
@@ -732,7 +741,7 @@ function CheckDraft() {
       <p className="kbot-research__panel-note" role="status">
         {status}
       </p>
-      <div ref={outcome} tabIndex={-1}>
+      <div>
         {error && (
           <p className="kbot-research__error" role="alert">
             {error}
@@ -750,13 +759,16 @@ function CheckDraft() {
 
 export function ExperimentPanel() {
   const [open, setOpen] = useState(false);
+  const [left, setLeft] = useState(false);
+  const panel: Panel = { left, leave: () => setLeft(true), answered: () => setLeft(false) };
   return (
     <details className="kbot-research__disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Share or verify an experiment</summary>
       {open && (
         <>
-          <MakeDraft />
-          <CheckDraft />
+          {left && <p className="kbot-research__panel-note">{LEFT}</p>}
+          <MakeDraft panel={panel} />
+          <CheckDraft panel={panel} />
         </>
       )}
     </details>

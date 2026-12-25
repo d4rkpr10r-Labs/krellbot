@@ -42,6 +42,11 @@ const step = (cash: string) => ({
   payout: "0",
 });
 const UNAVAILABLE = "The answer could not be checked, so nothing is shown. Try again.";
+const TOO_LARGE = "Each experiment file can hold at most 24 MiB, and a pack at most 1 MiB.";
+const NO_STOP = "Changing anything here or closing this panel does not stop it.";
+const LEFT = "An earlier command may still be finishing on this workstation. Its answer will not be shown.";
+const BUSY = "Another experiment command is still running. Try again when it ends.";
+const busy = () => Response.json({ error: { code: "experiment_busy", message: BUSY } }, { status: 409 });
 
 type Reply = Response | Promise<Response>;
 
@@ -97,7 +102,7 @@ it("runs nothing until a button is pressed and makes the rehearsal's draft for d
   const sent = await workstation(answer.answer);
   expect(sent).toEqual([]);
   press(make(), "Make draft");
-  await waitFor(() => expect(within(make()).getByRole("status").textContent).toBe("Making the draft…"));
+  await waitFor(() => expect(within(make()).getByRole("status").textContent).toBe(`Making the draft… ${NO_STOP}`));
   await answer.settle(exported());
   await within(make()).findByText("Draft ready: Spot experiment, 50 steps.");
   expect(sent).toEqual([{ url: "/api/v1/experiments/export", body: { source: "rehearsal" } }]);
@@ -121,6 +126,8 @@ it("never shows or saves a draft whose text does not match the digest it came wi
   press(make(), "Make draft");
   expect((await within(make()).findByRole("alert")).textContent).toContain(UNAVAILABLE);
   expect(within(make()).queryByRole("button", { name: "Download draft" })).toBeNull();
+  // The alert announces the outcome, so the status line says nothing more.
+  expect(within(make()).getByRole("status").textContent).toBe("");
 });
 
 it("sends spot files and settings as text and never reuses a file chosen for another source", async () => {
@@ -154,16 +161,102 @@ it("sends spot files and settings as text and never reuses a file chosen for ano
 
 it("drops a draft that arrives after its settings changed", async () => {
   const late = pending();
-  await workstation(late.answer);
+  const sent = await workstation(late.answer);
   fireEvent.change(within(make()).getByLabelText("Experiment"), { target: { value: "spot" } });
   choose(make(), "Pack file", "{}");
   choose(make(), "Data file", "{}");
   press(make(), "Make draft");
-  await waitFor(() => expect(within(make()).getByRole("status").textContent).toContain("Making the draft…"));
+  await waitFor(() => expect(sent).toHaveLength(1));
   fireEvent.change(within(make()).getByLabelText("Fee per side (basis points)"), { target: { value: "120" } });
+  screen.getByText(LEFT);
   await late.settle(exported(DOCUMENT, local));
   expect(within(make()).queryByRole("button", { name: "Download draft" })).toBeNull();
   expect(within(make()).getByRole("status").textContent).toBe("");
+});
+
+it("tidies typed settings, and names a setting the library would refuse and what to type there", async () => {
+  const sent = await workstation(exported(DOCUMENT, local));
+  const type = (label: string, value: string) =>
+    fireEvent.change(within(make()).getByLabelText(label), { target: { value } });
+  type("Experiment", "spot");
+  choose(make(), "Pack file", "{}");
+  choose(make(), "Data file", "{}");
+  const cash = "Starting cash: type a number above 0, such as 10000 or 2500.5, with no thousands separators.";
+  const fee = "Fee per side (basis points): type a whole number from 0 to 10000, such as 40 for 0.40%.";
+  const cases = [
+    ["Starting cash", "10000", ["10,000", "0", "-5", ".5"], cash],
+    ["Starting cash", "10000", ["1" + "0".repeat(21)], "Starting cash: type at most 100000000000000000000."],
+    ["Fee per side (basis points)", "40", ["40.5", "-1", "1,000"], fee],
+    ["Slippage (basis points)", "5", ["10001"], "Slippage (basis points): type a whole number from 0 to 10000, such as 5."],
+    [
+      "Slippage multiplier",
+      "1",
+      ["1,5", "-1"],
+      "Slippage multiplier: type a number of 0 or more, such as 1 or 1.5, with no thousands separators.",
+    ],
+    ["Slippage multiplier", "1", ["2000"], "Slippage (basis points) times the slippage multiplier must be below 10000."],
+  ] as const;
+  for (const [label, valid, values, words] of cases) {
+    for (const value of values) {
+      type(label, value);
+      press(make(), "Make draft");
+      expect((await within(make()).findByRole("alert")).textContent).toBe(words);
+    }
+    type(label, valid);
+  }
+  expect(sent).toEqual([]);
+
+  // Spaces and a fraction's trailing zeros go, as text.
+  type("Starting cash", " 10000.50 ");
+  type("Fee per side (basis points)", "40.0");
+  type("Slippage multiplier", "1.50");
+  press(make(), "Make draft");
+  await within(make()).findByText("Draft ready: Spot experiment, 50 steps.");
+  expect(sent[0].body).toMatchObject({ starting_cash: "10000.5", fee_bps: "40", slippage_bps: "5", slippage_mult: "1.5" });
+});
+
+it("drops the answer when the panel closes, and says an earlier command may still be finishing until one is answered", async () => {
+  const dropped = pending();
+  await workstation(dropped.answer, busy(), exported());
+  const disclosure = screen.getByText("Share or verify an experiment");
+  press(make(), "Make draft");
+  fireEvent.click(disclosure);
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Make a draft to share" })).toBeNull());
+  await dropped.settle(exported());
+  fireEvent.click(disclosure);
+
+  await screen.findByText(LEFT);
+  expect(within(make()).getByRole("status").textContent).toBe("");
+  press(make(), "Make draft");
+  expect((await within(make()).findByRole("alert")).textContent).toBe(
+    "An earlier command is still finishing on this workstation, and its answer will not be shown. Try again when it ends.",
+  );
+  press(make(), "Make draft");
+  await within(make()).findByText("Draft ready: Spot experiment, 50 steps.");
+  expect(screen.queryByText(LEFT)).toBeNull();
+});
+
+it("sends one command however often a busy button is pressed", async () => {
+  const made = pending();
+  const read = pending();
+  const checked = pending();
+  const sent = await workstation(made.answer, read.answer, checked.answer);
+  press(make(), "Make draft");
+  press(make(), "Make draft");
+  await made.settle(exported());
+  await within(make()).findByText("Draft ready: Spot experiment, 50 steps.");
+  choose(check(), "Draft file", DOCUMENT);
+  press(check(), "Read draft");
+  // Read sends once the file is read, so press again after that.
+  await waitFor(() => expect(sent).toHaveLength(2));
+  press(check(), "Read draft");
+  await read.settle(Response.json({ sha256: sha(DOCUMENT), draft: rehearsal }));
+  await within(check()).findByText(/^Draft read:/);
+  press(check(), "Verify draft");
+  press(check(), "Verify draft");
+  await checked.settle(Response.json({ sha256: sha(DOCUMENT), result: verified }));
+  await within(check()).findByText("Verified: all 50 steps reproduce on this workstation.");
+  expect(sent.map((request) => request.url.split("/").pop())).toEqual(["export", "inspect", "verify"]);
 });
 
 it("reads a draft's exact bytes, says it is not verified, and verifies only when asked", async () => {
@@ -211,15 +304,21 @@ it("numbers the first mismatch from zero, as the draft does, and names its group
 });
 
 it("names a difference that belongs to no step without a step number", async () => {
-  const engine = (version: string) => ({ version, python: "3.13", uv_lock_sha256: A });
-  await readDraft(DOCUMENT, rehearsal, Response.json({
-    sha256: sha(DOCUMENT),
-    result: { status: "mismatch", group: "engine", index: null, expected: engine("1.2.0"), actual: engine("1.3.0") },
-  }));
-  press(check(), "Verify draft");
-  await within(check()).findByText(/^Does not verify\. The draft was recorded with another engine/);
-  expect(check().textContent).toContain("Draft: Krellbot 1.2.0 on Python 3.13. Here: Krellbot 1.3.0 on Python 3.13.");
-  expect(check().textContent).not.toMatch(/step \d/);
+  const engine = (version: string, lock = A) => ({ version, python: "3.13", uv_lock_sha256: lock });
+  for (const [expected, actual, words] of [
+    [engine("1.2.0"), engine("1.3.0"), "Draft: Krellbot 1.2.0 on Python 3.13. Here: Krellbot 1.3.0 on Python 3.13."],
+    [engine("1.2.0"), engine("1.2.0", B), "Both use Krellbot 1.2.0 on Python 3.13. Only the dependency lock differs."],
+  ] as const) {
+    await readDraft(DOCUMENT, rehearsal, Response.json({
+      sha256: sha(DOCUMENT),
+      result: { status: "mismatch", group: "engine", index: null, expected, actual },
+    }));
+    press(check(), "Verify draft");
+    await within(check()).findByText(/^Does not verify\. The draft was recorded with another engine/);
+    expect(check().textContent).toContain(words);
+    expect(check().textContent).not.toMatch(/step \d/);
+    cleanup();
+  }
 });
 
 it("shows a refusal as not verified, in the workstation's words", async () => {
@@ -234,11 +333,24 @@ it("shows a refusal as not verified, in the workstation's words", async () => {
   expect(check().textContent).not.toContain("Verified:");
 });
 
-it("never shows a verification that does not match the draft that was read", async () => {
-  await readDraft(DOCUMENT, rehearsal, Response.json({ sha256: sha(DOCUMENT), result: { ...verified, count: 49 } }));
-  press(check(), "Verify draft");
-  expect((await within(check()).findByRole("alert")).textContent).toContain(UNAVAILABLE);
-  expect(check().textContent).not.toContain("Verified:");
+it("never shows a verification that is not the verifier's answer for the draft that was read", async () => {
+  const mismatch = (group: string, index: number | null, expected: object | null, actual: object | null) =>
+    ({ status: "mismatch", group, index, expected, actual });
+  for (const [sha256, result] of [
+    [sha(DOCUMENT), { ...verified, count: 49 }],
+    [A, verified],
+    [sha(DOCUMENT), { ...verified, note: "extra" }],
+    [sha(DOCUMENT), mismatch("volume", null, null, null)],
+    // Only a step that one side lacks is a count mismatch.
+    [sha(DOCUMENT), mismatch("cash", 7, null, step("1"))],
+    [sha(DOCUMENT), mismatch("count", 50, step("1"), step("1"))],
+  ] as const) {
+    await readDraft(DOCUMENT, rehearsal, Response.json({ sha256, result }));
+    press(check(), "Verify draft");
+    expect((await within(check()).findByRole("alert")).textContent).toContain(UNAVAILABLE);
+    expect(check().textContent).not.toMatch(/Verified:|Does not verify/);
+    cleanup();
+  }
 });
 
 it("asks for the original files of a draft that does not carry them and sends them with its bytes", async () => {
@@ -246,6 +358,8 @@ it("asks for the original files of a draft that does not carry them and sends th
   expect(check().textContent).toContain("It needs its original pack and data.");
   press(check(), "Verify draft");
   expect((await within(check()).findByRole("alert")).textContent).toContain("Choose the pack and the data files.");
+  // The alert announces the outcome, so the status line does not repeat that the draft was read.
+  expect(within(check()).getByRole("status").textContent).toBe("");
   expect(sent).toHaveLength(1);
   choose(check(), "Original pack file", '{"id":"mine"}');
   choose(check(), "Original data file", '{"candles":[]}');
@@ -276,34 +390,44 @@ it("clears old answers when the draft file changes and drops a verdict that arri
   choose(check(), "Draft file", "{}", "other.json");
   expect(within(check()).queryByText(/^Draft read:/)).toBeNull();
   expect(within(check()).queryByRole("button", { name: "Verify draft" })).toBeNull();
+  screen.getByText(LEFT);
   await late.settle(Response.json({ sha256: sha(DOCUMENT), result: verified }));
   expect(check().textContent).not.toContain("Verified:");
   expect(within(check()).getByRole("status").textContent).toBe("");
 });
 
-it("refuses a file over its limit before reading it, in the workstation's words", async () => {
+it("refuses a file over its limit before reading it, or one that is not UTF-8 text, and sends neither", async () => {
   const sent = await workstation();
-  const file = new File(["{}"], "large.json");
-  Object.defineProperty(file, "size", { value: 24 * 1024 * 1024 + 1 });
-  const arrayBuffer = vi.spyOn(file, "arrayBuffer");
-  fireEvent.change(within(check()).getByLabelText("Draft file"), { target: { files: [file] } });
+  const large = (size: number) => {
+    const file = new File(["{}"], "large.json");
+    Object.defineProperty(file, "size", { value: size });
+    return file;
+  };
+  const draft = large(24 * 1024 * 1024 + 1);
+  const arrayBuffer = vi.spyOn(draft, "arrayBuffer");
+  fireEvent.change(within(check()).getByLabelText("Draft file"), { target: { files: [draft] } });
   press(check(), "Read draft");
-  expect((await within(check()).findByRole("alert")).textContent).toContain(
-    "Each experiment file can hold at most 24 MiB, and a pack at most 1 MiB.",
-  );
+  expect((await within(check()).findByRole("alert")).textContent).toBe(TOO_LARGE);
   expect(arrayBuffer).not.toHaveBeenCalled();
+  // A pack has its own, smaller limit.
+  fireEvent.change(within(make()).getByLabelText("Experiment"), { target: { value: "event" } });
+  fireEvent.change(within(make()).getByLabelText("Pack file"), { target: { files: [large(1024 * 1024 + 1)] } });
+  choose(make(), "Data file", "{}");
+  press(make(), "Make draft");
+  expect((await within(make()).findByRole("alert")).textContent).toBe(TOO_LARGE);
+
+  choose(check(), "Draft file", new Uint8Array([0x7b, 0xff, 0x7d]));
+  press(check(), "Read draft");
+  expect((await within(check()).findByRole("alert")).textContent).toBe("Choose a JSON file saved as UTF-8 text.");
   expect(sent).toEqual([]);
 });
 
 it("says a read-only Tailscale session cannot make drafts, and shows a route's fixed words as they are", async () => {
-  await workstation(
-    Response.json({ code: "remote_read_only", message: "Read-only session." }, { status: 403 }),
-    Response.json({ error: { code: "experiment_busy", message: "Another experiment command is still running. Try again when it ends." } }, { status: 409 }),
-  );
+  await workstation(Response.json({ code: "remote_read_only", message: "Read-only session." }, { status: 403 }), busy());
   press(make(), "Make draft");
   expect((await within(make()).findByRole("alert")).textContent).toContain(
     "This Tailscale session is read-only, so it can't make or check drafts. Use a local session on this computer.",
   );
   press(make(), "Make draft");
-  await within(make()).findByText("Another experiment command is still running. Try again when it ends.");
+  await within(make()).findByText(BUSY);
 });

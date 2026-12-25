@@ -107,10 +107,10 @@ Open **Research** and expand **Share or verify an experiment**. Nothing there is
 To make a draft, choose the experiment:
 
 * **Synthetic rehearsal**: the built-in pack and its 50 made-up hourly bars, with 10,000 starting cash, a fee of 40 basis points per side and 5 basis points of slippage at 1x, research's defaults for Kraken. The draft carries both, so it verifies without files.
-* **Spot pack and candles**: a pack file, a candles file in the shape above, the starting cash, the fee and slippage in whole basis points, and the slippage multiplier. Write amounts as plain decimals with no trailing zeros, such as `10000` or `1.5`.
+* **Spot pack and candles**: a pack file, a candles file in the shape above, the starting cash, the fee and slippage in whole basis points, and the slippage multiplier. Write amounts as plain decimals without thousands separators, such as `10000` or `1.5`. The panel drops spaces and trailing zeros, and names any setting `record` would refuse and what to type there.
 * **Prediction pack and recording**: an event pack and its prediction recording. The contract runs without a queue assumption.
 
-**Make draft** records the experiment on this workstation, as `record` does, and meets this home's holdout lock, so data under a locked holdout never leaves in a draft. **Download draft** saves it. Review what a draft discloses, above, before you share it.
+**Make draft** records the experiment on this workstation, as `record` does. Only a spot draft under the locked pack's id meets this home's holdout lock, and data that overlaps the holdout is refused. A copy of the pack under another id is not checked, and neither is any prediction draft. **Download draft** saves it. Review what a draft discloses, above, before you share it.
 
 To check a draft, choose its file and press **Read draft**. Reading runs nothing. It shows the kind, the step count, the SHA-256 of the file, the pack and the data, and whether the draft carries the rehearsal. Any other draft needs its original pack and data, matched by digest. Krellbot never searches the disk for them. **Verify draft** reruns the experiment here, as `verify` does, and shows a match, the first mismatch or a refusal:
 
@@ -118,8 +118,8 @@ To check a draft, choose its file and press **Read draft**. Reading runs nothing
 * An engine, input, costs, starting state or ledger mismatch names no step.
 * A refusal by this home's holdout lock or the numeric range is not a verification. Nothing is compared.
 
-Every answer names the SHA-256 of the bytes it read, and the panel shows it only when that matches the file you chose. Changing a file or a setting clears the answers, and an answer that arrives after a change is dropped. This screen does not run the future-read checks above.
+A draft that was read and a verification each name the SHA-256 of the bytes the workstation read, and the panel shows them only when that matches the file you chose. A refusal names no digest. Changing a file or a setting clears the answers, and an answer that arrives after a change is dropped. This screen does not run the future-read checks above.
 
-One experiment command runs at a time on a workstation. A draft or data file holds at most 24 MiB and a pack at most 1 MiB. Larger ones are refused before they are parsed. A verification cannot be stopped once it starts, and a large draft can take minutes. If the workstation stops, the request ends at once, and the next command can start when the work ends. A read-only Tailscale session cannot use these commands.
+One experiment command runs at a time on a workstation. A draft or data file holds at most 24 MiB and a pack at most 1 MiB. Larger ones are refused before they are parsed. A verification cannot be stopped once it starts, and a large draft can take minutes. Changing a file or a setting, or closing the panel, does not stop a command either: the panel drops its answer and says that an earlier command may still be finishing, until the workstation answers a new one. If the workstation stops, the request ends at once, and the next command can start when the work ends. A read-only Tailscale session cannot use these commands.
 
 The routes are `POST /api/v1/experiments/export`, `/inspect` and `/verify`, behind the workstation's host, origin, session and CSRF checks. Each takes one JSON object of text fields and answers in fixed words that are never cached.

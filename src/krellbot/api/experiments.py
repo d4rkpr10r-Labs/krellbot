@@ -6,8 +6,9 @@ and each field's size before that field is parsed. One command runs at a time, i
 place until the thread ends, whatever happens to its request. Answers use fixed words, never exception text or
 anything that was sent, and are never cached.
 
-Nothing is written to the home. Export reads the home's holdout locks and refuses data they cover, so a locked
-holdout never leaves in a draft. Inspect runs nothing. Verify reruns the experiment in memory, and only when asked.
+Nothing is written to the home. Export records as `record` does: only a spot pack meets the home's holdout lock, and
+only under the locked pack's id. A copy under another id and every event pack are not checked. Inspect runs nothing.
+Verify reruns the experiment in memory, and only when asked.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from starlette.requests import ClientDisconnect
 from krellbot.api.predictions import _until_set
 from krellbot.application import experiment_transfer as transfer
 from krellbot.application.experiment_verifier import ExperimentRefused, record, verify
+from krellbot.pack.formats import pack_format
 from krellbot.research import experiment_manifest as manifest
 
 _BASE = "/api/v1/experiments"
@@ -45,6 +47,11 @@ _EXPORTS = {
     "rehearsal": frozenset({"source"}),
     "event": frozenset({"source", "pack", "data"}),
     "spot": frozenset({"source", "pack", "data", *_SETTINGS}),
+}
+# A pack of the other source's kind. The library reads one as settings it cannot use, so these words say which it is.
+_OTHER_PACK = {
+    "spot": ("event_contract", "This is a prediction pack, not a spot pack."),
+    "event": ("spot", "This is a spot pack, not a prediction pack."),
 }
 _SHAPES = {
     "export": tuple(_EXPORTS.values()),
@@ -93,6 +100,7 @@ _PUBLIC_MESSAGES = frozenset(
         "Invalid experiment settings.",
         "Invalid spot settings.",
         "Experiment needs more work than v1 allows.",
+        "Experiment too large.",
         "Invalid experiment document.",
     }
 )
@@ -215,6 +223,8 @@ def _export(home, raw: bytes) -> JSONResponse:
             body = record(home, pack, data, starting_cash=_REHEARSAL_CASH, costs=dict(_REHEARSAL_COSTS))
         else:
             pack, data = _parsed(fields["pack"]), _parsed(fields["data"])
+            if pack_format(pack) == _OTHER_PACK[source][0]:
+                raise _Refusal(400, "invalid_experiment", _OTHER_PACK[source][1])
             if source == "event":
                 body = record(home, pack, data)
             else:
