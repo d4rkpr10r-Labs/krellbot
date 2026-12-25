@@ -17,7 +17,8 @@ type Recorded = { status: number; body: unknown };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const replay = (recorded: Recorded) => json(recorded.body, recorded.status);
 /** The workstation's own refusal texts. The panel uses its own words. */
-const SERVER_TEXT = ["Choose a joint pack of", "This pack is not the revision", "The saved joint revision", "Check the event",
+const SERVER_TEXT = ["Choose a joint pack of", "This pack is not the revision", "This revision is not saved",
+  "lets it be saved again", "Check the event",
   "Supply exactly one", "The local holdout locks", "The submitted data is too large", "Check the market, strategy",
   "csrf required", "session required"];
 
@@ -284,6 +285,9 @@ it("asks for the file again when the browser can no longer read it", async () =>
   expect(calls).toEqual([]);
 });
 
+const SAVE_DAMAGED = "A copy of this revision already in your strategy drafts is damaged or incomplete, so nothing was saved, and saving again cannot replace it. If Save as draft still says this a moment later, move that copy's file, named after the revision SHA-256 above, out of the drafts folder in your Krellbot home, then save again.";
+const REPLAY_DAMAGED = "The saved copy of this revision in your strategy drafts is damaged or incomplete, so nothing was replayed, and saving again cannot replace it. Move its file, named after the revision SHA-256 above, out of the drafts folder in your Krellbot home, then save it as a draft again.";
+
 const REFUSALS: [string, Route, Answer, string][] = [
   ["a pack over the limit", "inspect", () => json({ error: { code: "payload_too_large", message: "The submitted data is too large." } }, 413),
     "This file is larger than 64 KiB, the most the workstation reads of a pack."],
@@ -299,10 +303,12 @@ const REFUSALS: [string, Route, Answer, string][] = [
     "This page's session has ended. Reload the page and log in again."],
   ["a pack that is not the inspected revision", "import", () => replay(examples.pack_changed),
     "The pack is not the revision that was inspected. Inspect it again."],
-  ["a damaged saved draft", "import", () => replay(examples.revision_changed),
-    "The saved draft of this revision is missing or changed in your strategy drafts, so nothing was replayed. Choose the pack again, then inspect and save it."],
-  ["a missing or changed saved draft", "replay", () => replay(examples.revision_changed),
-    "The saved draft of this revision is missing or changed in your strategy drafts, so nothing was replayed. Choose the pack again, then inspect and save it."],
+  ["a damaged saved copy on Save", "import", () => replay(examples.damaged), SAVE_DAMAGED],
+  ["a revision that is not saved any more on Replay", "replay", () => replay(examples.not_saved),
+    "This revision is no longer saved in your strategy drafts, so nothing was replayed. Save it as a draft again, then replay."],
+  ["a damaged saved copy on Replay", "replay", () => replay(examples.damaged), REPLAY_DAMAGED],
+  // Save never answers this, and the words for Replay would say nothing was replayed.
+  ["a not-saved answer to Save", "import", () => replay(examples.not_saved), "The workstation could not finish this request. Try again."],
   ["inputs that do not fit the pack", "replay", () => replay(examples.invalid_inputs),
     "The workstation could not replay these inputs. The file must hold exactly one event recording and one spot history, both for the contract and spot feed this pack names."],
   ["unreadable holdout locks", "replay", () => replay(examples.unavailable),
@@ -346,6 +352,7 @@ const MISMATCHED: [string, Route, unknown][] = [
   ["a receipt in another format", "replay", { ...examples.replay, format: "krellbot.joint-paper.v2" }],
   ["a run without steps", "replay", { ...examples.replay, paper: { ...examples.replay.paper, sequence: [] } }],
   ["a skip with steps", "replay", { ...examples.skipped, paper: { ...examples.skipped.paper, sequence: examples.replay.paper.sequence } }],
+  ["a blocked label on a paper run", "replay", { ...examples.replay, label: { effect: "blocked", reason: "holdout_overlap" } }],
 ];
 
 it.each(MISMATCHED)("shows nothing from %s", async (_, route, body) => {
@@ -367,4 +374,23 @@ it.each(MISMATCHED)("shows nothing from %s", async (_, route, body) => {
   expect(screen.queryByRole("region", { name: /^Paper decision/ })).toBeNull();
   if (route === "inspect") expect(screen.queryByRole("region", { name: "Review · example" })).toBeNull();
   if (route === "import") expect(screen.queryByText(/^Saved as a draft/)).toBeNull();
+});
+
+it.each([
+  ["is not saved any more", examples.not_saved],
+  ["has a damaged saved copy", examples.damaged],
+] as const)("offers Save as draft again when Replay finds the revision %s", async (_, refusal) => {
+  const calls = workstation({ replay: [() => replay(refusal), () => json(examples.replay)] });
+  render(<JointPaper />);
+  await saved();
+  choose(INPUTS, file("{}", "inputs.json"));
+  fireEvent.click(button("Replay decision"));
+  await screen.findByRole("alert");
+  fireEvent.click(button("Save as draft"));
+  await screen.findByText(/^Saved as a draft/);
+  // The chosen inputs stay, so the decision can be replayed at once.
+  expect(screen.getByText("Chosen inputs: inputs.json")).toBeTruthy();
+  fireEvent.click(button("Replay decision"));
+  await screen.findByRole("region", { name: "Paper decision · simulated" });
+  expect(calls.map(call => call.url.slice(ROUTE.length))).toEqual(["inspect", "import", "replay", "import", "replay"]);
 });

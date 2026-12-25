@@ -1,19 +1,24 @@
 """Inspect a joint pack 3, save that exact revision as a draft and replay it in isolated paper (ADR 1305).
 
 The three loopback routes of the Markets panel. Like the private replay and the paired study, each checks the
-session, CSRF token, origin and host before it reads the body, reads at most a fixed number of bytes as strict JSON,
-and does its work and renders its answer in a worker thread. A refusal carries fixed words only, never the request
-or a saved file. Inspecting reads the request alone. Saving goes through the draft store, which keeps the state of a
-revision it already holds, and never validates, arms or deploys. A replay runs only a saved revision whose bytes,
-details and lint still check out. `joint_paper.replay` writes nothing to the home and never touches a paper account
-or a run.
+session, CSRF token, origin and host before it reads the body, reads at most a fixed number of bytes as one JSON
+object with no repeated keys (`_payload`, which also takes UTF-16 or UTF-32 text and a byte-order mark), and does its
+work and renders its answer in a worker thread. A refusal carries fixed words only, never the request or a saved
+file. Inspecting reads the request alone. Saving goes through the draft store, which keeps the state of a revision it
+already holds, and never validates, arms or deploys. A replay runs only a saved revision whose bytes, details and lint
+still check out. A revision with no saved file is not saved, and saving it again mends that. A saved copy that is
+damaged or incomplete is refused on both routes: the draft store never rewrites a revision file it finds, so saving
+again cannot replace it. `joint_paper.replay` writes nothing to the home and never touches a paper account or a run.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
+import time
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -30,7 +35,8 @@ from krellbot.predictions.replay import MAX_BYTES
 from krellbot.research.experiment_manifest import canonical, digest
 
 _PATH = "/api/v1/prediction-joint/"
-# A joint pack is a few kilobytes. This also bounds what is ever read back of a saved revision.
+# A joint pack is a few kilobytes. `_saved` reads no more than this of a saved revision file before it asks the draft
+# store for the draft, which reads the details and the pack again its own way.
 PACK_BYTES = 64 * 1024
 # The request's own fields around a pack or the inputs.
 _ENVELOPE = 256
@@ -38,21 +44,36 @@ _REVISION = re.compile("[0-9a-f]{64}")
 _TERMS = ("reference", "timezone", "cutoff_ms", "strike_usd", "comparison", "venue", "pair", "timeframe")
 _INVALID_PACK = (400, "invalid_joint_pack", "Choose a joint pack of at most 64 KiB that passes lint.")
 _PACK_CHANGED = (409, "joint_pack_changed", "This pack is not the revision you inspected. Inspect it again.")
-_REVISION_CHANGED = (
+_NOT_SAVED = (409, "joint_revision_not_saved", "This revision is not saved. Save it as a draft again.")
+_COPY_DAMAGED = (
     409,
-    "joint_revision_changed",
-    "The saved joint revision is missing or changed. Inspect and save the pack again.",
+    "joint_revision_damaged",
+    (
+        "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. "
+        "If this answer stays the same a moment later, moving its file out of the drafts folder in the Krellbot home "
+        "lets it be saved again."
+    ),
 )
 _INVALID_INPUTS = (400, "invalid_joint_inputs", "Check the event recording and the spot history.")
 _UNAVAILABLE = (503, "joint_files_unavailable", "The local files for this experiment could not be read or written.")
 _FORECASTS_UNAVAILABLE = "The local forecast records could not be read."
 _LOCKS_UNAVAILABLE = "The local holdout locks could not be read."
+# How long a save waits before it reads a revision once more, for another save of it to write its second file.
+_SETTLE_SECONDS = 0.1
 # What a damaged request, pack or saved file raises. No answer repeats it.
 _DAMAGED = (ValueError, TypeError, KeyError, AttributeError, ArithmeticError, RecursionError)
 
 
 def _refused(status: int, code: str, message: str) -> JSONResponse:
     return _error(PredictionReadError(status, code, message))
+
+
+class _Refusal(Exception):
+    """Why a saved revision cannot be used: one of the refusals above."""
+
+    def __init__(self, refusal: tuple[int, str, str]):
+        super().__init__(refusal[1])
+        self.refusal = refusal
 
 
 def _answer(data: dict) -> JSONResponse:
@@ -96,36 +117,51 @@ def _review(body: dict) -> JSONResponse:
         return _refused(*_INVALID_PACK)
 
 
-def _saved(drafts: StrategyDraftService, revision: str) -> tuple[dict, str] | JSONResponse:
-    """The joint pack saved under ``revision`` and its state, exactly as stored, or the refusal to answer with.
+def _saved(drafts: StrategyDraftService, revision: str) -> tuple[dict, str]:
+    """The joint pack saved under ``revision`` and its state, exactly as stored. Raises `_Refusal`.
 
-    The stored bytes must hash to the revision and be the canonical form of a pack that lints, and the draft's details
-    must name an unarmed joint draft of that pack's own strategy. Anything else is a missing or changed revision.
+    With no revision file the revision is not saved. A file the system will not open or read is unavailable. Any
+    other file that is not the canonical form of a pack that lints and hashes to the revision, or details that do not
+    name an unarmed joint draft of that pack's own strategy, is a damaged or incomplete saved copy.
     """
     try:
-        raw = _read_regular_file(drafts.revision_path(revision), PACK_BYTES)
-        if raw is None or hashlib.sha256(raw).hexdigest() != revision:
-            return _refused(*_REVISION_CHANGED)
+        path = drafts.revision_path(revision)
+        info = os.stat(path)
+    except FileNotFoundError:
+        raise _Refusal(_NOT_SAVED) from None
+    except OSError:
+        raise _Refusal(_UNAVAILABLE) from None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > PACK_BYTES:
+        raise _Refusal(_COPY_DAMAGED)
+    raw = _read_regular_file(path, PACK_BYTES)
+    if raw is None:
+        # A regular file of a size it could be, which the system would not open or read (no permission, an I/O error).
+        raise _Refusal(_UNAVAILABLE)
+    try:
+        if hashlib.sha256(raw).hexdigest() != revision:
+            raise _Refusal(_COPY_DAMAGED)
         pack = json.loads(raw)
         if not isinstance(pack, dict) or canonical(pack) != raw or check_joint(pack):
-            return _refused(*_REVISION_CHANGED)
+            raise _Refusal(_COPY_DAMAGED)
         draft = drafts.get(revision)
     except FileNotFoundError:
-        # No such revision, or a revision without its details.
-        return _refused(*_REVISION_CHANGED)
+        # The revision file without its details.
+        raise _Refusal(_COPY_DAMAGED) from None
     except OSError:
-        return _refused(*_UNAVAILABLE)
+        raise _Refusal(_UNAVAILABLE) from None
     except _DAMAGED:
-        return _refused(*_REVISION_CHANGED)
+        raise _Refusal(_COPY_DAMAGED) from None
+    if draft is None:
+        # The revision file went away while it was read.
+        raise _Refusal(_NOT_SAVED)
     if (
-        draft is None
-        or draft["pack_format"] != "joint"
+        draft["pack_format"] != "joint"
         or draft["state"] not in ("draft", "validated")
         or draft["strategy_id"] != pack["id"]
         or draft["pack"] != pack
         or draft["runnable"] is not False
     ):
-        return _refused(*_REVISION_CHANGED)
+        raise _Refusal(_COPY_DAMAGED)
     return pack, draft["state"]
 
 
@@ -140,29 +176,40 @@ def _save(drafts: StrategyDraftService, body: dict) -> JSONResponse:
     if digest(pack) != revision:
         return _refused(*_PACK_CHANGED)
     try:
-        # A revision the store already holds is returned as it is, with its state.
+        # A revision the store already holds is returned as it is, with its state. One whose file is there but whose
+        # details are missing or damaged raises here: the reads below name it.
         drafts.create(pack)
     except FileNotFoundError:
-        return _refused(*_REVISION_CHANGED)
+        pass
     except OSError:
         return _refused(*_UNAVAILABLE)
     except _DAMAGED:
-        return _refused(*_REVISION_CHANGED)
-    found = _saved(drafts, revision)
-    if isinstance(found, JSONResponse):
-        return found
-    return _answer({"status": "saved", "revision_id": revision, "state": found[1]})
+        pass
+    try:
+        try:
+            _, state = _saved(drafts, revision)
+        except _Refusal as first:
+            if first.refusal is _UNAVAILABLE:
+                raise
+            # Read once more before refusing: another save of this revision may have been between its two files.
+            time.sleep(_SETTLE_SECONDS)
+            _, state = _saved(drafts, revision)
+    except _Refusal as refusal:
+        # Just written, so a revision file that is not there could not be kept.
+        return _refused(*(_UNAVAILABLE if refusal.refusal is _NOT_SAVED else refusal.refusal))
+    return _answer({"status": "saved", "revision_id": revision, "state": state})
 
 
 def _replay(drafts: StrategyDraftService, home, body: dict) -> JSONResponse:
     """One isolated paper decision of the saved revision on the inputs sent. Nothing is saved or armed."""
     if set(body) != {"revision_id", "inputs"} or not _is_revision(body["revision_id"]):
         return _refused(*_INVALID_INPUTS)
-    found = _saved(drafts, body["revision_id"])
-    if isinstance(found, JSONResponse):
-        return found
     try:
-        return _answer(joint_paper.replay(home, found[0], body["inputs"]))
+        pack, _ = _saved(drafts, body["revision_id"])
+    except _Refusal as refusal:
+        return _refused(*refusal.refusal)
+    try:
+        return _answer(joint_paper.replay(home, pack, body["inputs"]))
     except ExperimentRefused as exc:
         # The forecast records or holdout locks could not be read, so nothing shows what they hold back.
         message = _FORECASTS_UNAVAILABLE if exc.code == REGISTRY_UNAVAILABLE else _LOCKS_UNAVAILABLE

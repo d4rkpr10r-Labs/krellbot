@@ -57,7 +57,7 @@ def answers(home):
     found["too_late_inspect"], found["too_late_saved"] = keep(shown)
     found["too_late"] = replay(found["too_late_inspect"]["revision_id"], data)
     found["pack_changed"] = answer(post(app, headers, "import", {"revision_id": "0" * 64, "pack": pack}))
-    found["revision_changed"] = replay("0" * 64, inputs)
+    found["not_saved"] = replay("0" * 64, inputs)
     found["invalid_inputs"] = replay(revision, {"recording": inputs["recording"]})
     StrategyDraftService(home).validate(revision)
     found["validated"] = keep(pack)[1]
@@ -73,6 +73,10 @@ def answers(home):
     found["blocked"] = replay(revision, inputs)
     holdout_locks_path(home).write_text("{", encoding="utf-8")
     found["unavailable"] = replay(revision, inputs)
+    # A saved copy whose details file is damaged, as after a crash: saving again and replaying both refuse it.
+    StrategyDraftService(home).revision_path(revision).with_suffix(".meta.json").write_text("{", encoding="utf-8")
+    found["damaged"] = answer(post(app, headers, "import", {"revision_id": revision, "pack": pack}))
+    assert replay(revision, inputs) == found["damaged"]
     return found
 
 
@@ -103,10 +107,11 @@ def test_panel_examples_are_the_workstations_own_answers(tmp_path):
         {"effect": "too_late", "reason": "outcome_known"},
         {"effect": "blocked", "reason": "holdout_overlap"},
     ]
-    refusals = ("pack_changed", "revision_changed", "invalid_inputs", "unavailable")
+    refusals = ("pack_changed", "not_saved", "damaged", "invalid_inputs", "unavailable")
     assert [(found[key]["status"], found[key]["body"]["error"]["code"]) for key in refusals] == [
         (409, "joint_pack_changed"),
-        (409, "joint_revision_changed"),
+        (409, "joint_revision_not_saved"),
+        (409, "joint_revision_damaged"),
         (400, "invalid_joint_inputs"),
         (503, "holdout_locks_unreadable"),
     ]

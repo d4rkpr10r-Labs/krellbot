@@ -86,6 +86,8 @@ function readReceipt(v: unknown, revision: string): Receipt | null {
   const { label, paper } = v;
   if (label !== null && !(isObject(label) && exactly(label, ["effect", "reason"]) && text(label.effect)
     && text(label.reason))) return null;
+  // The study blocks every execution of a decision it labels blocked.
+  if (isObject(label) && label.effect === "blocked" && isObject(paper) && paper.status !== "blocked") return null;
   if (!isObject(paper) || !exactly(paper, PAPER_KEYS) || !Array.isArray(paper.sequence)) return null;
   const { status, reason, sequence } = paper;
   if (status === "ran") {
@@ -193,8 +195,13 @@ function failure(error: unknown, action: Action) {
     if (error.code === "invalid_joint_pack")
       return "The workstation refused this pack. Choose a joint pack 3 file that passes lint.";
     if (error.code === "joint_pack_changed") return "The pack is not the revision that was inspected. Inspect it again.";
-    if (error.code === "joint_revision_changed")
-      return "The saved draft of this revision is missing or changed in your strategy drafts, so nothing was replayed. Choose the pack again, then inspect and save it.";
+    if (error.code === "joint_revision_not_saved" && action === "replay")
+      return "This revision is no longer saved in your strategy drafts, so nothing was replayed. Save it as a draft again, then replay.";
+    // The draft store never rewrites a revision file it finds, so only moving that file lets a save store it again.
+    // Another save of the same revision may still be writing its second file, so the words for Save allow a moment.
+    if (error.code === "joint_revision_damaged") return action === "replay"
+      ? "The saved copy of this revision in your strategy drafts is damaged or incomplete, so nothing was replayed, and saving again cannot replace it. Move its file, named after the revision SHA-256 above, out of the drafts folder in your Krellbot home, then save it as a draft again."
+      : "A copy of this revision already in your strategy drafts is damaged or incomplete, so nothing was saved, and saving again cannot replace it. If Save as draft still says this a moment later, move that copy's file, named after the revision SHA-256 above, out of the drafts folder in your Krellbot home, then save again.";
     if (error.code === "invalid_joint_inputs")
       return "The workstation could not replay these inputs. The file must hold exactly one event recording and one spot history, both for the contract and spot feed this pack names.";
     if (error.status === 503)
@@ -351,6 +358,9 @@ function Experiment() {
       if (ctl.signal.aborted) return;
       // Only choosing the file again lets the browser read it again.
       if (error instanceof Unreadable) (action === "replay" ? setInputs : setPack)(undefined);
+      // A revision that is no longer saved, or whose saved copy is damaged, offers Save as draft again.
+      if (error instanceof Refusal && (error.code === "joint_revision_not_saved" || error.code === "joint_revision_damaged"))
+        setSaved(undefined);
       refuse(failure(error, action));
     } finally {
       if (controller.current === ctl) {
@@ -453,7 +463,7 @@ function Experiment() {
       {inputs && <p className="market-note" id={inputsChosen}>Chosen inputs: {inputs.name}</p>}
       <p className="market-note" id={inputsNote}>One JSON object of at most 2 MiB with exactly an event recording,
         <code>recording</code>, and a spot history, <code>spot</code>. The workstation replays the saved revision on
-        them in memory and saves nothing.</p>
+        them in a temporary ledger of its own outside your Krellbot home, and saves nothing.</p>
     </div>}
     {busy && <p role="status">{BUSY[busy]}</p>}
     {problem && <p key={problem.id} role="alert" tabIndex={-1} ref={problemRef}>{problem.text}</p>}

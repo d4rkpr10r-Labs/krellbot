@@ -122,7 +122,12 @@ _PUBLIC_MESSAGES = (
     # A joint pack 3 paper experiment (api/joint.py).
     "Choose a joint pack of at most 64 KiB that passes lint.",
     "This pack is not the revision you inspected. Inspect it again.",
-    "The saved joint revision is missing or changed. Inspect and save the pack again.",
+    "This revision is not saved. Save it as a draft again.",
+    (
+        "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. "
+        "If this answer stays the same a moment later, moving its file out of the drafts folder in the Krellbot home "
+        "lets it be saved again."
+    ),
     "Check the event recording and the spot history.",
     "Supply exactly one event recording and one spot history.",
     "The recorded contract terms are not the ones this pack names.",

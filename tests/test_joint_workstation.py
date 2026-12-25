@@ -1,13 +1,15 @@
 """Markets inspects a joint pack 3, saves that exact revision as an unarmed draft and replays it in isolated paper.
 
 Inspection reads only the request. Saving goes through the draft store and keeps the state a revision already has.
-A replay runs the saved revision exactly as stored, refuses one that is missing or changed, and writes nothing
-(ADR 1305).
+A replay runs the saved revision exactly as stored, refuses one that is not saved or whose saved copy is damaged, and
+writes nothing (ADR 1305).
 """
 
 import asyncio
+import errno
 import hashlib
 import json
+import os
 from copy import deepcopy
 
 import pytest
@@ -30,7 +32,13 @@ ROUTE = "/api/v1/prediction-joint/"
 PACK_LIMIT = 64 * 1024 + 256
 INPUTS_LIMIT = 2 * 1024 * 1024 + 256
 REVISION = "779ba39d67dd0c2bc09ad233b07e5d7cd30f23d8b1b861554066552e58e26bc2"
-CHANGED = "The saved joint revision is missing or changed. Inspect and save the pack again."
+NOT_SAVED = "This revision is not saved. Save it as a draft again."
+DAMAGED = (
+    "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. "
+    "If this answer stays the same a moment later, moving its file out of the drafts folder in the Krellbot home "
+    "lets it be saved again."
+)
+UNAVAILABLE = "The local files for this experiment could not be read or written."
 INVALID_INPUTS = "invalid_joint_inputs"
 
 
@@ -190,8 +198,20 @@ def _forge(store, revision, raw):
     return forged
 
 
-CHANGES = {
+def _remove(store, revision, *suffixes):
+    path = store.revision_path(revision)
+    for suffix in suffixes:
+        path.with_suffix(suffix).unlink()
+
+
+NOT_SAVED_CHANGES = {
     "never saved": lambda store, revision: digest({**example()[0], "decision_ms": 1796256000102}),
+    "deleted": lambda store, revision: _remove(store, revision, ".json", ".meta.json"),
+    "only its details left": lambda store, revision: _remove(store, revision, ".json"),
+}
+# A saved copy that is there but does not read as this complete draft. The draft store never rewrites a revision file
+# it finds, so saving again cannot replace any of these.
+DAMAGED_CHANGES = {
     "other bytes": lambda store, revision: _rewrite(
         store, revision, store.revision_path(revision).read_bytes().replace(b'"0.50"', b'"0.15"')
     ),
@@ -210,10 +230,16 @@ CHANGES = {
         store, revision, json.dumps({"state": "deployed", "runnable": True})
     ),
 }
+CHANGES = {
+    **{name: (change, "joint_revision_not_saved", NOT_SAVED) for name, change in NOT_SAVED_CHANGES.items()},
+    **{name: (change, "joint_revision_damaged", DAMAGED) for name, change in DAMAGED_CHANGES.items()},
+}
 
 
-@pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
-def test_a_missing_or_changed_saved_revision_is_refused_and_never_replayed(workstation, tmp_path, monkeypatch, change):
+@pytest.mark.parametrize(("change", "code", "message"), CHANGES.values(), ids=CHANGES)
+def test_a_revision_that_is_not_saved_or_whose_saved_copy_is_damaged_is_never_replayed(
+    workstation, tmp_path, monkeypatch, change, code, message
+):
     app, headers = workstation
     pack, inputs = example()
     revision = saved(app, headers, pack)
@@ -222,8 +248,110 @@ def test_a_missing_or_changed_saved_revision_is_refused_and_never_replayed(works
     replays = []
     monkeypatch.setattr(joint_paper, "replay", lambda *args: replays.append(args))
     answer = post(app, headers, "replay", {"revision_id": revision, "inputs": inputs})
-    assert refused(answer, 409, "joint_revision_changed") == CHANGED
+    assert refused(answer, 409, code) == message
     assert replays == []
+
+
+# The ways a saved revision can go that a save can mend, and those it cannot, each of the real revision.
+REMOVED = ("deleted", "only its details left")
+FILED = ("other bytes", "a trailing space", "no saved details", "damaged details", "details of another kind")
+
+
+@pytest.mark.parametrize("name", REMOVED)
+def test_a_revision_that_is_not_saved_any_more_can_be_saved_again_and_replayed(workstation, tmp_path, name):
+    app, headers = workstation
+    pack, inputs = example()
+    revision = saved(app, headers, pack)
+    NOT_SAVED_CHANGES[name](StrategyDraftService(tmp_path), revision)
+    refused(post(app, headers, "replay", {"revision_id": revision, "inputs": inputs}), 409, "joint_revision_not_saved")
+    assert post(app, headers, "import", {"revision_id": revision, "pack": pack})[0:3:2] == (
+        200,
+        {"status": "saved", "revision_id": revision, "state": "draft"},
+    )
+    assert post(app, headers, "replay", {"revision_id": revision, "inputs": inputs})[0] == 200
+
+
+@pytest.mark.parametrize("name", FILED)
+def test_saving_again_cannot_replace_a_damaged_saved_copy_and_says_how_it_can(workstation, tmp_path, name):
+    app, headers = workstation
+    pack, inputs = example()
+    store = StrategyDraftService(tmp_path)
+    revision = saved(app, headers, pack)
+    DAMAGED_CHANGES[name](store, revision)
+    before = files(tmp_path)
+    body = {"revision_id": revision, "pack": pack}
+    for _ in range(2):
+        assert refused(post(app, headers, "import", body), 409, "joint_revision_damaged") == DAMAGED
+    # Nothing is repaired or overwritten.
+    assert files(tmp_path) == before
+    # What the answer says works: with the revision's file moved out of the drafts folder, a save stores it again.
+    path = store.revision_path(revision)
+    path.rename(tmp_path / path.name)
+    assert post(app, headers, "import", body)[0:3:2] == (
+        200,
+        {"status": "saved", "revision_id": revision, "state": "draft"},
+    )
+    assert post(app, headers, "replay", {"revision_id": revision, "inputs": inputs})[0] == 200
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EIO], ids=["EACCES", "EIO"])
+def test_a_saved_revision_the_system_cannot_read_is_unavailable_not_damaged(workstation, tmp_path, monkeypatch, code):
+    app, headers = workstation
+    pack, inputs = example()
+    revision = saved(app, headers, pack)
+    before = files(tmp_path)
+    real_open = os.open
+
+    def refusing(path, flags, *args, **kwargs):
+        if str(path).endswith(revision + ".json"):
+            raise OSError(code, os.strerror(code), str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refusing)
+    replays = []
+    monkeypatch.setattr(joint_paper, "replay", lambda *args: replays.append(args))
+    for action, body in (
+        ("import", {"revision_id": revision, "pack": pack}),
+        ("replay", {"revision_id": revision, "inputs": inputs}),
+    ):
+        assert refused(post(app, headers, action, body), 503, "joint_files_unavailable") == UNAVAILABLE, action
+    monkeypatch.undo()
+    assert replays == [] and files(tmp_path) == before
+
+
+@pytest.mark.parametrize("finishes", [True, False], ids=["the other save finishes", "the other save never finishes"])
+def test_a_save_that_meets_another_save_between_its_two_files_reads_once_more_before_refusing(
+    workstation, tmp_path, monkeypatch, finishes
+):
+    app, headers = workstation
+    pack, _ = example()
+    real_create, real_get = StrategyDraftService.create, StrategyDraftService.get
+    aside = tmp_path / "details-not-written-yet"
+    reads = []
+
+    def create(self, pack, **kwargs):
+        # Another save of this revision has written the revision file but not its details yet.
+        real_create(self, pack, **kwargs)
+        details = self.revision_path(digest(pack)).with_suffix(".meta.json")
+        details.rename(aside)
+        raise FileNotFoundError(str(details))
+
+    def get(self, revision_id):
+        reads.append(revision_id)
+        try:
+            return real_get(self, revision_id)
+        finally:
+            if finishes and len(reads) == 1:
+                aside.rename(self.revision_path(revision_id).with_suffix(".meta.json"))
+
+    monkeypatch.setattr(StrategyDraftService, "create", create)
+    monkeypatch.setattr(StrategyDraftService, "get", get)
+    answer = post(app, headers, "import", {"revision_id": REVISION, "pack": pack})
+    assert reads == [REVISION, REVISION]
+    if finishes:
+        assert answer[0:3:2] == (200, {"status": "saved", "revision_id": REVISION, "state": "draft"})
+    else:
+        assert refused(answer, 409, "joint_revision_damaged") == DAMAGED
 
 
 def test_repeated_fields_invalid_utf8_and_oversized_requests_are_refused_in_the_shared_shape(workstation, tmp_path):

@@ -29,6 +29,15 @@
     "spot_sha256": "4593f76cb7bdbc95ecf568255b367078fdeb41618c8eef7ba628d023344f2499",
     "study_sha256": "212db355602be32fbd452d2731f73095ee3c45b8a635a512ce4847685bb0e71d"
   },
+  "damaged": {
+    "body": {
+      "error": {
+        "code": "joint_revision_damaged",
+        "message": "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. If this answer stays the same a moment later, moving its file out of the drafts folder in the Krellbot home lets it be saved again."
+      }
+    },
+    "status": 409
+  },
   "inspect": {
     "as_of_ms": 1796256000100,
     "comparison": "above",
@@ -58,6 +67,15 @@
       }
     },
     "status": 400
+  },
+  "not_saved": {
+    "body": {
+      "error": {
+        "code": "joint_revision_not_saved",
+        "message": "This revision is not saved. Save it as a draft again."
+      }
+    },
+    "status": 409
   },
   "pack_changed": {
     "body": {
@@ -161,15 +179,6 @@
     "recording_sha256": "e1f4b13e1c81215b1cf4ac3bc90ede02ea9cdb35cce8f1879248401a3ba268a6",
     "spot_sha256": "4593f76cb7bdbc95ecf568255b367078fdeb41618c8eef7ba628d023344f2499",
     "study_sha256": "3d623129b6ac9e11f3cc4c0678a46b99b0b388875e2a3b83b5ee28a475dcaef3"
-  },
-  "revision_changed": {
-    "body": {
-      "error": {
-        "code": "joint_revision_changed",
-        "message": "The saved joint revision is missing or changed. Inspect and save the pack again."
-      }
-    },
-    "status": 409
   },
   "saved": {
     "revision_id": "779ba39d67dd0c2bc09ad233b07e5d7cd30f23d8b1b861554066552e58e26bc2",
