@@ -11,7 +11,7 @@ from fractions import Fraction
 
 from krellbot.application.research_portfolio import market_identity
 from krellbot.backtest.receipt import pack_sha256 as digest
-from krellbot.domain.spot_fill_models import declaration
+from krellbot.domain.spot_fill_models import BASKET_MODELS, declaration
 from krellbot.execution.grid import CONTEXT, ZERO, _inputs, _text
 from krellbot.pack import evaluate
 from krellbot.pack.formats import pack_format
@@ -50,7 +50,11 @@ def _lots(amount: Fraction) -> Decimal:
 
 def _prepare(pack, tape):
     """Check the plan and every frame before any bar is replayed."""
-    if pack_format(pack) != "spot_plan" or check_document(pack) or "basket" not in pack["execution"]:
+    try:
+        invalid = pack_format(pack) != "spot_plan" or check_document(pack) or "basket" not in pack["execution"]
+    except OverflowError:  # The mode rules read numbers as floats, so a huge integer cannot be checked.
+        invalid = True
+    if invalid:
         raise ValueError("expected a validated basket")
     try:
         identity = digest(pack)
@@ -123,7 +127,7 @@ def _net(equity, values, goals, fee):
 
 
 def _replay(pack, tape):
-    """Signals come from the signal pair's preceding closed bar and trade at the next open."""
+    """Signals come from the signal pair's preceding closed bar. Each bar runs in time order: its open, then its low."""
     identity, cash, fee, bars, quote, written, frozen, signal = _prepare(pack, tape)
     starting_cash = cash
     goals = {symbol: weight / 100 for symbol, weight in written.items()}
@@ -205,35 +209,34 @@ def _replay(pack, tape):
     for i in range(1, len(targets)):
         frame = {asset: bars[asset][i] for asset in assets}
         opens = {asset: bar.open for asset, bar in frame.items()}
-        reason, first, opening = targets[i - 1].reason, len(fills), None
-        # A resting stop reached on this bar takes priority over its signal fill, at the lower of the stop and the open.
-        stopped = [asset for asset in assets if holdings[asset] and frame[asset].low <= stops[asset]]
-        if reason == "exit":
+        signal = targets[i - 1].reason
+        reason, first, opening = signal, len(fills), None
+        # At the open only the open is known. A holding that opens at or below its stop sells there.
+        gapped = [asset for asset in assets if holdings[asset] and opens[asset] <= stops[asset]]
+        for asset in gapped:
+            trade(i, asset, "sell", holdings[asset], opens[asset], "stop")
+        if signal == "exit":
             for asset in assets:
-                if asset in stopped:
-                    trade(i, asset, "sell", holdings[asset], min(opens[asset], stops[asset]), "stop")
-                else:
-                    trade(i, asset, "sell", holdings[asset], opens[asset], "signal_exit")
-        elif stopped:
-            reason = "stop"
-            for asset in stopped:
-                trade(i, asset, "sell", holdings[asset], min(opens[asset], stops[asset]), "stop")
-        elif reason == "entry":
+                trade(i, asset, "sell", holdings[asset], opens[asset], "signal_exit")
+        elif gapped:
+            reason = "stop"  # Nothing is bought back on the bar a stop sold.
+        elif signal == "entry":
             _, opening = drift(opens)
             reason = "within_band"
             if opening > threshold:
-                bought = {asset: holdings[asset] for asset in assets}
                 reason = "frozen" if rebalance(i, opens, frame[assets[0]].ts_ms not in frozen) else "rebalance"
-                # A purchase is protected on its own bar.
-                for asset in assets:
-                    if holdings[asset] > bought[asset] and frame[asset].low <= stops[asset]:
-                        trade(i, asset, "sell", holdings[asset], min(opens[asset], stops[asset]), "stop")
+        # During the bar, a low at or below a stop, including one a purchase at this open set, sells there.
+        for asset in assets:
+            if holdings[asset] and frame[asset].low <= stops[asset]:
+                trade(i, asset, "sell", holdings[asset], stops[asset], "stop")
+                if reason in ("warmup", "flat", "within_band"):  # A bar that held at its open reads as its stop.
+                    reason = "stop"
         closes = {asset: bar.close for asset, bar in frame.items()}
         equity, closing = drift(closes)
         decisions.append(
             {
                 "bar": i,
-                "signal": targets[i - 1].reason,
+                "signal": signal,
                 "reason": reason,
                 "first_fill": first,
                 "open_drift_pct": None if opening is None else _text(opening),
@@ -271,7 +274,7 @@ def _replay(pack, tape):
     return {
         "version": 1,
         "mode": "paper_replay",
-        "model": declaration("next_open", pack["timeframe"]),
+        "model": declaration(pack["execution"]["basket"]["model"], pack["timeframe"], BASKET_MODELS),
         "within_tolerance": closing <= threshold,
         **ledger,
         "fills": fills,

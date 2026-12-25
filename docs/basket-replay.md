@@ -6,8 +6,9 @@ recordings you supply. The engine is the library function
 `krellbot.application.basket.replay_basket(plan, recording)`. No screen,
 route or command runs it yet.
 
-Start from a copy of a rebalance pack. Change `schema_version` to `1.1`.
-Keep your indicators, entry and exit. Use the account cap and a percentage
+Start from a copy of a rebalance pack, such as the built-in
+`mode-rebalance.json`. Change `schema_version` to `1.1`. Keep your
+timeframe, indicators, entry and exit. Use the account cap and a percentage
 stop as the only risk rules. Replace the markets and mode, and add the
 execution object.
 
@@ -28,7 +29,7 @@ execution object.
 "risk": {"max_account_pct": 80, "stop": {"type": "pct", "pct": 20}},
 "execution": {
   "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
-  "basket": {"signal_pair": "BTCUSD", "model": "next_open"}
+  "basket": {"signal_pair": "BTCUSD", "model": "basket_next_open"}
 }
 ```
 
@@ -48,53 +49,67 @@ asset. You may also target the quote currency as cash. Leave it out to
 target no cash. The asset weights must fit within `risk.max_account_pct`.
 
 The recording has `venue`, `timeframe`, `cash` as a decimal string,
-`fee_bps` as an integer from 0 to 9,999, and `series`. `series` holds one
-frame list per pair in the [grid replay candle format](grid-replay.md),
-without books. Every list has the same timestamps, 2–100,000 frames and
-enough bars for the indicators to warm up. Optional `frozen_ms` lists
+`fee_bps` as an integer from 0 to 9,999, and `series`. Its venue and
+timeframe must match the plan's. `series` holds one frame list per pair in
+the [grid replay candle format](grid-replay.md), without books. Every list
+has the same timestamps and 2–100,000 frames. Optional `frozen_ms` lists
 recorded timestamps where buying is refused. Every frame is checked before
-the replay starts.
+the replay starts. Warm-up is not checked: until the indicators have
+values, each bar reads `warmup` and trades nothing.
+
+This recording matches the daily plan above. It shows the format only:
+two bars are too few for a 20-bar average, so it replays one `warmup` bar.
 
 ```json
 {
-  "venue": "kraken", "timeframe": "1h", "cash": "1000", "fee_bps": 40,
+  "venue": "kraken", "timeframe": "1d", "cash": "1000", "fee_bps": 40,
   "series": {
     "BTCUSD": [
       {"ts_ms": 0, "open": "10", "high": "10", "low": "10", "close": "10", "volume": "1000"},
-      {"ts_ms": 3600000, "open": "10", "high": "11", "low": "9", "close": "10", "volume": "1000"}
+      {"ts_ms": 86400000, "open": "10", "high": "11", "low": "9", "close": "10", "volume": "1000"}
     ],
     "ETHUSD": [
       {"ts_ms": 0, "open": "5", "high": "5", "low": "5", "close": "5", "volume": "1000"},
-      {"ts_ms": 3600000, "open": "5", "high": "5", "low": "5", "close": "5", "volume": "1000"}
+      {"ts_ms": 86400000, "open": "5", "high": "5", "low": "5", "close": "5", "volume": "1000"}
     ]
   }
 }
 ```
 
 The signal pair drives the whole basket. Its closed bar decides what every
-market does at the next open.
+market does at the next open. Each bar then runs in time order, and the
+open uses only what is known at the open.
 
-- **Entry signal.** Drift is the largest gap, in percentage points, between
-  a weight and its target, cash included. When drift at the open exceeds
-  `threshold_pct`, the basket rebalances. It first solves exactly how much
-  equity remains after the fees on the trades it needs. It sells every
-  excess, then buys every shortfall in symbol order. Quantities round down
-  to whole lots of 0.00000001, so no sale exceeds the holding and no
-  purchase spends more than the cash on hand. Without a cash target, the
-  last purchase absorbs what rounding left short.
-- **Exit signal.** The whole basket sells at the open.
-- **Stops.** Each purchase sets a stop at the pack's percentage below its
-  price, rounded down to 12 decimals. One stop covers an asset's whole
-  holding. A later purchase can raise it but never lowers it. A stop that
-  rounds to zero, or a 100% stop, never triggers. A stop reached
-  by a bar's low sells the whole holding at the lower of the stop and the
-  open. It takes priority over the bar's signal, also on the bar that
-  bought. A later entry signal can buy again.
-- **Frozen bars.** On a frozen bar, sales, stops and exits still run but
-  no purchase does.
+1. **Stops at the open.** A holding that opens at or below its stop sells
+   at the open, reason `stop`. Unless the signal is an exit, the decision
+   reads `stop`: an entry signal does not rebalance on that bar, so nothing
+   is bought straight back.
+2. **Exit signal.** Every other holding sells at the open, reason
+   `signal_exit`. A low later in the bar changes nothing: the position is
+   already closed.
+3. **Entry signal.** Drift is the largest gap, in percentage points, between
+   a weight and its target, cash included. When drift at the open exceeds
+   `threshold_pct`, the basket rebalances. It first solves exactly how much
+   equity remains after the fees on the trades it needs. It sells every
+   excess, then buys every shortfall in symbol order. Quantities round down
+   to whole lots of 0.00000001, so no sale exceeds the holding and no
+   purchase spends more than the cash on hand. Without a cash target, the
+   last purchase absorbs what rounding left short.
+4. **Stops during the bar.** Each asset still held whose low is at or below
+   its stop sells at the stop, reason `stop`. That includes a stop set or
+   raised by a purchase at this open, and frozen bars. A bar that
+   rebalanced or froze keeps that reason, with the stop in its fills. A
+   warm-up, flat or within-band bar reads `stop`.
 
-A warm-up or flat signal trades nothing, although stops still run. The
-last bar's close values the basket. Its signal is never traded.
+Each purchase sets a stop at the pack's percentage below its own fill
+price, rounded down to 12 decimals. One stop covers an asset's whole
+holding. A later purchase can raise it but never lowers it, and selling the
+whole holding clears it. A stop that rounds to zero, or a 100% stop, never
+triggers. A stopped asset can be bought again from the next bar. On a
+frozen bar, sales, stops and exits still run but no purchase does.
+
+A warm-up or flat signal trades nothing at the open, although stops still
+run. The last bar's close values the basket. Its signal is never traded.
 
 Inspect `weights` for each quantity, target and weight at the last close,
 and each asset's stop. `within_tolerance` says whether every weight is
@@ -104,11 +119,14 @@ quantity, price, fee, the cash left and a reason: `rebalance`, `stop` or
 `signal_exit`. Each `decisions` row gives the signal and the bar's
 outcome: `warmup`, `flat`, `within_band`, `rebalance`, `frozen` (a
 purchase was refused), `stop` or `exit`. It also gives the drift at the
-open on entry bars, the drift at the close, and the cash and equity at the
-close. Cash rebuilt
-from `starting_cash` and each fill's amount and fee equals the ledger
-exactly. `sha256` separates the plan, recording, ordered decisions and cash
-ledger.
+close, and the cash and equity at the close. `open_drift_pct` is the drift
+at the open whenever the band was checked, which is on every entry bar
+without a stop at the open. Otherwise it is null. Cash rebuilt from
+`starting_cash` and each fill's amount and fee equals the ledger exactly,
+with a decimal context of at least 60 significant digits. `model` declares
+these rules as `basket_next_open`, version 1. Its stops differ from the
+backtest's `next_open`. `sha256` separates the plan, recording, ordered
+decisions and cash ledger.
 
 The ledger never rounds. A replay whose amounts need more than 60
 significant digits stops with an error, such as one swinging between

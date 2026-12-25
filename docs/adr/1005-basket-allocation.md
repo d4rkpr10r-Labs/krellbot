@@ -6,7 +6,8 @@ balance.
 
 **Options** Combine isolated results, allocate in an arbitrary purchase
 order, or solve the funding after turnover costs in one synchronized
-replay.
+replay. On each bar, either let a stop reached by the bar's low take
+priority over the trades at its open, or run the bar in time order.
 
 **Decision** A 1.1 basket names an explicit signal market. Its preceding
 closed bar drives orders for every market at the next open. One venue and
@@ -17,16 +18,23 @@ the open exceeds the band. Solve the equity left after fees exactly, sell
 each excess, then buy each shortfall in symbol order without spending more
 than the cash on hand. Quantities round down to whole lots. Each asset
 keeps the pack's percentage stop from its purchase price, and a later
-purchase never lowers it. As the declared `next_open` model says, a resting
-stop takes priority over the bar's signal fill, also on the purchase bar.
-In a recorded frozen bar only sales, stops and exits run.
+purchase never lowers it. Each bar runs in time order, and the open uses
+only what is known at the open. A holding that opens at or below its stop
+sells at the open, and an entry signal does not rebalance on that bar.
+Otherwise an exit sells everything at the open, or an entry rebalances.
+During the bar, each holding whose low reaches its stop sells at the stop,
+including a stop that a purchase at this open set. A stop reached by the
+low never cancels the open's trades, which happened first. In a recorded
+frozen bar only sales, stops and exits run. The receipt declares these
+rules as their own model, `basket_next_open`, because the backtest's
+`next_open` treats stops differently.
 
 **Consequences** The replay's cash, holdings, decisions and fees are
-inspectable, and cash rebuilds exactly from the fills. A fixed decimal
-context makes results independent of the caller. The ledger never rounds:
-a replay that needs more digits is refused. Prices, rounding, stops and
-freezes can leave the portfolio outside the band at the close, and the
-result says so. No executable size is inferred. The replay cannot arm,
+inspectable, and cash rebuilds exactly from the fills with at least 60
+significant digits. A fixed decimal context makes results independent of
+the caller. The ledger never rounds: a replay that needs more digits is
+refused. Prices, rounding, stops and freezes can leave the portfolio
+outside the band at the close, and the result says so. No executable size is inferred. The replay cannot arm,
 share a forward wallet or write to an account. At most 100,000 fills bound
 one call. It is a library function: no route, screen or command calls it
 yet. Only verified 1.1 basket fields enter it, and every other engine
