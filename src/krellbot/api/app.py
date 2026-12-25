@@ -3083,6 +3083,76 @@ def create_app(
         # Shielded: a request cancelled while its read runs keeps the turn until the worker is done.
         return await asyncio.shield(work)
 
+    # One revision comparison at a time (V-09, ADR 0809), in a worker thread.
+    # Another comparison asked for while one runs is refused at once and takes
+    # no worker, so no comparison ever waits. The turn ends when the worker is
+    # done, also for a request cancelled meanwhile. Comparisons read no per-bar
+    # file and never take ``equity_turn``.
+    comparison_turn = asyncio.Semaphore(1)
+
+    @app.get("/api/v1/jobs/{job_id}/revision-comparison")
+    async def get_revision_comparison(request: Request, job_id: str) -> Response:
+        """Put the saved revisions of a result's strategy side by side on its conditions (V-09).
+
+        Same session gate as the result route (``_gate_get``); read-only, and
+        it starts no run. ``krellbot.api.revision_comparison`` decides the
+        columns and the reasons the other revisions are left out. A result
+        that cannot be compared is 409 ``comparison_unavailable`` with its
+        ``reason``; a second comparison while one runs is 429
+        ``comparison_busy``. These are backtest figures, not market
+        performance, and nothing is ranked.
+        """
+
+        from krellbot.api.revision_comparison import compare
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        no_store = {"Cache-Control": "no-store"}
+        if s.jobs.get(job_id) is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"}, status_code=404, headers=no_store
+            )
+        if comparison_turn.locked():
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "comparison_busy",
+                    "message": "Another comparison is still being worked out. Try again when it finishes.",
+                },
+                status_code=429,
+                headers=no_store,
+            )
+
+        def compare_and_render() -> Response:
+            body, reason = compare(s.home, s.jobs, job_id)
+            if body is None:
+                refusal = {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "comparison_unavailable",
+                    "reason": reason,
+                    "message": "This result cannot be compared with other saved revisions.",
+                }
+                return JSONResponse(refusal, status_code=409, headers=no_store)
+            return JSONResponse(body, headers=no_store)
+
+        def end_turn(done: asyncio.Future) -> None:
+            comparison_turn.release()
+            if not done.cancelled():
+                done.exception()
+
+        # Never waits: it was free just above, on this loop, with nothing awaited since.
+        await comparison_turn.acquire()
+        try:
+            work = asyncio.ensure_future(asyncio.to_thread(compare_and_render))
+        except BaseException:
+            comparison_turn.release()
+            raise
+        work.add_done_callback(end_turn)
+        # Shielded: a request cancelled while it compares keeps the turn until the worker is done.
+        return await asyncio.shield(work)
+
     @app.get("/api/v1/jobs/{job_id}/analytics")
     async def get_job_analytics(request: Request, job_id: str) -> Response:
         """Serve a succeeded research job's trade list and risk metrics side-car.
