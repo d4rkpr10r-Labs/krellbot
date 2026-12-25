@@ -140,8 +140,7 @@ A paper-only build refuses every live tick with
 
 `positions.close` (`POST /api/v1/commands`, the pair typed back as
 `confirmation`) sells a live arm's position now, without waiting for a bar.
-The workstation shows Close position only on paper runs, so for a live arm
-it is reachable only through the API today. Pause new buys
+Pause new buys
 (`paper.pause_entries`) refuses a live arm; the kill switch is the only way
 to stop a live arm's entries.
 It runs the tick's exit under the venue's tick lock:
