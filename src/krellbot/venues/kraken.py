@@ -480,7 +480,7 @@ def resolve_repair_stops(venue: KrakenVenue, pair: str, candidates: list[OpenOrd
     """
     if not candidates:
         return []
-    mine, open_ids = venue._own_stops(pair, own)
+    mine, open_ids = venue._own_stops(pair, own, repair=True)
     if any(not order.id or order.id not in open_ids for order in candidates):
         raise RuntimeError("stop disappeared while checking its parent")
     return [order for order, _client in mine if order.side == "sell"]
@@ -847,7 +847,9 @@ class KrakenVenue:
             raise RuntimeError("kraken cannot identify the stop market")
         return same
 
-    def _own_stops(self, pair: str, wanted: set[str]) -> tuple[list[tuple[OpenOrder, str]], set[str]]:
+    def _own_stops(
+        self, pair: str, wanted: set[str], *, repair: bool = False
+    ) -> tuple[list[tuple[OpenOrder, str]], set[str]]:
         """The arm's stops on ``pair`` with the coid each belongs to, and every open txid; see ``own_stops``."""
         book = _result(self._private(OPEN_ORDERS, {})).get("open")
         if not isinstance(book, dict):
@@ -872,6 +874,16 @@ class KrakenVenue:
         if any(self._client_of(raw) in wanted for raw in unclassified):
             raise RuntimeError("kraken listed an order of the strategy it cannot tell from a stop")
         mine = [(order, client) for raw, order in stops if (client := self._client_of(raw)) in wanted]
+        if repair and not any(order.side == "sell" for order, _ in mine):
+            import re
+
+            for raw, order in stops:
+                if order.side != "sell":
+                    continue
+                if re.fullmatch(r"[0-9a-f]{18}", self._client_of(raw) or ""):
+                    raise RuntimeError("cannot attribute a possible restored Kraken stop")
+                if not order.coid.strip() and raw.get("userref") not in (None, 0, "0", ""):
+                    raise RuntimeError("cannot attribute a legacy Kraken stop")
         return mine, {str(txid) for txid in book}
 
     def _client_of(self, raw: dict) -> str | None:

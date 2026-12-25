@@ -66,8 +66,10 @@ from __future__ import annotations
 import dataclasses
 import errno
 import hashlib
+import http.client
 import json
 import os
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
@@ -1369,11 +1371,30 @@ def tick(
             # triggered at once would be a second sale of the same units.
             can_repair = owned > Decimal(0) and latest is not None and not exits_held and target.reason != "exit"
             repair_unread = orders_unread
-            if armed.mode == "live" and stops and can_repair and not orders_unread:
-                own = _own_order_coids(home, armed, venue, identity, candles, obligations_view)
+            if armed.mode == "live" and stops and can_repair:
+                from krellbot.venues.kraken import KrakenVenue
+
                 try:
-                    stops = _repair_stops(venue_obj, armed.pair, stops, own)
-                except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
+                    own = _own_order_coids(home, armed, venue, identity, candles, obligations_view)
+                    own.update(_committed_order_coids(home, identity))
+                    protection = _repair_stops(venue_obj, armed.pair, stops, own)
+                    # Kraken Balance includes units reserved for open sells.
+                    # Never try a full repair (or its fallback sale) against them.
+                    if not protection and isinstance(venue_obj, KrakenVenue) and not repair_unread:
+                        held = Decimal(0)
+                        for order in stops:
+                            if order.side != "sell":
+                                continue
+                            filled = order.filled_qty if order.filled_qty is not None else Decimal(0)
+                            if not order.qty.is_finite() or not filled.is_finite() or not 0 <= filled <= order.qty:
+                                raise RuntimeError("cannot read reserved stop quantity")
+                            held += order.qty - filled
+                        if held > venue_base - owned:
+                            can_repair = False
+                            pack_intent_refused.setdefault(armed.pack_id, OWNERSHIP_AMBIGUOUS)
+                            print("stop repair held: another stop reserves coins this run needs", flush=True)
+                    stops = protection
+                except (InstrumentMetadataError, OSError, RuntimeError, ValueError, http.client.HTTPException):
                     # A child whose parent we could not read might already
                     # protect this position. Never replace it on uncertainty.
                     stops = []
@@ -3397,16 +3418,23 @@ def _repair_stops(venue_obj: Any, pair: str, stops: list, own: set[str]) -> list
     elif not isinstance(venue_obj, KrakenVenue):
         return stops
 
+    sells = [order for order in stops if order.side == "sell"]
+    linked = [order for order in sells if order.coid in own]
+    if linked:
+        return linked
+    if isinstance(venue_obj, KrakenVenue):
+        linked = resolve_repair_stops(venue_obj, pair, sells, own)
+        if linked:
+            return linked
+    elif any(not order.coid.strip() or order.coid == "None" for order in sells):
+        raise RuntimeError("cannot read stop client id")
     if any(order.side not in {"buy", "sell"} for order in stops):
         raise RuntimeError("cannot read stop side")
-    sells = [order for order in stops if order.side == "sell"]
-    if isinstance(venue_obj, CoinbaseVenue) and any(not order.coid.strip() or order.coid == "None" for order in sells):
-        raise RuntimeError("cannot read stop client id")
-    linked = [order for order in sells if order.coid in own]
-    if linked or not isinstance(venue_obj, KrakenVenue):
-        return linked
-
-    return resolve_repair_stops(venue_obj, pair, sells, own)
+    # A restored home may predate both the journal and the Outbox intent.
+    # An unfamiliar bot-shaped id is neither proof of protection nor manual.
+    if any(re.fullmatch(r"[0-9a-f]{18}(?:_stop)?", order.coid.strip()) for order in sells):
+        raise RuntimeError("cannot attribute stop after restore")
+    return []
 
 
 def _stop_orders_for(venue_obj: Any, orders: list, pair: str) -> list | None:
