@@ -1,4 +1,5 @@
 import { getCsrf, recoverPaperStatusSession } from "../../session";
+import { createLibraryClient, type OwnedRevisionBytes } from "../strategies/libraryClient";
 import type { RehearsalClient } from "./rehearsalClient";
 import type { PaperHealth } from "./paperHealth";
 import { createRehearsalHttpClient } from "./rehearsalClient";
@@ -172,6 +173,7 @@ export type PaperClient = {
     newStop: string,
   ): Promise<PaperCommandResult>;
   exportPaperPack?(venue: string, pair: string): Promise<PaperExportResult>;
+  readRunSummary?(revisionId: string): Promise<OwnedRevisionBytes>;
   listOwnedDrafts?(): Promise<PaperArmDraftSummary[]>;
   arm?(input: PaperArmInput): Promise<PaperCommandResult>;
   createRehearsalClient?(): RehearsalClient;
@@ -222,8 +224,11 @@ export type PaperRunFillAmounts = {
   kind: string;
   qty: string | null;
   price: string | null;
-  /** What the paper wallet charged, in the quote asset. */
+  /** What the paper wallet charged, in ``fee_asset`` when it is set, else in the quote asset. */
   fee: string | null;
+  /** The asset the fee was taken in, when the engine names one: the run's
+   *  base or quote (a HollaEx buy pays in BTC). Absent means the quote. */
+  fee_asset?: string;
   /** A stop fill's trigger price, when the engine recorded one. */
   trigger: string | null;
   ts_ms: number;
@@ -859,18 +864,23 @@ function exactDecimal(raw: unknown): string | null {
 function adaptRunFills(raw: Record<string, unknown>): PaperRunFills {
   const fillsRaw = Array.isArray(raw.fills) ? raw.fills : [];
   const fills: PaperRunFillAmounts[] = [];
+  const assets = [str(raw.base), str(raw.quote)].filter((asset) => asset !== "");
   for (const item of fillsRaw) {
     if (item === null || typeof item !== "object") {
       continue;
     }
     const fill = item as Record<string, unknown>;
+    const named = fill.fee_asset !== undefined && fill.fee_asset !== null;
+    // Only the run's own base or quote names a fee's asset; a fee in any other has no unit to show.
+    const feeAsset = named && typeof fill.fee_asset === "string" && assets.includes(fill.fee_asset) ? fill.fee_asset : null;
     fills.push({
       coid: str(fill.coid),
       side: str(fill.side),
       kind: str(fill.kind, "market"),
       qty: exactDecimal(fill.qty),
       price: exactDecimal(fill.price),
-      fee: exactDecimal(fill.fee),
+      fee: named && feeAsset === null ? null : exactDecimal(fill.fee),
+      ...(feeAsset === null ? {} : { fee_asset: feeAsset }),
       trigger: exactDecimal(fill.trigger),
       ts_ms: num(fill.ts_ms),
     });
@@ -1861,6 +1871,7 @@ export function createHttpClient(): PaperClient &
     exportPaperPack(venue: string, pair: string): Promise<PaperExportResult> {
       return exportPaperPack(venue, pair);
     },
+    readRunSummary: createLibraryClient().getJson,
     listOwnedDrafts,
     arm(input: PaperArmInput): Promise<PaperCommandResult> {
       return armPaperPack(input);
@@ -2099,6 +2110,7 @@ export type PaperSizePreviewRequest =
  */
 export type PaperSizePreviewState =
   | "sized"
+  | "scheduled"
   | "holding"
   | "no_price"
   | "no_rules"
@@ -2173,6 +2185,7 @@ export type PaperSizePreviewClient = {
 
 const SIZE_PREVIEW_STATES: readonly PaperSizePreviewState[] = [
   "sized",
+  "scheduled",
   "holding",
   "no_price",
   "no_rules",

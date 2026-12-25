@@ -13,6 +13,9 @@ from krellbot.data.candles import TF_MS
 from krellbot.domain.spot_fill_models import declaration
 from krellbot.venues.paper import SLIPPAGE_BPS
 
+# A selected bar names orders as the comparison names replay fills and intents.
+_ACTION = {"buy": "entry", "sell": "exit"}
+
 
 def _encode(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str, allow_nan=False).encode()
@@ -23,7 +26,13 @@ def _digest(value: object) -> str:
 
 
 def stop_variant(replay: ReplayInputs, stop_model: str, *, selected_ms: int | None = None) -> dict:
-    """Step the same pack and fee model on a new ledger. Only the stop rule varies."""
+    """Step the same pack and fee model on a new ledger. Only the stop rule varies.
+
+    ``selected_ms`` names a compared bar by the time its candle opened. The same replay then also
+    reports that bar under ``selected``, and every other field and hash is as without it. A time
+    with no candle in the compared interval is unavailable, the bar after it included: that bar
+    is stepped only to fill the interval's last decision.
+    """
     return _simulate(replay, stop_model, "next_open", replay.fee_bps, SLIPPAGE_BPS, selected_ms=selected_ms)
 
 
@@ -48,6 +57,9 @@ def variant_settings(replay: ReplayInputs, stop_model: str, timing: str, fee: in
         scenario["pricing_note"] = "Only closed bars. Signals fill at their own close. Protection begins next bar."
         scenario["fill_model"]["assumptions"] = scenario["pricing_note"]
         scenario["fill_model"]["execution_variant"] = "closed_bar_next_bar_protection_v1"
+        # Unlike next open, a close fill could act on the last candle, so where decisions stop is an input.
+        end = len(replay.candles) if replay.end is None else replay.end
+        scenario["decisions_to_ms"] = replay.candles[end - 1].ts_ms
     return scenario
 
 
@@ -71,6 +83,7 @@ def _simulate(
         slippage_bps=slip,
         fill_model=timing,
         stop_model=stop_model,
+        decision_end=replay.end,
     )
     targets = engine.prepare_targets()
     state = LoopState()
@@ -78,6 +91,8 @@ def _simulate(
     ordered = hashlib.sha256()
     first_stop = selected = None
     stop_count = raises = 0
+    # Bars from ``end`` on are no compared decision: they fill and stop the last one.
+    end = len(replay.candles) if replay.end is None else replay.end
     for t in range(replay.start, len(replay.candles)):
         candle = replay.candles[t]
         before = state.stop_price
@@ -105,21 +120,21 @@ def _simulate(
                         "trigger": str(before),
                         "price": str(leg["price"]),
                     }
-        if candle.ts_ms == selected_ms:
-            # Inspect the requested candle in the original sequence. A pending
-            # order can carry a future stop, but a flat ledger has no resting stop.
+        if t < end and candle.ts_ms == selected_ms:
+            # The bar as this replay stepped it. A queued entry already carries its
+            # stop, but nothing rests until a position exists.
             selected = {
                 "bar_ts": candle.ts_ms,
                 "index": t - replay.start,
                 "signal": targets[t].reason,
-                "queued": state.pending.side if state.pending else None,
+                "queued": _ACTION[state.pending.side] if state.pending else None,
                 "position_before": "long" if held_at_open else "flat",
                 "position_after": "long" if ledger.qty > 0 else "flat",
                 "stop_before": str(before) if held_at_open and before is not None else None,
                 "stop_after": str(state.stop_price) if ledger.qty > 0 and state.stop_price is not None else None,
                 "fills": [
                     {
-                        "kind": "stop" if leg["is_stop"] else leg["side"],
+                        "kind": "stop" if leg["is_stop"] else _ACTION[leg["side"]],
                         "trigger": str(before) if leg["is_stop"] and before is not None else None,
                         "price": str(leg["price"]),
                         "qty": str(leg["qty"]),
@@ -140,7 +155,7 @@ def _simulate(
             "status": "unavailable",
             "unavailable": {
                 "code": "selected_bar_unavailable",
-                "message": "The selected bar is missing from the verified replay window.",
+                "message": "The compared interval has no replay candle at the selected time.",
             },
         }
     equity = ledger.equity(replay.candles[-1].close)
@@ -190,12 +205,13 @@ def bar_sensitivity(replay: ReplayInputs, stop_model: str) -> dict:
                     changes += 1
                     if first is None:
                         first = {"index": i, "bar_ts": replay.candles[replay.start + i].ts_ms}
+            delta = Decimal(row["pnl"]) - baseline_pnl
             variants.append(
                 {
                     **row,
                     "decision_changes": changes,
                     "first_change": first,
-                    "pnl_delta": str(Decimal(row["pnl"]) - baseline_pnl),
+                    "pnl_delta": f"{delta:f}" if delta else "0",
                 }
             )
     return {

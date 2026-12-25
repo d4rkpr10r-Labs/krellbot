@@ -1,5 +1,7 @@
 # Krellbot on a DigitalOcean droplet
 
+**Release prerequisite** — Wait for an owner-published Linux amd64 image and the SHA-256 digest distributed with its release. A desktop ZIP checksum cannot identify a container image. No Droplet is needed to check whether that information exists.
+
 One droplet and one file of user data give you:
 
 - **always-on paper strategies.** Krellbot ticks them on schedule. Live trading stays off;
@@ -13,7 +15,7 @@ One droplet and one file of user data give you:
 
 - A DigitalOcean account with your SSH key added. Password login is turned off.
 - A Tailscale account with MagicDNS and HTTPS certificates turned on. Both are on the DNS page of the admin console.
-- The Krellbot release to run, such as `v1.0.0`.
+- A release containing this recipe, its public GHCR image and the corresponding digest. Use the cloud-init file from that release.
 
 ## 1. Make a Tailscale auth key
 
@@ -28,9 +30,10 @@ Why so strict? DigitalOcean keeps your user data readable from the droplet's met
 
 ## 2. Fill in the user data
 
-Copy `cloud-init.yaml` and fill in the two blocks marked **FILL IN**:
+Copy `cloud-init.yaml` and fill in the fields marked **FILL IN**:
 
 - `KRELLBOT_TAG`: the release to run. A tag, never a branch.
+- `IMAGE_DIGEST` in the setup script: replace the whole quoted value with the release’s `sha256:` plus 64 lowercase hexadecimal digits. Both the workstation and scheduler use `ghcr.io/d4rkpr10r-labs/krellbot:<release>@sha256:<digest>`. The pinned Compose overlay removes the local build. A missing pin or failed pull stops installation.
 - `TS_HOSTNAME`: the droplet's name on your tailnet, such as `krellbot`.
 - `KRELLBOT_TAILSCALE_ORIGIN`: `https://`, then the hostname, then your tailnet's DNS name. For example, `https://krellbot.tail1234.ts.net`.
 - `KRELLBOT_TAILSCALE_USER`: your exact Tailscale login. Only it can sign in.
@@ -44,7 +47,7 @@ In the control panel:
 
 1. **Create → Droplets**, and pick a region.
 2. Image: **Ubuntu 24.04 (LTS) x64**.
-3. Size: a **Basic droplet with 2 GB** of memory or more. The first boot builds the Krellbot image from source, and building the web app needs about that much; with 1 GB the build can run out of memory. Krellbot itself is light once it runs.
+3. Size: a **Basic droplet with 2 GB** of memory or more. Use x86-64 and allow room for the image and your paper data.
 4. Authentication: **SSH key**. Choose yours.
 5. Optional: add a volume for Krellbot's data (see [Backups](#backups)).
 6. **Advanced options → User data**: paste your filled-in file.
@@ -61,7 +64,7 @@ doctl compute droplet create krellbot \
 
 To keep the data on a volume, make one first with `doctl compute volume create` in the same region, and add `--volumes <volume-id>`.
 
-The first boot takes several minutes: updates, Docker, and the image build.
+The first boot takes several minutes: updates, Docker, and the image download.
 
 ## 4. Check it
 
@@ -84,7 +87,7 @@ If `cloud-init status` says `error`, read the setup log. If you left a `REPLACE-
 A Tailscale session is read-only. To let it act, follow [Read-only by default](../docker/README.md#read-only-by-default) in the Compose guide, in `/srv/krellbot/src/deploy/docker` on the droplet. Add `-f compose.override.yaml` to the first command, so the workstation uses the droplet's data:
 
 ```sh
-docker compose -f compose.ssh.yaml -f compose.override.yaml up -d krellbot
+docker compose -f compose.ssh.yaml -f compose.override.yaml -f compose.pinned.yaml up -d krellbot
 
 # On your computer:
 ssh -N -L 8765:127.0.0.1:8765 krellbot@<droplet-ip>
@@ -110,14 +113,16 @@ docker compose start
 
 ## Update
 
+For an existing pinned installation, back up your paper data and record the current commit, tag and digest. Set `tag` and `digest` from the same owner-published release. Run as the Krellbot admin from the deployed checkout. Leave the old release in place until the updater runs.
+
 ```sh
 cd /srv/krellbot/src
-git fetch --tags
-git checkout <new-tag>
-cd deploy/docker
-docker compose build
-docker compose up -d
+bash deploy/digitalocean/update.sh "${tag:?}" "${digest:?}"
 ```
+
+The updater prepares a separate Git worktree and pulls the workstation, scheduler and Tailscale images there. A failed pull leaves both the boot checkout and its `.env` unchanged. Do not run `git checkout` or `docker compose build` by hand. Boot uses `docker compose up -d` from the deployed release.
+
+After the pulls, the updater switches the checkout and pin, starts Compose without building or pulling, and checks both running image IDs against the requested digest. Success requires a healthy workstation and a fresh scheduler heartbeat since startup. If activation fails it attempts to restore the previous checkout and pin and restart the previous stack. Check the exit status and logs. A power loss during activation or failed rollback requires manual recovery from the recorded release and backup. The updater never rolls back paper data.
 
 Your data stays in `/srv/krellbot/data`. Ubuntu's security updates install themselves every day. If you see "System restart required" when you log in, run `sudo reboot`: Krellbot starts again on its own. Docker's own updates come with `sudo apt update && sudo apt upgrade`.
 
@@ -146,6 +151,6 @@ On first boot, `cloud-init.yaml`:
 - prepares `/srv/krellbot/data`, owned by uid 10001 with mode 0700, on the volume if one is attached;
 - clones Krellbot at your tag into `/srv/krellbot/src`. It writes `.env` and the auth key (mode 0600) into `deploy/docker`, then deletes its staging copy;
 - links in `compose.droplet.yaml` as `deploy/docker/compose.override.yaml`, which keeps the data in `/srv/krellbot/data`;
-- builds the image and starts `deploy/docker/compose.yaml` through the `krellbot` systemd service, which also starts it after a reboot.
+- pulls the pinned image and starts `deploy/docker/compose.yaml` through the `krellbot` systemd service, which also starts it after a reboot.
 
 Nothing it installs listens on a public port.
