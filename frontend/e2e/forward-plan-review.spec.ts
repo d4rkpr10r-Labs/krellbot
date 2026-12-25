@@ -10,6 +10,7 @@ const examples = JSON.parse(readFileSync(join(REPO_ROOT, "frontend/src/features/
 const plans = {
   grid: {
     pack: examples.plans.grid,
+    size: "of the cash the account starts with, split across the levels by weight.",
     terms: [
       "Kraken · SUI/USD · 1h (one bar per hour)",
       "Buy → target (share): 10 → 12 (50%), 8 → 10 (50%).",
@@ -19,6 +20,7 @@ const plans = {
   },
   basket: {
     pack: examples.plans.basket,
+    size: "One cash balance for every market. Targets: 50% BTC, 30% ETH and 20% USD.",
     terms: [
       "Kraken · BTC/USD, Kraken · ETH/USD · 1h (one bar per hour)",
       "Targets: 50% BTC, 30% ETH and 20% USD.",
@@ -46,7 +48,7 @@ for (const [name, plan] of Object.entries(plans)) {
     await expect(summary).toContainText("Each buy and sale pays the fee rate set when the account starts.");
     await expect(summary).not.toContainText("Unknown");
     // The single-order wording and the scheduled venue costs never describe these plans.
-    await expect(panel.getByTestId("strategy-explanation-allocation")).toContainText("% of the");
+    await expect(panel.getByTestId("strategy-explanation-allocation")).toContainText(plan.size);
     await expect(panel).not.toContainText(/per entry|signal bar's close|cannot go short|hourly checks/);
     await expect(panel.getByTestId("spot-contract")).toHaveCount(0);
     expect(await summary.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
