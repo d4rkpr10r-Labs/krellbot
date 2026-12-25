@@ -1,7 +1,7 @@
 """Replay a saved, validated grid, basket or margin revision over a recording sent in the request.
 
-A replay saves nothing, arms nothing and sends nothing to a venue. A validated grid can also open a forward paper
-account (``application.forward``), advanced one closed bar at a time.
+A replay saves nothing, arms nothing and sends nothing to a venue. A validated grid or basket can also open a
+forward paper account (``application.forward``), advanced one closed bar at a time.
 """
 
 from __future__ import annotations
@@ -91,9 +91,13 @@ _FORWARD_REFUSALS = {
     "invalid_forward_observation": (
         400,
         (
-            "Start with 2 to 2,048 bars that end with the latest closed bar. Then send exactly the next bar of the "
-            "same market once it has closed."
+            "Start with 2 to 2,048 bars of each market that end with the latest closed bar. Then send exactly the "
+            "next bar of every market once it has closed."
         ),
+    ),
+    "forward_plan_refused": (
+        409,
+        "This basket cannot run: its markets, targets and account cap do not fit together. Change the plan first.",
     ),
     "forward_account_not_found": (404, "This revision has no forward paper account."),
     "forward_account_exists": (409, "This revision already has a forward paper account."),
@@ -181,9 +185,12 @@ def _too_deep(pack: object) -> bool:
     return True
 
 
-def _plan(drafts: StrategyDraftService, revision_id: str, kind: str) -> dict | JSONResponse:
-    """The saved revision this id names if it is a validated plan of this kind, or the refusal."""
-    not_validated, unreadable, _invalid = _REFUSALS[kind]
+def _plan(drafts: StrategyDraftService, revision_id: str, kind: str | None) -> dict | JSONResponse:
+    """The saved revision this id names if it is a validated plan of this kind, or the refusal.
+
+    A forward account's start names no kind: a saved basket is checked as a basket and anything else as a grid.
+    """
+    not_validated, unreadable, _invalid = _REFUSALS[kind or "grid"]
     try:
         draft = drafts.get(revision_id)
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
@@ -191,6 +198,10 @@ def _plan(drafts: StrategyDraftService, revision_id: str, kind: str) -> dict | J
     if draft is None:
         return _refused(*_NOT_FOUND)
     pack = draft["pack"]
+    if kind is None:
+        execution = pack.get("execution") if isinstance(pack, dict) else None
+        kind = "basket" if isinstance(execution, dict) and "basket" in execution else "grid"
+        not_validated = _REFUSALS[kind][0]
     # The id is the SHA-256 of the pack's canonical JSON. A saved state can be edited by hand or predate a
     # lint rule, so the document is checked again, as the engine will check it, before any replay.
     if (
@@ -230,7 +241,7 @@ def _forward(drafts: StrategyDraftService, home, revision_id: str, raw: bytes) -
         return _refused(*_FORWARD_COMMAND)
     try:
         if action == "start":
-            pack = _plan(drafts, revision_id, "grid")
+            pack = _plan(drafts, revision_id, None)
             if isinstance(pack, JSONResponse):
                 return pack
             view = forward.start(home, revision_id, pack, command["observation"])
