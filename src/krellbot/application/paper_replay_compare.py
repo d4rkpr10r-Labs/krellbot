@@ -258,12 +258,12 @@ CODE_TEXT: dict[str, str] = {
     "plan_refused": "This run cannot follow its recurring plan, so the plan's buy was held.",
     "protection_mismatch": "The run's protective stop did not match what it holds, so its buys and profit sales were held.",
     "strategy_file_unreadable": (
-        "The strategy file was missing or could not be read, so new buys were held. "
-        "Exits and the stop followed the rules the run started with."
+        "The strategy file was missing or could not be read, so new buys were held. Exits and the stop "
+        "followed the rules the run started with: an edit made to the file before it was lost no longer applied."
     ),
     "strategy_rules_unavailable": (
-        "The strategy file and the copy of the rules the run started with could not be read, "
-        "so new buys were held and only the stop recorded at entry protected the position."
+        "The strategy file and the copy of the rules the run started with could not be read, so no market "
+        "prices were read for this run: new buys were held, and its stop could not be checked until the file was back."
     ),
     "profit_price_not_met": "The price was below the plan's profit target when the sale was placed, so it was refused.",
     # Cash and the market's minimums.

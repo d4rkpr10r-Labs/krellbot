@@ -62,7 +62,7 @@ describe("a buy held because the strategy file couldn't be read, in the Operatio
     const text = await detailOf(
       tick({ intent_refused: "strategy_file_unreadable" }, "refused: strategy_file_unreadable (SUIUSD)"),
     );
-    expect(text).toBe("Buy held: the strategy file couldn't be read; put it back to buy again · holding 2.49 (SUIUSD)");
+    expect(text).toBe("Buy held: the strategy file couldn't be read, so the run follows the rules it started with, not any edit since; put the file back, or stop and start the run, to buy again · holding 2.49 (SUIUSD)");
   });
 
   it("shows a sale the run's own rules made in the same tick", async () => {
@@ -72,18 +72,19 @@ describe("a buy held because the strategy file couldn't be read, in the Operatio
         "refused: strategy_file_unreadable (SUIUSD)",
       ),
     );
-    expect(text).toBe("Sold 2.49 · Buy held: the strategy file couldn't be read; put it back to buy again (SUIUSD)");
+    expect(text).toBe("Sold 2.49 · Buy held: the strategy file couldn't be read, so the run follows the rules it started with, not any edit since; put the file back, or stop and start the run, to buy again (SUIUSD)");
   });
 
-  it("says only the entry stop protects when no copy of the rules can be read, with a stop fill beside it", async () => {
-    const text = await detailOf(
-      tick(
-        { intent_refused: "strategy_rules_unavailable", stop_qty: "2.49", owned_qty_after: "0" },
-        "refused: strategy_rules_unavailable (SUIUSD)",
-      ),
-    );
+  it("says Krellbot can't check the stop until the file is back when no copy of the rules can be read", async () => {
+    // Such a check reads no candle: the tick records no_candles with the code, bar 0 and no quantities.
+    const row: JournalRecordRow = {
+      ...tick({}, "refused: strategy_rules_unavailable (SUIUSD)"),
+      bar_ts: 0,
+      detail: { pair: "SUIUSD", mode: "paper", reason: "no_candles", intent_refused: "strategy_rules_unavailable" },
+    };
+    const text = await detailOf(row);
     expect(text).toBe(
-      "Buy held: the strategy file and its saved copy couldn't be read; until the file is back, only the entry stop protects · Stop filled, sold 2.49 (SUIUSD)",
+      "Buy held: the strategy file and its saved copy couldn't be read; until the file is back, Krellbot can't check this position's stop (SUIUSD)",
     );
     expect(text).not.toContain("_");
   });

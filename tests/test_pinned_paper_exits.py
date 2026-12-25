@@ -1,19 +1,22 @@
 """A paper run whose strategy file Krellbot cannot read keeps managing its position by the rules it was armed with.
 
 A numbered paper arm keeps a copy of the exact bytes its arm checked, named by
-their digest (``run/managed-exits/<sha256>.json``). While the strategy file is
+their digest (``run/managed-exits/<sha256>.json``); a run with no copy yet gets
+one at a tick while its file still matches. While the strategy file is
 missing, or is not a JSON object Krellbot can read (a broken link, a directory,
 bytes that are not UTF-8, a file cut short, nesting too deep, more than 1 MiB,
-not an object), each tick follows that copy: the stop, the pack's exit, the
-holding time, profit sales and the trail run as armed, and new buys are held
+not an object), each tick follows that copy, whatever its size: the stop, the
+pack's exit, the holding time, profit sales and the trail run as armed, an edit
+made before the file was lost stops applying, and every check holds new buys
 with ``strategy_file_unreadable``. Putting the file back resumes buys. A file
 edited into another plan is followed as before (``tests/test_limit_schedule.py``
-pins how). With no matching copy either, nothing is guessed: buys stay held
-with ``strategy_rules_unavailable`` on every tick, Operations raises it, and
-the stop recorded at entry protects the position; an online tick reads no
-candles and journals the fetch error. A stopped run reads only a copy that
-matches its digest, in the home it runs in. Live arms, and paper arms saved
-before arm numbers existed, read their file as before.
+pins how). With no matching copy either, nothing is guessed: no candle is read
+for the run, online or offline, so its stop is not checked; every check records
+``strategy_rules_unavailable``, Operations raises it once while it lasts, the
+venue's other runs are checked, and Close sends nothing. A stopped run reads
+only a copy that matches its digest, in the home it runs in. An arm refuses a
+file its ticks could not read. Live arms, and paper arms saved before arm
+numbers existed, read their file as before.
 
 Paper venue, offline or recorded candles, fixture bars and an isolated home
 only. Nothing here describes market performance.
@@ -29,10 +32,11 @@ from pathlib import Path
 import pytest
 
 from krellbot import cli, config
+from krellbot import journal as kb_journal
 from krellbot import run as kb_run
 from krellbot.application import alerts
 from krellbot.application.paper import PaperService
-from tests.test_limit_schedule import fills, record, scheduled, timed
+from tests.test_limit_schedule import edit_plan_file, fills, record, scheduled, timed
 from tests.test_recurring_spot_orders import MARKET, arm, fixture, plan
 from tests.test_scaled_spot_orders import ladder, trailing
 
@@ -48,14 +52,17 @@ def tick(home, monkeypatch, *closes):
     return record(home)["detail"]
 
 
-def source(home) -> Path:
-    (armed,) = config.load_config(home).armed
-    return Path(armed.pack_path)
+def _armed(home, pair):
+    (armed,) = [a for a in config.load_config(home).armed if a.pair == pair]
+    return armed
 
 
-def kept_copy(home) -> Path:
-    (armed,) = config.load_config(home).armed
-    return home / "run" / "managed-exits" / f"{armed.pack_sha256}.json"
+def source(home, pair="SUIUSD") -> Path:
+    return Path(_armed(home, pair).pack_path)
+
+
+def kept_copy(home, pair="SUIUSD") -> Path:
+    return home / "run" / "managed-exits" / f"{_armed(home, pair).pack_sha256}.json"
 
 
 def rules_pack():
@@ -68,14 +75,21 @@ def resting_stop(home) -> Decimal:
     return Decimal(stop["stop_price"])
 
 
+def latest(home, pair) -> dict:
+    return [r for r in fixture._tick_records(home) if r["detail"].get("pair") == pair][-1]
+
+
+def large_copy_of(pack) -> bytes:
+    return json.dumps({**pack, "label": "x" * (1024 * 1024)}).encode("utf-8")
+
+
 def _replace_with_directory(path: Path) -> None:
     path.unlink()
     path.mkdir()
 
 
 def _over_1_mib(path: Path) -> None:
-    pack = json.loads(path.read_text(encoding="utf-8"))
-    path.write_text(json.dumps({**pack, "label": "x" * (1024 * 1024)}), encoding="utf-8")
+    path.write_bytes(large_copy_of(json.loads(path.read_text(encoding="utf-8"))))
 
 
 def _link(path: Path, target: Path) -> None:
@@ -136,7 +150,8 @@ def _rules_exit(home, monkeypatch):
     arm(home, rules_pack())
     assert tick(home, monkeypatch, "11")["reason"] == "entry"
     source(home).unlink()
-    assert tick(home, monkeypatch, "11", "10.6")["reason"] == "exit"
+    sold = tick(home, monkeypatch, "11", "10.6")
+    assert (sold["reason"], sold["intent_refused"]) == ("exit", KEPT)
     assert fills(home) == ["buy", "sell"]
 
 
@@ -144,8 +159,9 @@ def _profit_sale(home, monkeypatch):
     arm(home, ladder(every=5))
     tick(home, monkeypatch, "10")
     source(home).unlink()
-    sale = tick(home, monkeypatch, "10", "10.6")["installment"]
-    assert (sale["reason"], sale["ladder"]["targets_filled"]) == ("take_profit", [1])
+    sold = tick(home, monkeypatch, "10", "10.6")
+    sale = sold["installment"]
+    assert (sale["reason"], sale["ladder"]["targets_filled"], sold["intent_refused"]) == ("take_profit", [1], KEPT)
     assert fills(home) == ["buy", "sell"]
 
 
@@ -153,9 +169,9 @@ def _trail(home, monkeypatch):
     arm(home, trailing(every=5))
     tick(home, monkeypatch, "10")
     source(home).unlink()
-    tick(home, monkeypatch, "10", "11")
+    assert tick(home, monkeypatch, "10", "11")["intent_refused"] == KEPT
     assert resting_stop(home) == Decimal("10.78")
-    tick(home, monkeypatch, "10", "11", "10.7")
+    assert tick(home, monkeypatch, "10", "11", "10.7")["intent_refused"] == KEPT
     assert fills(home) == ["buy", "sell"]
 
 
@@ -177,12 +193,88 @@ def test_every_plan_kind_keeps_its_armed_exits_while_the_file_is_missing(home, m
     KINDS[kind](home, monkeypatch)
 
 
+def test_an_edit_made_before_the_file_was_lost_stops_applying_and_the_sale_says_why(home, monkeypatch):
+    arm(home, rules_pack())
+    assert tick(home, monkeypatch, "11")["reason"] == "entry"
+    edit_plan_file(home, lambda pack: pack.update(exit=["close", "<", 1]))  # never sells
+    assert tick(home, monkeypatch, "11", "10.6")["reason"] != "exit"
+    source(home).unlink()
+    # The rules the run started with sell at once.
+    sold = tick(home, monkeypatch, "11", "10.6", "10.5")
+    assert (sold["reason"], sold["intent_refused"]) == ("exit", KEPT)
+    assert fills(home) == ["buy", "sell"]
+
+
+def test_a_buy_the_kept_copy_signals_is_held(home, monkeypatch):
+    arm(home, rules_pack())
+    assert tick(home, monkeypatch, "10")["reason"] != "entry"
+    source(home).unlink()
+    held = tick(home, monkeypatch, "10", "11")
+    assert (held["reason"], held["intent_refused"], held["entry_qty"]) == ("entry", KEPT, "0")
+    assert fills(home) == []
+
+
+def test_a_run_started_before_copies_were_kept_gets_one_while_its_file_matches(home, monkeypatch):
+    arm(home, rules_pack())
+    original = source(home).read_bytes()
+    kept_copy(home).unlink()  # as a run started before arms kept one
+    assert tick(home, monkeypatch, "11")["reason"] == "entry"
+    assert kept_copy(home).read_bytes() == original
+    source(home).unlink()
+    sold = tick(home, monkeypatch, "11", "10.6")
+    assert (sold["reason"], sold["intent_refused"]) == ("exit", KEPT)
+    assert fills(home) == ["buy", "sell"]
+
+
+def test_a_copy_that_cannot_be_written_never_stops_or_changes_the_tick(home, monkeypatch):
+    arm(home, rules_pack())
+    copies = kept_copy(home).parent
+    kept_copy(home).unlink()
+    copies.rmdir()
+    copies.write_text("", encoding="utf-8")  # a file where the copies belong: none can be written
+    entered = tick(home, monkeypatch, "11")
+    assert (entered["reason"], entered["intent_refused"], fills(home)) == ("entry", None, ["buy"])
+    assert copies.is_file()
+
+
+@pytest.mark.skipif(not Path("/dev/zero").exists(), reason="needs an endless device")
+@pytest.mark.parametrize("linked", ["strategy_file", "kept_copy"])
+def test_a_link_to_an_endless_device_is_never_read_as_the_rules(home, monkeypatch, linked):
+    arm(home, rules_pack())
+    assert tick(home, monkeypatch, "11")["reason"] == "entry"
+    device, gone = (source(home), kept_copy(home)) if linked == "strategy_file" else (kept_copy(home), source(home))
+    gone.unlink()
+    device.unlink()
+    device.symlink_to("/dev/zero")
+    lost = tick(home, monkeypatch, "11", "10.6")
+    assert (lost["reason"], lost["intent_refused"], fills(home)) == ("no_candles", UNAVAILABLE, ["buy"])
+
+
+def test_a_run_armed_from_a_file_over_1_mib_keeps_its_exits_by_a_copy_of_any_size(home, monkeypatch):
+    arm(home, rules_pack())
+    assert tick(home, monkeypatch, "11")["reason"] == "entry"
+    # As a run armed before arms were held to 1 MiB: its record names a larger file, and no copy of it is kept.
+    large = large_copy_of(rules_pack())
+    path = home / "packs" / "large.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(large)
+    stored_path = home / "config.json"
+    stored = json.loads(stored_path.read_text(encoding="utf-8"))
+    (armed,) = stored["armed"]
+    armed.update(pack_path=str(path), pack_sha256=hashlib.sha256(large).hexdigest())
+    stored_path.write_text(json.dumps(stored), encoding="utf-8")
+    sold = tick(home, monkeypatch, "11", "10.6")
+    assert (sold["reason"], sold["intent_refused"]) == ("exit", KEPT)
+    assert kept_copy(home).read_bytes() == large
+    assert fills(home) == ["buy", "sell"]
+
+
 # ---- no matching copy: nothing is guessed ---------------------------------------------------------
 
 
 @pytest.mark.parametrize("copy_fault", ["missing", "damaged"])
 @pytest.mark.parametrize("fault", sorted(FAULTS))
-def test_without_a_matching_copy_buys_stay_held_and_the_stop_recorded_at_entry_protects(
+def test_without_a_matching_copy_no_candle_is_read_buys_stay_held_and_the_stop_goes_unchecked(
     home, monkeypatch, fault, copy_fault
 ):
     arm(home, timed(2, every=1))
@@ -193,20 +285,47 @@ def test_without_a_matching_copy_buys_stay_held_and_the_stop_recorded_at_entry_p
         kept_copy(home).unlink()
     else:
         kept_copy(home).write_text("{}", encoding="utf-8")  # no longer matches the digest
-    path = home / "run" / "paper-kraken.json"
-    wallet = json.loads(path.read_text(encoding="utf-8"))
-    wallet["open_orders"] = []  # the resting stop is lost too
-    path.write_text(json.dumps(wallet), encoding="utf-8")
-    repaired = tick(home, monkeypatch, "10", "10")
-    assert (repaired["intent_refused"], "installment" in repaired) == (UNAVAILABLE, False)
-    assert repaired["stop_price_unavailable"] is True and repaired["ensure_stop_failed"] is False
-    assert resting_stop(home) == recorded
-    # The holding time is not known without the rules: its deadline passes and nothing is sold.
-    assert tick(home, monkeypatch, "10", "10", "10")["intent_refused"] == UNAVAILABLE
+    # A bar far below the stop, then past the holding time: candles read at a guessed interval
+    # could fill the stop on a low from before the buy, so none are read and neither fires.
+    lost = tick(home, monkeypatch, "10", "5")
+    assert (lost["reason"], lost["intent_refused"], "installment" in lost) == ("no_candles", UNAVAILABLE, False)
+    assert tick(home, monkeypatch, "10", "5", "5")["intent_refused"] == UNAVAILABLE
     assert fills(home) == ["buy"] and resting_stop(home) == recorded
     raised = alerts.collect(home, now=fixture.NOW_S + 7200)
     assert ("intent_refused", UNAVAILABLE) in {(a.kind, a.code) for a in raised}
-    assert [a.severity for a in raised if a.kind == "stop_price_unavailable"] == [alerts.SEVERITY_CRITICAL]
+
+
+def test_operations_raises_lost_rules_once_while_they_stay_lost_and_again_when_lost_again(home, monkeypatch):
+    arm(home, timed(9, every=1))
+    tick(home, monkeypatch, "10")
+    path = source(home)
+    original = path.read_bytes()
+    path.unlink()
+    kept_copy(home).unlink()
+
+    def lost_rules(hour):
+        (alert,) = [a for a in alerts.collect(home, now=fixture.NOW_S + hour * 3600) if a.code == UNAVAILABLE]
+        return alert
+
+    tick(home, monkeypatch, "10", "10")
+    first = lost_rules(1)
+    alerts.acknowledge(home, first.id, now=fixture.NOW_S + 3600)
+    # A record accounting a reconciled order carries a bar but reads no rules: the occurrence goes on.
+    settled = {"pair": "SUIUSD", "mode": "paper", "reason": "reconciled", "resolved_coid": "settled-before"}
+    pack_id = _armed(home, "SUIUSD").pack_id
+    bar = {"ts": fixture.NOW_S + 3601, "kind": "tick", "venue": "kraken", "pack": pack_id, "bar_ts": fixture.T0_MS}
+    kb_journal.append({**bar, "detail": {**settled, "entry_qty": "0", "exit_qty": "0", "stop_qty": "0"}})
+    assert tick(home, monkeypatch, "10", "10", "10")["intent_refused"] == UNAVAILABLE
+    still = lost_rules(2)
+    assert (still.acknowledged, still.first_ts, still.count) == (True, first.first_ts, 2)
+    path.write_bytes(original)
+    assert tick(home, monkeypatch, "10", "10", "10", "10")["intent_refused"] is None
+    assert kept_copy(home).read_bytes() == original  # kept again while the file matches
+    path.unlink()
+    kept_copy(home).unlink()
+    tick(home, monkeypatch, "10", "10", "10", "10", "10")
+    again = lost_rules(4)
+    assert (again.acknowledged, again.count) == (False, 1) and again.first_ts > first.first_ts
 
 
 def test_a_stopped_run_never_follows_a_kept_copy_that_no_longer_matches(home, monkeypatch):
@@ -242,15 +361,20 @@ def test_a_stopped_run_whose_home_moved_reads_the_copy_kept_in_this_home(home, m
 
 
 class _Fetch:
-    """Records each candle request and answers with the fixture bars."""
+    """Records each candle request as ``(pair, timeframe)`` and answers with the fixture bars of that pair.
 
-    def __init__(self, *closes):
-        self.bars = [fixture._bar(i, close) for i, close in enumerate(closes)]
+    Like the public fetch it takes ``include_forming``, so the tick keeps
+    forming bars for prices and cuts them by each run's own timeframe.
+    """
+
+    def __init__(self, *closes, **closes_by_pair):
+        self.bars = {pair: [fixture._bar(i, c) for i, c in enumerate(cs)] for pair, cs in closes_by_pair.items()}
+        self.default = [fixture._bar(i, close) for i, close in enumerate(closes)]
         self.calls = []
 
-    def __call__(self, venue, pair, timeframe, transport):
-        self.calls.append(timeframe)
-        return list(self.bars)
+    def __call__(self, venue, pair, timeframe, transport, *, include_forming=False):
+        self.calls.append((pair, timeframe))
+        return list(self.bars.get(pair, self.default))
 
 
 class _Transport:
@@ -264,30 +388,71 @@ class _Transport:
         raise AssertionError("a paper tick never posts")
 
 
+def armed_online(home, *pairs, timeframe="1h"):
+    """Arms the two-bar average strategy on each pair from its own file, in order: the files."""
+    paths = []
+    for pair in pairs:
+        fixture._sol_like_rules(home, "kraken", pair)
+        path = home / "packs" / f"{pair}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pack = fixture._pack("kraken", pair, cap="50", pack_id=f"exits-{pair.lower()}")
+        path.write_text(json.dumps({**pack, "timeframe": timeframe}), encoding="utf-8")
+        assert kb_run.arm_pack(path, venue="kraken", mode="paper", paper_balance=Decimal(1000), home=home) == 0
+        paths.append(path)
+    return paths
+
+
+def check_online(monkeypatch, fetch, *, hour):
+    """One scheduled online check of kraken, ``hour`` hours after the second fixture bar closed."""
+    monkeypatch.setattr(kb_run, "_now_seconds", lambda: float(fixture.NOW_S + hour * 3600))
+    return cli.cmd_tick(["--venue", "kraken"], fetch=fetch, transport=_Transport())
+
+
 def test_an_online_tick_reads_candles_at_the_armed_timeframe_while_the_file_is_missing(home):
-    fixture._sol_like_rules(home, "kraken", "SUIUSD")
-    path = home / "packs" / "four-hours.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({**rules_pack(), "timeframe": "4h"}), encoding="utf-8")
-    assert kb_run.arm_pack(path, venue="kraken", mode="paper", paper_balance=Decimal(1000), home=home) == 0
+    (path,) = armed_online(home, "SUIUSD", timeframe="4h")
     path.unlink()
     fetch = _Fetch("10", "10")
     assert cli.cmd_tick(["--venue", "kraken"], fetch=fetch, transport=_Transport()) == 0
-    assert fetch.calls and set(fetch.calls) == {"4h"}
+    assert fetch.calls and set(fetch.calls) == {("SUIUSD", "4h")}
 
 
-def test_an_online_tick_without_any_readable_rules_guesses_no_timeframe_and_records_the_fetch_error(home):
-    fixture._sol_like_rules(home, "kraken", "SUIUSD")
-    path = home / "packs" / "four-hours.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({**rules_pack(), "timeframe": "4h"}), encoding="utf-8")
-    assert kb_run.arm_pack(path, venue="kraken", mode="paper", paper_balance=Decimal(1000), home=home) == 0
-    FAULTS["not_utf8"](path)
-    kept_copy(home).write_text("{}", encoding="utf-8")  # no longer matches the digest
-    fetch = _Fetch("10", "10")
-    assert cli.cmd_tick(["--venue", "kraken"], fetch=fetch, transport=_Transport()) == 1
-    assert fetch.calls == []
-    assert record(home)["detail"]["reason"] == "fetch_error"
+def test_an_online_check_reads_no_candles_for_a_run_without_rules_and_still_checks_the_others(home, monkeypatch):
+    sui, _sol = armed_online(home, "SUIUSD", "SOLUSD")
+    assert check_online(monkeypatch, _Fetch(SUIUSD=("10", "11"), SOLUSD=("10", "10")), hour=0) == 0
+    assert fills(home) == ["buy"] and resting_stop(home) == Decimal("10.45")
+    sui.unlink()
+    kept_copy(home, "SUIUSD").unlink()
+    fetch = _Fetch(SUIUSD=("10", "11", "5"), SOLUSD=("10", "10", "10"))
+    assert check_online(monkeypatch, fetch, hour=1) == 0
+    # SUIUSD is never asked for: a bar at 5 read at a guessed interval could fill its stop.
+    assert set(fetch.calls) == {("SOLUSD", "1h")}
+    assert fills(home) == ["buy"] and resting_stop(home) == Decimal("10.45")
+    lost = latest(home, "SUIUSD")["detail"]
+    assert (lost["reason"], lost["intent_refused"]) == ("no_candles", UNAVAILABLE)
+    checked = latest(home, "SOLUSD")
+    assert checked["bar_ts"] == fixture.T0_MS + 2 * fixture.HOUR_MS
+    assert checked["detail"]["reason"] not in {"fetch_error", "check_incomplete"}
+    raised = alerts.collect(home, now=fixture.NOW_S + 3600)
+    assert ("intent_refused", UNAVAILABLE, "SUIUSD") in {(a.kind, a.code, a.pair) for a in raised}
+
+
+def test_close_sends_nothing_for_a_run_without_rules_and_says_why(home, monkeypatch):
+    (path,) = armed_online(home, "SUIUSD")
+    assert check_online(monkeypatch, _Fetch(SUIUSD=("10", "11")), hour=0) == 0
+    path.unlink()
+    kept_copy(home).unlink()
+    fetch = _Fetch(SUIUSD=("10", "11", "5"))
+    closed = kb_run.close_position(
+        venue="kraken",
+        pair="SUIUSD",
+        confirmation="SUIUSD",
+        open_venue=lambda arms: cli.venue_for_tick(home, arms, transport=_Transport(), fetch=fetch),
+        home=home,
+        clock=lambda: float(fixture.NOW_S + 3600),
+    )
+    assert (closed.ok, closed.effect, closed.code) == (False, "refused", UNAVAILABLE)
+    assert "check its stop, until the file is back. Nothing was sent." in closed.message
+    assert fetch.calls == [] and fills(home) == ["buy"] and resting_stop(home) == Decimal("10.45")
 
 
 def test_a_typed_close_sells_at_the_armed_timeframe_while_the_file_is_missing(home, monkeypatch):
@@ -304,7 +469,9 @@ def test_a_typed_close_sells_at_the_armed_timeframe_while_the_file_is_missing(ho
         clock=lambda: float(fixture.NOW_S + 3600),
     )
     assert closed.ok, closed.code
-    assert set(fetch.calls) == {"1h"}
+    assert set(fetch.calls) == {("SUIUSD", "1h")}
+    (closing,) = [r for r in kb_journal.read_records_lenient(home) if r["detail"].get("reason") == "close"]
+    assert closing["detail"]["fill_model"]["timeframe"] == "1h"  # the copy's, as the candles were read
     assert fills(home) == ["buy", "sell"]
 
 
@@ -329,6 +496,34 @@ def test_an_arm_digests_and_keeps_the_bytes_it_checked_even_if_the_file_changes_
     (armed,) = config.load_config(home).armed
     assert armed.pack_sha256 == hashlib.sha256(checked).hexdigest()
     assert kept_copy(home).read_bytes() == checked
+
+
+def _named_pipe(path: Path) -> None:
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("this system cannot make a named pipe")
+    os.mkfifo(path)
+
+
+ARM_REFUSALS = {
+    "directory": (Path.mkdir, "pack cannot be read"),
+    "named_pipe": (_named_pipe, "pack cannot be read"),
+    "over_1_mib": (lambda path: path.write_bytes(large_copy_of(rules_pack())), "pack cannot be read"),
+    "not_utf8": (FAULTS["not_utf8"], "invalid JSON"),
+    "nested_too_deep": (FAULTS["nested_too_deep"], "invalid JSON"),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(ARM_REFUSALS))
+def test_a_paper_arm_refuses_a_strategy_file_its_ticks_could_not_read(home, capsys, kind):
+    fixture._sol_like_rules(home, "kraken", "SUIUSD")
+    path = home / "packs" / "unreadable.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    make, words = ARM_REFUSALS[kind]
+    make(path)
+    assert kb_run.arm_pack(path, venue="kraken", mode="paper", paper_balance=Decimal(1000), home=home) == 2
+    assert words in capsys.readouterr().out.splitlines()
+    assert config.load_config(home).armed == []
+    assert not (home / "run" / "managed-exits").exists()
 
 
 def test_live_arms_and_arms_from_before_arm_numbers_read_their_file_as_before(home):

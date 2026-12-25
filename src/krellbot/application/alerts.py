@@ -104,6 +104,13 @@ METADATA_REFUSAL_KEY = "metadata_refusal"
 # refused, for cash (``insufficient_cash``) or the pair's minimums
 # (``minimum_not_met``). Its value is the code; the alert's kind is the key.
 ENTRY_SKIPPED_KEY = "entry_skipped"
+# ``run.RULES_UNAVAILABLE``: a paper run that has neither its strategy file nor
+# the copy kept when it started, so it reads no candle and its stop goes
+# unchecked. A state, not one bar's event: the tick records it on every check
+# while it lasts. Its occurrence runs from the first such record of a (venue,
+# pair) until a later record of that pair reads a bar, so its checks notify
+# once, an ack holds while it lasts, and losing the rules again raises it again.
+RULES_UNAVAILABLE_CODE = "strategy_rules_unavailable"
 
 KIND_TICK_FAILURE = "tick_failure"
 KIND_SCHEDULER_STALE = "scheduler_stale"
@@ -366,15 +373,16 @@ def _read_journal_dicts(home: Path) -> list[dict]:
     return out
 
 
-def _iter_journal_records(home: Path) -> list[tuple[int, str, dict]]:
+def _iter_journal_records(home: Path) -> list[tuple[int, str, dict, int | float | None]]:
     """Read every tick of every ``<home>/journal/*.jsonl`` file.
 
     Unparseable lines are skipped silently; the file must not be
-    created on a missing home. Returns ``(ts, venue, detail_dict)``
-    tuples in the order the journal wrote them.
+    created on a missing home. Returns ``(ts, venue, detail_dict, bar)``
+    tuples in the order the journal wrote them, ``bar`` being the candle
+    the tick read (``_read_candle``).
     """
 
-    out: list[tuple[int, str, dict]] = []
+    out: list[tuple[int, str, dict, int | float | None]] = []
     for record in _read_journal_dicts(home):
         ts_raw = record.get("ts")
         kind = record.get("kind")
@@ -388,7 +396,7 @@ def _iter_journal_records(home: Path) -> list[tuple[int, str, dict]]:
             continue
         if not isinstance(detail, dict):
             continue
-        out.append((ts_raw, venue, detail))
+        out.append((ts_raw, venue, detail, _read_candle(record)))
     return out
 
 
@@ -426,13 +434,24 @@ def _collect_journal_refusals(home: Path) -> list[Alert]:
     the tick cannot fund, like a held ``intent_refused``: each bar adds to
     the one alert's count and ``last_ts``, its ``first_ts`` stays, so it
     notifies once per occurrence and an ack holds until a later skip.
+    ``strategy_rules_unavailable`` is a state instead (``RULES_UNAVAILABLE_CODE``):
+    its alert counts and dates only its latest occurrence.
     """
 
     buckets: dict[tuple[str, str | None, str | None, str | None], dict[str, object]] = {}
-    for ts, venue, detail in _iter_journal_records(home):
+    # The (venue, pair) whose rules were read again since their latest loss.
+    rules_back: set[tuple[str, str | None]] = set()
+    for ts, venue, detail, bar in _iter_journal_records(home):
         reason = detail.get("reason")
         raw_pair = detail.get("pair")
         pair = raw_pair if isinstance(raw_pair, str) else None
+        lost = (INTENT_REFUSED_KEY, RULES_UNAVAILABLE_CODE, venue, pair)
+        if detail.get(INTENT_REFUSED_KEY) == RULES_UNAVAILABLE_CODE:
+            if (venue, pair) in rules_back:
+                rules_back.discard((venue, pair))
+                del buckets[lost]  # lost again: a new occurrence
+        elif bar is not None and reason != _RECONCILED_REASON and lost in buckets:
+            rules_back.add((venue, pair))
         if reason == REASON_LIVE_REFUSED:
             raw_code = detail.get("code")
             code = raw_code if isinstance(raw_code, str) else None
@@ -564,7 +583,7 @@ def _occurrence_ts(alert: Alert) -> int:
     starts at ``first_ts`` and lasts until the condition clears.
     """
 
-    if alert.kind in _ONGOING_KINDS:
+    if alert.kind in _ONGOING_KINDS or (alert.kind, alert.code) == (INTENT_REFUSED_KEY, RULES_UNAVAILABLE_CODE):
         return alert.first_ts
     return alert.last_ts
 

@@ -72,6 +72,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
@@ -222,10 +223,11 @@ PLAN_REFUSED = "plan_refused"
 PROTECTION_MISMATCH = "protection_mismatch"
 # Why a numbered paper arm holds new buys while its strategy file cannot be read
 # (``tick_rules``), as a tick ``intent_refused`` code and a due installment's
-# reason. With ``RULES_KEPT_COPY`` its stop, exits and timed sales follow the
-# copy of the bytes it armed with, recorded on each bar it would buy on. With
-# ``RULES_UNAVAILABLE`` no copy matches either: it follows no rules, only the
-# stop recorded at entry protects it, and every bar records it.
+# reason, recorded on every check it holds. With ``RULES_KEPT_COPY`` its stop,
+# exits and timed sales follow the copy of the bytes it armed with, so an edit
+# made to the file before it was lost no longer applies. With
+# ``RULES_UNAVAILABLE`` no copy matches either: it follows no rules, no candle
+# is read for it (``cli``), and so its stop is not checked until the file is back.
 RULES_KEPT_COPY = "strategy_file_unreadable"
 RULES_UNAVAILABLE = "strategy_rules_unavailable"
 
@@ -1131,6 +1133,7 @@ def tick(
         for arm_order_index, armed in enumerate(armed_for_venue):
             # A numbered paper arm whose file cannot be read follows the rules it
             # armed with and holds new buys (``tick_rules``). Live arms read as before.
+            _keep_missing_copy(home, armed)
             pack, rules_held = tick_rules(home, armed)
             schedule = None
             plan_refused: str | None = None
@@ -1665,6 +1668,9 @@ def tick(
                         "mode": armed.mode,
                         "pair": armed.pair,
                         "ensure_stop_failed": ensure_stop_failed,
+                        # A run with no rules to follow reads no candle (``cli``):
+                        # each check says why, and that its stop went unchecked.
+                        **({"intent_refused": RULES_UNAVAILABLE} if rules_held == RULES_UNAVAILABLE else {}),
                     },
                 )
                 if on_pack_completed is not None:
@@ -1893,10 +1899,8 @@ def tick(
                 # On every bar the plan would buy on. Its exits and stops run below.
                 pack_intent_refused.setdefault(armed.pack_id, plan_refused)
                 print(f"entries held: {plan_refused}", flush=True)
-            if rules_held is not None and (
-                rules_held == RULES_UNAVAILABLE or signal.long or (order is not None and order.reason == rules_held)
-            ):
-                # On every bar the rules would buy on, or on every bar when no rules are known.
+            if rules_held is not None:
+                # On every bar the kept copy decides, a sale's included, or that no rules are known.
                 pack_intent_refused.setdefault(armed.pack_id, rules_held)
                 print(f"entries held: {rules_held}", flush=True)
             if (entry_ready or limit_pending) and orders_unread:
@@ -2955,6 +2959,10 @@ _CLOSE_MESSAGES = {
     "nothing_to_close": "This strategy owns nothing on this pair. Nothing was sent.",
     "venue_unavailable": "The venue could not be reached. Nothing was sent.",
     "candles_unavailable": "No closed candle could be read for this pair. Nothing was sent.",
+    RULES_UNAVAILABLE: (
+        "The strategy file and the copy saved when the run started can't be read, so Krellbot can't tell which "
+        "candles this run reads, or check its stop, until the file is back. Nothing was sent."
+    ),
     STOP_CANCEL_FAILED: "The resting stop could not be cancelled, so nothing was sold. Check the stop at the venue.",
     STOP_CANCEL_UNRECONCILED: (
         "Krellbot cancelled this strategy's stop earlier and has not yet read from the exchange what that stop "
@@ -3023,7 +3031,8 @@ def close_position(
     venue and mode, ambiguous ownership. Only then is
     ``open_venue(armed_for_venue)`` called (default: ``cli.venue_for_tick``),
     which returns ``(venue_obj, reader)`` or a refusal string; a candle must
-    be readable and the snapshot must show nothing unrecorded (an unlinked
+    be readable (a paper run with no rules to follow reads none:
+    ``strategy_rules_unavailable``) and the snapshot must show nothing unrecorded (an unlinked
     sell is ambiguous ownership) and an owned quantity above zero.
 
     Then, under the config lock: the marker is saved, ``cancel_stops`` runs
@@ -3145,7 +3154,9 @@ def _close_locked(
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError, TypeError, KeyError):
         candles = []  # a feed failure (``cli.CandleFetchError`` is a RuntimeError): no candle read
     if not candles:
-        return ClosePositionResult(code="candles_unavailable", mode=mode)
+        # A paper run with no rules to follow reads no candle (``cli``): say so.
+        unread = mode == "paper" and tick_rules(home, armed)[1] == RULES_UNAVAILABLE
+        return ClosePositionResult(code=RULES_UNAVAILABLE if unread else "candles_unavailable", mode=mode)
     bar_ts = int(candles[-1].ts_ms)
     # A missing or unreadable pack must never block a protective close.
     close_pack = {}
@@ -6456,28 +6467,47 @@ def tick_rules(home: Path, armed: kb_config.ArmedPack) -> tuple[dict, str | None
     object, an edited plan included (``execution.recurring`` says what such a
     plan holds). While the file is missing, or is not a regular file of at most
     ``MAX_REVISION_BYTES`` holding a UTF-8 JSON object, the arm follows the
-    copy of the exact bytes it armed with (``config._pin_pack``), read once
-    and checked against its digest, and its new buys are held
-    (``RULES_KEPT_COPY``). A stopped run's record names that copy itself: it
-    follows it only while the bytes match the digest, else the copy of that
-    digest in ``home`` (a home moved since). With no matching copy the rules
-    are ``{}`` and new buys are held (``RULES_UNAVAILABLE``): nothing is guessed.
+    copy of the exact bytes it armed with (``config._pin_pack``), at any size,
+    checked against its digest, and its new buys are held (``RULES_KEPT_COPY``):
+    an edit made to the file before it was lost no longer applies. A stopped
+    run's record names that copy itself: it follows it only while the bytes
+    match the digest, else the copy of that digest in ``home`` (a home moved
+    since). With no matching copy the rules are ``{}`` and new buys are held
+    (``RULES_UNAVAILABLE``): nothing is guessed. This reads and never writes;
+    the tick keeps a missing copy first (``_keep_missing_copy``).
     """
     if not reads_kept_copy(armed):
         return armed_pack_dict(home, armed), None
-    digest = armed.pack_sha256
     kept = _names_its_copy(armed)
-    raw = _rules_bytes(Path(armed.pack_path))
-    if not kept or (raw is not None and hashlib.sha256(raw).hexdigest() == digest):
-        rules = _rules_object(raw)
+    if not kept:
+        rules = _rules_object(_rules_bytes(Path(armed.pack_path)))
         if rules is not None:
             return rules, None
-    if _is_digest(digest):
-        raw = _rules_bytes(Path(home) / "run" / "managed-exits" / f"{digest}.json")
-        rules = _rules_object(raw) if raw is not None and hashlib.sha256(raw).hexdigest() == digest else None
+    # A stopped run's own copy while it matches, then the copy of its digest in this home.
+    copies = [Path(armed.pack_path), _kept_copy(home, armed)] if kept else [_kept_copy(home, armed)]
+    for copy in copies:
+        rules = _rules_object(_digest_checked_bytes(copy, armed.pack_sha256))
         if rules is not None:
             return rules, None if kept else RULES_KEPT_COPY
     return {}, RULES_UNAVAILABLE
+
+
+def _keep_missing_copy(home: Path, armed: kb_config.ArmedPack) -> None:
+    """Keep a copy of its armed rules for a run that reads one but has none, as one started before copies were kept.
+
+    Only from its file while that still matches the arm's digest, at any size.
+    Best effort: a copy that cannot be written changes nothing in the tick,
+    and the next tick tries again.
+    """
+    if not reads_kept_copy(armed) or os.path.lexists(_kept_copy(home, armed)):
+        return
+    data = _digest_checked_bytes(Path(armed.pack_path), armed.pack_sha256)
+    if data is None:
+        return
+    try:
+        kb_config._pin_pack(home, armed, data)
+    except OSError:
+        pass  # a home that cannot be written: tried again on the next tick
 
 
 def reads_kept_copy(armed: kb_config.ArmedPack) -> bool:
@@ -6506,6 +6536,43 @@ def _rules_bytes(path: Path) -> bytes | None:
         return _read_regular_file(path, MAX_REVISION_BYTES)
     except ValueError:  # a path no file can have
         return None
+
+
+def _kept_copy(home: Path, armed: kb_config.ArmedPack) -> Path:
+    """Where ``home`` keeps the copy of ``armed``'s rules (``config._pin_pack``)."""
+    return Path(home) / "run" / "managed-exits" / f"{armed.pack_sha256}.json"
+
+
+def _digest_checked_bytes(path: Path, digest: str) -> bytes | None:
+    """The bytes of the regular file at ``path`` when they hash to ``digest``, at any size; else ``None``.
+
+    The bytes a run armed with are used whatever their size: a run may have
+    started from a file larger than ``MAX_REVISION_BYTES`` before arms were
+    held to it. They are hashed a chunk at a time before any is kept, so a
+    large file that is not them is never held in memory. As in ``_rules_bytes``,
+    a pipe, a device or a directory is never opened or read, and a link is
+    followed.
+    """
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            hasher = hashlib.sha256()
+            for chunk in iter(partial(handle.read, 1 << 20), b""):
+                hasher.update(chunk)
+            if hasher.hexdigest() != digest:
+                return None
+            handle.seek(0)
+            data = handle.read()
+    except OSError:
+        return None
+    return data if hashlib.sha256(data).hexdigest() == digest else None
 
 
 def _rules_object(raw: bytes | None) -> dict | None:

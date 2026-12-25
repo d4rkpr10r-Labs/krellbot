@@ -1333,7 +1333,8 @@ def _candle_rules(armed, home):
     """The rules whose timeframe a tick reads candles at: a paper tick's own (``run.tick_rules``), else the file.
 
     A paper tick with no rules to follow (``run.RULES_UNAVAILABLE``) gets
-    ``{}``: like a file that names no timeframe, it guesses none.
+    ``{}`` and guesses no timeframe; its run reads no candle at all
+    (``_skip_runs_without_rules``).
     """
     if home is not None:
         from krellbot.run import reads_kept_copy, tick_rules
@@ -1341,6 +1342,34 @@ def _candle_rules(armed, home):
         if reads_kept_copy(armed):
             return tick_rules(home, armed)[0]
     return json.loads(Path(armed.pack_path).read_text(encoding="utf-8"))
+
+
+def _no_rules_to_read(armed, home) -> bool:
+    """Whether ``armed`` is a paper run with neither its file nor a matching copy to follow (``RULES_UNAVAILABLE``)."""
+    if home is None:
+        return False
+    from krellbot.run import RULES_UNAVAILABLE, reads_kept_copy, tick_rules
+
+    return reads_kept_copy(armed) and tick_rules(home, armed)[1] == RULES_UNAVAILABLE
+
+
+def _skip_runs_without_rules(price_reader, armed_list, home):
+    """``price_reader`` for a paper venue, except that a run with no rules to follow reads no candle.
+
+    Its interval is unknown, and candles read at a guessed one could fill its
+    stop on a low from before it bought, so it reads none, which is not an
+    exchange error: its tick records why (``run.RULES_UNAVAILABLE``), Close says
+    so, and the venue's other runs are read as usual. The same online and offline.
+    """
+    by_pair = {a.pair: a for a in armed_list}
+
+    def reader(venue: str, pair: str):
+        armed = by_pair.get(pair)
+        if armed is not None and _no_rules_to_read(armed, home):
+            return []
+        return price_reader(venue, pair)
+
+    return reader
 
 
 def _pack_timeframe(armed, *, home=None) -> str | None:
@@ -1480,7 +1509,9 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
         # Paper venue keeps forming bars for fill/mark pricing; the tick
         # signal reader drops them so strategy evaluation stays closed-only.
         price_fetch = _PaperPriceFetch(fetch)
-        price_reader = _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport, home=home)
+        price_reader = _skip_runs_without_rules(
+            _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport, home=home), armed_list, home
+        )
         reader = _closed_signal_reader(
             price_reader,
             armed_list,
@@ -1832,6 +1863,7 @@ def _tick_one_venue(
             if armed.mode == "paper":
                 from krellbot.run import _now_seconds as _run_now_seconds
 
+                price_reader = _skip_runs_without_rules(price_reader, armed_list, home)
                 # `--offline-candles` must not contact public metadata endpoints.
                 # Journey harnesses refuse off-loopback DNS; SUIUSD still falls
                 # back to labeled `default_rules`. Online ticks (no offline CSV)

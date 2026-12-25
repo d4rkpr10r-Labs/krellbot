@@ -36,10 +36,11 @@ const HELD_ENTRIES: ReadonlyMap<string, string> = new Map([
 const HELD_THEN: ReadonlyMap<string, string> = new Map([
   ["daily_loss_limit", "Held: today's loss reached the limit"],
   ["loss_limit_unavailable", "Held: the day's loss couldn't be worked out"],
-  // A paper run whose strategy file can't be read sells by the rules it started with; putting the file back resumes buys.
-  ["strategy_file_unreadable", "Held: the strategy file couldn't be read; put it back to buy again"],
-  // Neither the file nor the copy saved when the run started could be read: only the stop recorded at entry protects.
-  ["strategy_rules_unavailable", "Held: the strategy file and its saved copy couldn't be read; until the file is back, only the entry stop protects"],
+  // A paper run whose strategy file can't be read sells by the rules it started with, not by an edit made before the
+  // file was lost. Putting the file back resumes buys; where it can't go back (a moved or restored home), so does a new start.
+  ["strategy_file_unreadable", "Held: the strategy file couldn't be read, so the run follows the rules it started with, not any edit since; put the file back, or stop and start the run, to buy again"],
+  // Neither the file nor the copy saved when the run started could be read: no candle is read for the run, so nothing checks its stop.
+  ["strategy_rules_unavailable", "Held: the strategy file and its saved copy couldn't be read; until the file is back, Krellbot can't check this position's stop"],
 ]);
 
 /** A buy the pause held, in any tense. Not a refusal code: the tick says new buys were paused. */

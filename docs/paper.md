@@ -192,20 +192,27 @@ This is what the engine does today.
 - **Pause new buys** sets `entries_paused`. It stops new entries only.
   Exits, stop repair and `raise_stop` keep running.
 - **Strategy file can't be read.** Starting a paper run keeps a copy of the
-  exact strategy it checked, under `run/managed-exits/`. If the strategy
-  file is later deleted, or replaced by something Krellbot can't read (not
-  a file, not JSON, cut short, over 1 MiB), the run keeps managing its
-  position from that copy: the stop, the strategy's exit, the holding time,
-  profit sales and the trail run as started, and candles are read at the
-  strategy's own timeframe, for **Close position** too. New buys are held
-  (`strategy_file_unreadable`) until the file can be read again; put it
-  back to buy again. A file edited into another valid strategy is followed
-  as before. If the copy can't be read or no longer matches either, nothing
-  is guessed: new buys stay held (`strategy_rules_unavailable`), only the
-  stop recorded at entry protects the position, and Operations raises it.
-  A check that fetches candles online can't tell which candles to read
-  then, so it records a market data error, as it does today for a missing
-  file. Put the original file back.
+  exact strategy it checked, under `run/managed-exits/`; a run started
+  before copies were kept gets one at its next check while its file is
+  unchanged. If the strategy file is later deleted, or replaced by
+  something Krellbot can't read (not a file, not JSON, cut short, over
+  1 MiB, not a JSON object), the run keeps managing its position from that
+  copy: the stop, the strategy's exit, the holding time, profit sales and
+  the trail run as started, and candles are read at the strategy's own
+  timeframe, for **Close position** too. An edit made to the file before it
+  was lost stops applying, so the started rules can sell at once or move a
+  trailing stop. New buys are held (`strategy_file_unreadable`, recorded on
+  each bar the copy decides) until the file can be read again: put it back,
+  or stop and start the run, which is the way after a home move or restore.
+  One bad read on a bar that buys, such as one taken while the file is being
+  saved, costs that bar's buy. A file holding any JSON object is followed,
+  as before. If the copy can't be read or no longer matches either, nothing is
+  guessed: no candles are read for the run, online or offline, so Krellbot
+  can't check its stop until the file is back. New buys stay held
+  (`strategy_rules_unavailable`), every check records it, Operations raises
+  it once while it lasts, the exchange's other runs are checked as usual,
+  and **Close position** sends nothing and says why. Put the original file
+  back.
 - **Stop paper run** ends new buys. The default keeps managed exits.
   The run leaves the active list. With a position, its pinned strategy
   continues to check exits, repair its stop and raise it on paper ticks
