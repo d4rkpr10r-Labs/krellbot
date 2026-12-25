@@ -22,6 +22,13 @@ paper experiment** in Prediction markets. Until a revision is validated, none
 of these is offered, and the Prediction markets hint shows only while the
 editor holds the validated revision unchanged.
 
+Give each field one value in each object. Strategies refuses to save JSON that
+names a field twice in one object, such as two `max_account_pct` values or an
+escaped spelling of the same name, and keeps the text as typed. It does not
+open a pack file that does so, and **Import a strategy pack** in Prediction
+markets refuses one before any preview. Separate objects, such as two markets,
+may use the same names. See [ADR 0720](adr/0720-unambiguous-pack-input.md).
+
 **Export pack** in Strategies downloads the saved revision on screen as its
 exact stored bytes, through a read-only route that needs the workstation
 session. The browser checks that their SHA-256 is the revision id before it
