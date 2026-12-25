@@ -9,12 +9,15 @@ export type BacktestBar = { signal: string; fills: BacktestFill[] | null };
 export type BacktestSetting = {
   name: string; backtest: string | number | null; replay: string | number | null; same: boolean | null;
 };
-/** The stored backtest lane of a paged comparison (`comparison.backtest`). */
-export type BacktestLane = { status: string; reason: string | null; fills_complete: boolean; settings: BacktestSetting[] };
+/** The stored backtest lane of a paged comparison (`comparison.backtest`); `last_bar_ms` is the run's last bar. */
+export type BacktestLane = {
+  status: string; reason: string | null; fills_complete: boolean; settings: BacktestSetting[]; last_bar_ms: number | null;
+};
 
 type Side = { signal: string; position: string | null } | null;
 type Bar = { bar_ts: number; paper: Side; replay: Side; backtest?: BacktestBar | null; markers?: DecisionMarker[] };
-type Reading = { signal: string | null; filled: boolean; text: string };
+/** One lane on one bar; `absent` when the lane is known to have no bar there, so nothing is drawn. */
+type Reading = { signal: string | null; filled: boolean; text: string; absent?: boolean };
 
 const REASONS: Record<string, string> = {
   runs_not_read: "Research runs were not read.",
@@ -25,12 +28,14 @@ const REASONS: Record<string, string> = {
   unreadable: "The stored research run could not be read.",
 };
 const SETTINGS: Record<string, string> = {
-  pack: "Pack", data: "Data", engine_version: "Engine", first_bar_ms: "First bar", last_bar_ms: "Last bar",
-  starting_cash: "Starting cash", fee_bps: "Fee (bps)", slippage_bps: "Slippage (bps)",
-  slippage_mult: "Slippage multiplier",
+  pack: "Pack", data: "Data", engine_version: "Engine", first_evaluated_ms: "First evaluated bar",
+  first_traded_ms: "First traded bar", starting_cash: "Starting cash", fee_bps: "Fee (bps)",
+  slippage_bps: "Slippage (bps)", slippage_mult: "Slippage multiplier",
 };
 const UNKNOWN: Reading = { signal: null, filled: false, text: "unknown on this bar" };
+const absent = (text: string): Reading => ({ signal: null, filled: false, text, absent: true });
 
+const EXPECTED = Object.keys(SETTINGS);
 const label = (setting: BacktestSetting) => SETTINGS[setting.name] ?? setting.name;
 
 function value(name: string, item: string | number | null) {
@@ -38,18 +43,19 @@ function value(name: string, item: string | number | null) {
   return name.endsWith("_ms") && typeof item === "number" ? plainTime(item).text : String(item);
 }
 
-function backtest(row: Bar): Reading {
+function backtest(row: Bar, last: number | null): Reading {
   const bar = row.backtest;
-  if (!bar) return UNKNOWN;
+  if (!bar) return last !== null && row.bar_ts > last ? absent("after the run's last bar") : UNKNOWN;
   const legs = bar.fills;
-  const fills = legs === null ? "fills unknown" : !legs.length ? "no fill"
-    : legs.map(leg => (leg.is_stop ? "stop sell" : leg.side) + " " + leg.qty + " at " + leg.price).join(" · ");
+  // Named as the replay's fill markers name them.
+  const fills = legs === null ? "fills unknown" : !legs.length ? "no fill" : legs.map(leg =>
+    (leg.is_stop ? "stop" : leg.side === "buy" ? "entry" : "exit") + " " + leg.qty + " at " + leg.price).join(" · ");
   return { signal: bar.signal, filled: !!legs?.length, text: bar.signal + " · " + fills };
 }
 
 function recorded(row: Bar, source: "paper" | "replay"): Reading {
   const side = row[source];
-  if (!side) return { signal: null, filled: false, text: source === "paper" ? "no tick on this bar" : "no bar" };
+  if (!side) return absent(source === "paper" ? "no tick on this bar" : "no bar");
   // A paper tick that cannot be read as one evaluation has no position and no markers.
   if (side.position === null) return UNKNOWN;
   // Fills sit on the bar the decision markers place them on.
@@ -60,6 +66,7 @@ function recorded(row: Bar, source: "paper" | "replay"): Reading {
 }
 
 function Mark({ reading }: { reading: Reading }) {
+  if (reading.absent) return null;
   return <>
     {reading.signal === null ? <path d="M-5 0H5" stroke="var(--muted)" strokeWidth="2" />
       : reading.signal === "entry" ? <path d="M-5 4L0-5 5 4Z" fill="var(--text)" />
@@ -79,18 +86,23 @@ export function SynchronizedModes({ bars, start, active, lane, open }: Props) {
   const current = bars[active - start];
   if (!current) return null;
   const stored = lane?.status === "shown" && Array.isArray(lane.settings) ? lane : null;
+  const last = typeof stored?.last_bar_ms === "number" ? stored.last_bar_ms : null;
   const first = bars[0].bar_ts;
   const span = bars[bars.length - 1].bar_ts - first;
   // Where a bar sits along a lane, as a fraction of its width.
   const at = (row: Bar) => span > 0 ? (row.bar_ts - first) / span : 0.5;
   const percent = (row: Bar) => at(row) * 100 + "%";
   const lanes: Array<[string, ((row: Bar) => Reading) | null]> = [
-    ["Backtest", stored ? backtest : null],
+    ["Backtest", stored ? row => backtest(row, last) : null],
     ["Paper", row => recorded(row, "paper")],
     ["Replay", row => recorded(row, "replay")],
   ];
-  const differs = stored?.settings.filter(setting => setting.same === false) ?? [];
-  const unknown = stored?.settings.filter(setting => setting.same === null) ?? [];
+  const settings = stored?.settings ?? [];
+  const differs = settings.filter(setting => setting.same === false);
+  const unknown = settings.filter(setting => setting.same !== true && setting.same !== false);
+  // "Same" needs every setting the replay is compared on, each read once, and nothing else.
+  const complete = settings.length === EXPECTED.length
+    && EXPECTED.every(name => settings.filter(setting => setting.name === name).length === 1);
   const pick = (event: MouseEvent<SVGSVGElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = bounds.width ? (event.clientX - bounds.left) / bounds.width : 0.5;
@@ -106,12 +118,15 @@ export function SynchronizedModes({ bars, start, active, lane, open }: Props) {
         + value(setting.name, setting.backtest) + ", replay " + value(setting.name, setting.replay) + ")").join("; ")}.
         {" "}The lanes can differ for that reason alone.</p>}
       {unknown.length > 0 && <p>Unknown, so not compared: {unknown.map(label).join(", ")}.</p>}
-      {!differs.length && !unknown.length
-        && <p>Same pack, data, engine, bars, starting cash, fee and slippage as the replay.</p>}
+      {!complete ? <p>Not every setting could be compared, so the lanes are not called the same.</p>
+        : !differs.length && !unknown.length && <p>Same pack, data, engine, first evaluated and first traded bar,
+          {" "}starting cash, fee and slippage as the replay.</p>}
+      {last !== null && last < bars[bars.length - 1].bar_ts && <p>The backtest ends at {plainTime(last).text}, so
+        {" "}it has no later bar. Its end changes no bar before it.</p>}
       {!stored.fills_complete && <p>The run's fill record is not complete, so a bar without a recorded fill
         {" "}reads unknown.</p>}
     </>}
-    <p aria-hidden="true">▲ entry · ▽ exit · • flat or warmup · ○ fill · – unknown</p>
+    <p aria-hidden="true">▲ entry · ▽ exit · • flat or warmup · ○ fill · – unknown · blank: no tick or bar there</p>
     {lanes.map(([name, read]) => <div className="kbot-sync__lane" key={name}>
       <p><strong>{name}</strong> · {read ? read(current).text : "unavailable"}</p>
       <svg className="kbot-sync__track" aria-hidden="true" focusable="false" onClick={pick}>

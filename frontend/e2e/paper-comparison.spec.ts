@@ -201,11 +201,11 @@ test("A stored backtest shares one cursor with paper and replay after a restart"
   await page.keyboard.press("ArrowRight");
   await expect(panel.getByLabel("Inspect bar")).toHaveValue("11");
   await expect(cursor).toBeFocused();
-  await expect(modes).toContainText("Backtest · exit · stop sell 1.06858924 at 2652.4031350");
+  await expect(modes).toContainText("Backtest · exit · stop 1.06858924 at 2652.4031350");
   // The bar list moves the slider. On bar 5 each lane's entry fills on the bar that executed it.
   await panel.getByLabel("Inspect bar").selectOption("5");
   await expect(cursor).toHaveValue("5");
-  await expect(modes).toContainText("Backtest · entry · buy 1.06858924 at 3051.5650200");
+  await expect(modes).toContainText("Backtest · entry · entry 1.06858924 at 3051.5650200");
   await expect(modes).toContainText("entry 0.10685892 at 3051.5650200");
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

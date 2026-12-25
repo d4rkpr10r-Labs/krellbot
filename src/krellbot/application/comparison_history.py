@@ -8,9 +8,12 @@ the run's candle at that time is the replay's. A time the trace repeats, lacks o
 but an int stays unknown, as does a bar inside the run's own declared holdout. A bar's fill list is
 empty only when the run's fill archive is complete: its fills side-car names the job and holds every
 leg its costs side-car counted for the run's receipt. Otherwise a bar with no recorded leg is unknown,
-never "no fill". The lane names the run's pack, data, engine, first and last bar, starting cash, fee
-and slippage beside the replay's, so a difference is shown, never compared in silence. A lane that
-cannot be read says why and leaves the comparison as it is. Nothing is written.
+never "no fill". The lane names the run's pack, data, engine, first evaluated and first traded bar,
+starting cash, fee and slippage beside the replay's, so a difference is shown, never compared in
+silence: when all of them match, both step the same candles from the same state. The run's last bar
+is given too. Its first and last bar count only when its coverage record and its trace agree. A
+later end changes no earlier bar, and a listed bar after an earlier end has no bar of the run. A
+lane that cannot be read says why and leaves the comparison as it is. Nothing is written.
 """
 
 from __future__ import annotations
@@ -159,14 +162,22 @@ def _same_candle(replay: object, traced: list) -> bool:
     )
 
 
-def _settings(inputs: dict, cash: str | None, first: int | None, last: int | None, replay: dict) -> list[dict]:
-    """The run's settings beside the replay's; ``same`` is ``None`` when either side is unknown."""
+def _settings(inputs: dict, cash: str | None, first: int | None, replay: dict) -> list[dict]:
+    """The run's settings beside the replay's; ``same`` is ``None`` when either side is unknown.
+
+    The replay evaluates up to ``REPLAY_HISTORY_BARS`` bars before its first traded bar and steps none
+    of them. A research run evaluates and steps every bar from its first: a warmup bar queues
+    nothing, and a run that starts earlier can trade before the replay's first traded bar. Both must
+    match: the first evaluated bar decides the signals, the first traded bar the state each bar
+    starts from.
+    """
+    history = replay.get("history_from_ms")
     pairs = [
         ("pack", inputs.get("pack_sha256"), replay.get("pack_sha256")),
         ("data", inputs.get("data_manifest_sha256"), replay.get("data_manifest_sha256")),
         ("engine_version", inputs.get("engine_version"), replay.get("engine_version")),
-        ("first_bar_ms", first, replay.get("trade_from_ms")),
-        ("last_bar_ms", last, replay.get("to_ms")),
+        ("first_evaluated_ms", first, replay.get("trade_from_ms") if history is None else history),
+        ("first_traded_ms", first, replay.get("trade_from_ms")),
         ("starting_cash", cash, replay.get("starting_cash")),
         ("fee_bps", inputs.get("fee_bps"), replay.get("fee_bps")),
         ("slippage_bps", inputs.get("slippage_bps"), replay.get("slippage_bps")),
@@ -193,6 +204,10 @@ def _shown(body: dict, listed: dict[int, dict], stored: dict) -> str | None:
         return REASON_UNVERIFIED
     stamps = frozenset(listed)
     found, first, last = _trace(stored["trace"], stamps)
+    covered = stored.get("coverage") if isinstance(stored.get("coverage"), dict) else {}
+    if (first, last) != (covered.get("first_bar_ms"), covered.get("last_bar_ms")):
+        # Where the run starts and ends is known only when its coverage record and its trace agree.
+        first = last = None
     cash, counted = _costs(stored["costs"], stored["receipt_canonical_sha256"])
     fills = _fills(stored["fills"], stamps)
     complete = fills is not None and counted is not None and fills[1] == counted
@@ -202,14 +217,17 @@ def _shown(body: dict, listed: dict[int, dict], stored: dict) -> str | None:
         if bar is None or not _same_candle(row["input"], bar["candle"]):
             continue
         if all(type(bound) is int for bound in held) and held[0] <= stamp <= held[1]:
-            # The run's own holdout is never shown, whatever the lock store says.
+            # In this lane the run's own declared holdout is never shown, whatever the lock store says.
             continue
         legs = fills[0].get(stamp) if fills is not None else None
         row["backtest"] = {"signal": bar["signal"], "fills": legs if legs is not None else ([] if complete else None)}
     lane.update(
         status=LANE_SHOWN,
         fills_complete=complete,
-        settings=_settings(inputs, cash, first, last, replay),
+        settings=_settings(inputs, cash, first, replay),
+        # The run queues nothing on its last bar and closes nothing there, so its end only decides
+        # which listed bars it has.
+        last_bar_ms=last,
     )
     return None
 
@@ -222,7 +240,13 @@ def attach_history(body: dict, listed: dict[int, dict], read_history: HistoryRea
     ``read_history(run_id)`` is ``JobManager.stored_backtest``. Only the listed bars are kept from
     what it returns. Whatever it raises leaves the lane unavailable and every other field as it was.
     """
-    lane: dict = {"status": LANE_UNAVAILABLE, "reason": None, "fills_complete": False, "settings": []}
+    lane: dict = {
+        "status": LANE_UNAVAILABLE,
+        "reason": None,
+        "fills_complete": False,
+        "settings": [],
+        "last_bar_ms": None,
+    }
     body["comparison"]["backtest"] = lane
     for row in listed.values():
         row["backtest"] = None
@@ -243,6 +267,8 @@ def attach_history(body: dict, listed: dict[int, dict], read_history: HistoryRea
             else:
                 lane["reason"] = _shown(body, listed, stored)
         except Exception:  # noqa: BLE001 — a lane that cannot be read leaves the comparison as it is
-            lane.update(status=LANE_UNAVAILABLE, reason=REASON_UNREADABLE, fills_complete=False, settings=[])
+            lane.update(
+                status=LANE_UNAVAILABLE, reason=REASON_UNREADABLE, fills_complete=False, settings=[], last_bar_ms=None
+            )
             for row in listed.values():
                 row["backtest"] = None

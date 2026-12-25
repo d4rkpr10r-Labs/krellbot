@@ -15,13 +15,28 @@ read as unknown.
 
 **Decision** A paged comparison reads the newest succeeded single job
 whose run record names the linked run, after every pack, data and
-holdout check, and only when the run used the replayed data. The job
+holdout check, and only when the run used the replayed data. Newest
+means the latest creation time, kept to the second, then the larger job
+id: of two jobs created in one second the larger id is read, before and
+after a restart, and it need not be the one submitted last. The job
 must pass the checks the run evidence applies: its run id recomputes
 from its inputs and its receipt digest matches. Starting cash is not
-part of the run id, so it is read from the job's costs file and shown
-beside the replay's with pack, data, engine version, bars, fee and
-slippage, compared by exact value. A setting that differs is named with
-both values; one that cannot be read is unknown.
+part of the run id, so it is read from the job's costs file. It is
+shown beside the replay's with pack, data, engine version, first
+evaluated bar, first traded bar, fee and slippage, compared by exact
+value and cash by amount. A setting that differs is named with both
+values; one that cannot be read is unknown.
+
+The replay evaluates up to 720 bars of history before its first traded
+bar and trades none of them. A research run evaluates and trades from
+its own first bar, so that bar is compared with both. Only when all nine
+settings match do the two step the same candles from the same state,
+and only then does the screen call them the same. The run's last bar is
+given too. Its first and last bar come from its coverage record and
+count only when its trace agrees; otherwise both are unknown. A run
+queues no order and closes no position because it ends, so a later end
+changes no earlier bar, and a listed bar after an earlier end has no
+backtest bar.
 
 A bar joins on its exact time, and only when the trace's candle is the
 replay's candle. A time the trace repeats, lacks or writes as anything

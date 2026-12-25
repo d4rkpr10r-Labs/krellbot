@@ -255,7 +255,9 @@ All three are simulated, never market performance. Distance along a
 lane follows the time between the page's bars. A filled upward triangle
 is an entry signal, a hollow downward one an exit, a dot a flat or
 warmup bar, a ring a fill, and a dash a bar that lane cannot read, such
-as a paper tick that cannot be read as one evaluation.
+as a paper tick that cannot be read as one evaluation. A lane draws
+nothing on a bar it is known not to have: no paper tick, no replay bar,
+or a bar after the backtest's last bar.
 **Shared bar** is a slider over the page's bars, and a click on a lane
 picks the nearest bar. It is the panel's one selected bar: the bar list,
 the decision markers and the evidence follow it, and move it in turn.
@@ -263,9 +265,19 @@ A marker or page change that opens another page moves it to the bar
 opened. Each lane reads the selected bar in words.
 
 The backtest's settings sit beside the replay's: pack, data, engine
-version, first and last bar, starting cash, fee and slippage. Each
-setting that differs is named above the lanes with both values, and
-**Backtest settings beside the replay** lists them all. In the
+version, first evaluated bar, first traded bar, starting cash, fee and
+slippage. The replay evaluates up to 720 bars of history before the
+first bar it trades, and trades none of them. A research run evaluates
+and trades from its own first bar: one that starts earlier can trade
+before the replay does, and one that starts at the replay's first traded
+bar has none of that history. The panel says the lanes are the same only
+when every setting is read once and is the same, because only then do
+both step the same candles from the same state. Each setting that
+differs is named above the lanes with both values, one that cannot be
+read is named as unknown, and **Backtest settings beside the replay**
+lists them all. A run that ends before a listed bar has no bar there,
+and the panel says where it ends. Its end changes no bar before it: no
+order is queued and no position is closed because a run ends. In the
 synthetic ETH fixture the research job ran at its default cash of 10000
 and the replay at the paper run's 1000. On index 5 both bought at
 3051.5650200, the backtest 1.06858924 and the replay 0.10685892: the
@@ -293,8 +305,14 @@ is empty only when the record is complete, and null otherwise.
 (`no_research_run`, `other_dataset`, `no_stored_trace`, `unverified`,
 `unreadable` or `runs_not_read`; null when shown), `fills_complete` and
 `settings`: one `{"name", "backtest", "replay", "same"}` for each of
-`pack`, `data`, `engine_version`, `first_bar_ms`, `last_bar_ms`,
-`starting_cash`, `fee_bps`, `slippage_bps` and `slippage_mult`. `same`
-is null when either side is unknown, and cash compares by value. The
-job's fills and costs files are each read once, bounded, and nothing is
-written. The newest-1,000 view carries neither field.
+`pack`, `data`, `engine_version`, `first_evaluated_ms`,
+`first_traded_ms`, `starting_cash`, `fee_bps`, `slippage_bps` and
+`slippage_mult`. `same` is null when either side is unknown, and cash
+compares by value. `last_bar_ms` is the run's last bar. It is null, and
+both first bars unknown, when the lane is unavailable or the run's
+coverage record and trace disagree on where it starts or ends. The
+run's newest job is read: the latest creation time, kept to the second,
+then the larger job id, so of two jobs created in one second the larger
+id is read, before and after a restart. The job's fills and costs files
+are each read once, bounded, and nothing is written. The newest-1,000
+view carries neither field.

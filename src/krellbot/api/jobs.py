@@ -1925,31 +1925,36 @@ class JobManager:
         """The stored research.backtest of ``run_id``, for a paged paper comparison; ``None`` when none is kept.
 
         The newest succeeded single job whose run record names ``run_id`` is
-        read. A batch member keeps no trace, so a run only members hold has
-        none. Its record must verify as ``_model_rows`` checks it (the run id
+        read, by creation time (whole seconds) and then job id, so of two
+        jobs created in one second the larger id is read, before and after a
+        restart. A batch member keeps no trace, so a run only members hold
+        has none. Its record must verify as ``_model_rows`` checks it (the run id
         recomputes from its inputs, and the stored receipt matches the
         record's digest), else ``{"verified": False}``. Otherwise: its
         record's ``inputs`` and receipt digest, its stored ``trace`` (a
-        reference: a published result is never changed in place), its fills
-        side-car when that names this job, and its costs side-car, each read
+        reference: a published result is never changed in place), a copy of
+        its coverage record, its fills side-car when that names this job, and
+        its costs side-car, each read
         once and bounded (``comparison_history.read_side_car``). No job id
         or path is handed out, and nothing is written.
         """
         from krellbot.application import comparison_history
 
         with self._lock:
-            source = next(
+            source = max(
                 (
                     item
-                    for item in reversed(self._jobs.values())
+                    for item in self._jobs.values()
                     if item.kind == JOB_KIND_RESEARCH_BACKTEST
                     and item.job.state == JOB_STATE_SUCCEEDED
                     and isinstance(item.run, dict)
                     and item.run.get("run_id") == run_id
                 ),
-                None,
+                key=lambda item: (item.created_at or "", item.id),
+                default=None,
             )
             result = source.result if source is not None else None
+            coverage = source.coverage if source is not None else None
         if source is None:
             return None
         if not isinstance(result, dict) or not self._model_rows(source):
@@ -1960,6 +1965,7 @@ class JobManager:
             "inputs": dict(source.run["inputs"]),
             "receipt_canonical_sha256": source.run["receipt_canonical_sha256"],
             "trace": result.get("trace"),
+            "coverage": dict(coverage) if isinstance(coverage, dict) else None,
             "fills": fills if isinstance(fills, dict) and fills.get("job_id") == source.id else None,
             "costs": comparison_history.read_side_car(self._costs_path(source.id), comparison_history.COSTS_MAX_BYTES),
         }

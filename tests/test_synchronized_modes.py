@@ -19,13 +19,18 @@ from krellbot.application.paper_replay_compare import ComparisonPage, project_re
 from tests.test_ns06_jobs import _bootstrap_session, _build_app, _submit_job
 from tests.test_paper_vs_replay_attribution import (
     BAR_KEYS,
+    DAY_MS,
+    HEADER,
     HOUR_MS,
     J10_BARS,
+    J10_HISTORY_ROWS,
     J10_ROWS,
+    _arm_eth,
     _catalog_dataset,
     _eth_engine_run,
     _get,
     _store_dataset,
+    _tick_engine,
     _tree,
 )
 from tests.test_research_run_identity import _wait_state
@@ -75,6 +80,11 @@ def _restart(home: Path) -> tuple[object, str]:
     return app, _bootstrap_session(app)[1]
 
 
+def _same(body: dict) -> list[str]:
+    """The settings that do not read the same as the replay's."""
+    return [row["name"] for row in body["comparison"]["backtest"]["settings"] if row["same"] is not True]
+
+
 def test_a_stored_backtest_shares_bar_times_with_paper_and_replay(home: Path) -> None:
     app, _csrf, session, _job = _with_backtest(home)
     before = _tree(home)
@@ -96,14 +106,81 @@ def test_a_stored_backtest_shares_bar_times_with_paper_and_replay(home: Path) ->
     # The sizes differ by ten because the run started with ten times the cash, and the lane says so.
     settings = _settings(body)
     assert settings["starting_cash"] == {"name": "starting_cash", "backtest": "10000", "replay": "1000", "same": False}
-    same = ("pack", "data", "engine_version", "first_bar_ms", "last_bar_ms", "fee_bps", "slippage_bps", "slippage_mult")
-    assert {name: settings[name]["same"] for name in same} == dict.fromkeys(same, True)
-    assert settings["first_bar_ms"]["backtest"] == J10_BARS[0] and settings["last_bar_ms"]["backtest"] == J10_BARS[-1]
+    assert _same(body) == ["starting_cash"]
+    # The run and the replay both evaluate and trade from bar 0, and the run covers every listed bar.
+    assert settings["first_evaluated_ms"]["backtest"] == settings["first_traded_ms"]["replay"] == J10_BARS[0]
+    assert lane["last_bar_ms"] == J10_BARS[-1]
     # The latest-bar view keeps its shape, and nothing was written.
     status, legacy = _get(app, "/api/v1/paper/replay-compare?venue=coinbase&pair=ETH-USD", session=session)
     assert status == 200 and "comparison" not in legacy
     assert all(set(row) == BAR_KEYS for row in legacy["bars"])
     assert _tree(home) == before
+
+
+def test_a_run_that_starts_elsewhere_than_the_replay_is_never_called_the_same(home: Path) -> None:
+    rows = J10_HISTORY_ROWS + J10_ROWS
+    armed = _arm_eth(home)
+    for index in range(len(J10_ROWS)):
+        # The tick reads the day before too, so the replay evaluates it as history and trades none of it.
+        _tick_engine(home, "coinbase", HEADER, rows[: len(J10_HISTORY_ROWS) + index + 1])
+    _catalog_dataset(home, rows, "j10-history")
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    # A run from the first compared bar has no history: its indicators warm up on bars the replay trades.
+    _backtest(app, csrf, session, armed.pack_path, "j10-history", from_ms=J10_BARS[0], starting_cash="1000")
+    body = _page(app, session)
+    assert _same(body) == ["first_evaluated_ms"]
+    assert _settings(body)["first_evaluated_ms"] == {
+        "name": "first_evaluated_ms",
+        "backtest": J10_BARS[0],
+        "replay": J10_BARS[0] - DAY_MS,
+        "same": False,
+    }
+    assert (_row(body, 0)["backtest"]["signal"], _row(body, 0)["replay"]["signal"]) == ("warmup", "exit")
+    # A run of the whole dataset evaluates the replay's history, and trades it too.
+    _backtest(app, csrf, session, armed.pack_path, "j10-history", starting_cash="1000")
+    body = _page(app, session)
+    assert _same(body) == ["first_traded_ms"]
+    assert _settings(body)["first_traded_ms"] == {
+        "name": "first_traded_ms",
+        "backtest": J10_BARS[0] - DAY_MS,
+        "replay": J10_BARS[0],
+        "same": False,
+    }
+
+
+def test_where_a_run_ends_changes_no_bar_before_its_end(home: Path) -> None:
+    armed = _eth_engine_run(home)
+    # The dataset runs on past the paper day. A later end changes no earlier bar.
+    later = [f"{int(row.split(',')[0]) + DAY_MS},{row.split(',', 1)[1]}" for row in J10_ROWS[:6]]
+    _catalog_dataset(home, J10_ROWS + later, "j10-eth")
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    _backtest(app, csrf, session, armed.pack_path, starting_cash="1000")
+    body = _page(app, session)
+    assert _same(body) == [] and body["comparison"]["backtest"]["last_bar_ms"] == J10_BARS[0] + DAY_MS + 5 * HOUR_MS
+    assert all(row["backtest"] is not None for row in body["bars"])
+    # A run that ends at bar 15 has no bar after it and changes none before it.
+    _backtest(app, csrf, session, armed.pack_path, to_ms=J10_BARS[15], starting_cash="1000")
+    body = _page(app, session)
+    assert _same(body) == [] and body["comparison"]["backtest"]["last_bar_ms"] == J10_BARS[15]
+    assert [_row(body, index)["backtest"] is None for index in range(24)] == [False] * 16 + [True] * 8
+    assert _row(body, 5)["backtest"]["fills"] == [{**BUY_5, "qty": "0.10685892"}]
+    assert _row(body, 11)["backtest"]["fills"] == [{**STOP_11, "qty": "0.10685892"}]
+
+
+def test_two_jobs_of_one_run_in_one_second_read_the_same_after_a_restart(home: Path, monkeypatch) -> None:
+    from krellbot.api import jobs as jobs_module
+
+    ids = iter(["b" * 16, "a" * 16])
+    monkeypatch.setattr(jobs_module, "_new_job_id", lambda: next(ids))
+    monkeypatch.setattr(jobs_module, "_now_iso", lambda: "2026-12-25T05:00:00Z")
+    app, csrf, session, _first = _with_backtest(home)
+    _backtest(app, csrf, session, str(home / "eth-breakout.json"), starting_cash="1000")
+    # Created in one second, so the larger job id is read: here the first one, at research's default cash.
+    assert _settings(_page(app, session))["starting_cash"]["backtest"] == "10000"
+    restarted, session = _restart(home)
+    assert _settings(_page(restarted, session))["starting_cash"]["backtest"] == "10000"
 
 
 def test_the_lane_reads_the_same_after_a_restart(home: Path) -> None:
@@ -116,15 +193,20 @@ def test_the_lane_reads_the_same_after_a_restart(home: Path) -> None:
     assert _row(again, 5)["backtest"]["fills"] == [BUY_5]
 
 
-def test_the_newest_job_of_the_linked_run_is_read_with_its_own_cash(home: Path) -> None:
+def test_the_newest_job_of_the_linked_run_is_read_with_its_own_cash(home: Path, monkeypatch) -> None:
+    from krellbot.api import jobs as jobs_module
+
+    monkeypatch.setattr(jobs_module, "_now_iso", lambda: "2026-12-25T05:00:00Z")
     app, csrf, session, _job = _with_backtest(home)
     pack_path = str(home / "eth-breakout.json")
-    # Cash is no input of the run id, so both jobs are one run; the newer one is read.
-    _backtest(app, csrf, session, pack_path, starting_cash="1000")
+    # Cash is no input of the run id, so both jobs are one run; the one created later is read.
+    monkeypatch.setattr(jobs_module, "_now_iso", lambda: "2026-12-25T05:00:01Z")
+    _backtest(app, csrf, session, pack_path, starting_cash="1000.00")
     body = _page(app, session)
+    # Cash compares by value, however each side writes it.
     assert _settings(body)["starting_cash"] == {
         "name": "starting_cash",
-        "backtest": "1000",
+        "backtest": "1000.00",
         "replay": "1000",
         "same": True,
     }
@@ -175,6 +257,14 @@ def _repeated_bar(home: Path, job: str) -> None:
     path.write_text(text.replace(first, f'"{J10_BARS[5]}": [], ' + first), encoding="utf-8")
 
 
+def _padded_key(home: Path, job: str) -> None:
+    # "05" and "5" would name one bar: only an int's own digits are a bar time.
+    _edit(
+        _side_car(home, "research-fills", job),
+        lambda fills: fills["fills"].update({"0" + str(J10_BARS[5]): fills["fills"].pop(str(J10_BARS[5]))}),
+    )
+
+
 def _overflowing_price(home: Path, job: str) -> None:
     _edit(
         _side_car(home, "research-fills", job),
@@ -193,6 +283,7 @@ FILL_DAMAGE = [
     (_no_fills, None, None, None, "10000"),
     (_foreign_fills, None, None, None, "10000"),
     (_repeated_bar, None, None, None, "10000"),
+    (_padded_key, None, None, None, "10000"),
     (_overflowing_price, None, None, None, "10000"),
     (_oversized, None, None, None, "10000"),
     (_bar_11_dropped, [BUY_5], None, None, "10000"),
@@ -291,6 +382,26 @@ def test_a_bar_the_stored_trace_cannot_vouch_for_stays_unknown(home: Path, damag
     assert body["comparison"]["first_divergence"]["index"] == 10
 
 
+def _last_row_dropped(trace: list) -> None:
+    trace.pop()
+
+
+def _first_time_as_text(trace: list) -> None:
+    trace[0]["bar_ts"] = str(trace[0]["bar_ts"])
+
+
+@pytest.mark.parametrize("damage", [_last_row_dropped, _first_time_as_text])
+def test_a_run_whose_trace_and_coverage_disagree_on_its_ends_names_no_ends(home: Path, damage) -> None:
+    _app, _csrf, _session, job = _with_backtest(home)
+    _edit(home / "research-jobs" / f"{job}.json", lambda stored: damage(stored["result"]["trace"]))
+    app, session = _restart(home)
+    body = _page(app, session)
+    # Its coverage record still names bars 0 and 23: where the run starts and ends is unknown, never moved.
+    assert body["comparison"]["backtest"]["last_bar_ms"] is None
+    assert [_settings(body)[name]["same"] for name in ("first_evaluated_ms", "first_traded_ms")] == [None, None]
+    assert _row(body, 11)["backtest"] == {"signal": "exit", "fills": [STOP_11]}
+
+
 def test_without_a_research_run_the_lane_says_so(home: Path) -> None:
     _eth_engine_run(home)
     _store_dataset(home, J10_ROWS)
@@ -302,6 +413,7 @@ def test_without_a_research_run_the_lane_says_so(home: Path) -> None:
         "reason": "no_research_run",
         "fills_complete": False,
         "settings": [],
+        "last_bar_ms": None,
     }
     assert all(row["backtest"] is None for row in body["bars"])
     assert body["comparison"]["first_divergence"]["index"] == 10
