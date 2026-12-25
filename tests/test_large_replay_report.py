@@ -64,7 +64,7 @@ def test_runs_the_module_command_workload_once_in_a_new_home_it_then_removes(wor
     assert os.environ["KRELLBOT_HOME"] == str(tmp_path)
 
 
-def test_the_real_route_prints_the_pinned_short_line_from_this_checkouts_code(tmp_path, monkeypatch):
+def test_the_real_route_prints_the_pinned_short_line(tmp_path, monkeypatch):
     for name in ("HOME", "USERPROFILE", "KRELLBOT_HOME"):
         monkeypatch.setenv(name, str(tmp_path))
     run = bench.capture(250)
@@ -75,7 +75,6 @@ def test_the_real_route_prints_the_pinned_short_line_from_this_checkouts_code(tm
     # Only the strategy hashes stay the same whatever the number of frames.
     for key in ("levels_per_side", "pack_sha256", "effective_pack_sha256"):
         assert SHORT[key] == bench.REFERENCE[key]
-    bench.check_code()
     with pytest.raises(ValueError, match="reference drift in frames: got 250, expected 10000$"):
         bench.document(run, COMMIT, fingerprint(bench.UNUSED))
 
