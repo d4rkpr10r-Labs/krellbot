@@ -35,8 +35,9 @@ from tests.test_research_trace_fills import ENTRY_CANDLE_STOP_BARS, _pack
 _CLOSES = (100, 104, 109, 113, 108, 102, 96, 91, 95, 100, 106, 112, 99, 84, 90, 97)
 # Cash and costs on which main's engine rounds cash below zero when the copy above wave(12) from bar 9 on buys at
 # its open, and stops on its own check (PARKING records the rounding). The experiment itself verifies.
-ROUNDING_CASH = "36328140219563282670.37743005"
+ROUNDING_CASH = "14309147963684033620.67358742"
 ROUNDING_COSTS = {**options(False), "slippage_bps": 0, "slippage_mult": "0.3"}
+NONE_COULD_NOT_RUN = dict.fromkeys(("no_price_beyond_input", "numbers_refused", "engine_check", "ledger"), 0)
 
 
 def wave(count, pair="SUIUSD", venue="kraken"):
@@ -237,6 +238,52 @@ def test_a_read_of_whether_a_later_bar_rises_or_falls_is_caught(tmp_path, monkey
     assert (first["index"], first["group"]) == (6, "decision") and 6 < first["boundary"] <= 6 + ahead
 
 
+def toggles_at(step, read):
+    """A `_decide` that turns step ``step``'s decision around when ``read(bars, step)`` holds."""
+    decide = evaluate._decide
+
+    def planted(pack, computed, bars, atr, t):
+        target = decide(pack, computed, bars, atr, t)
+        if t == step and t + 1 < len(bars) and read(bars, t):
+            return Target(long=False, stop_price=None, reason="flat" if target.reason == "exit" else "exit")
+        return target
+
+    return planted
+
+
+# Bar 7 of wave(12) opens at 102, closes at 97 and spans 95 to 104. Each read names the copy that turns it around.
+SIZE_READS = {
+    "range_over_6": (lambda bar: bar.high - bar.low > 6, "below"),
+    "body_over_4": (lambda bar: abs(bar.close - bar.open) > 4, "below"),
+    "range_over_30": (lambda bar: bar.high - bar.low > 30, "above"),
+    "range_under_a_hundredth_of_its_low": (lambda bar: (bar.high - bar.low) / bar.low < Decimal("0.01"), "below"),
+}
+
+
+@pytest.mark.parametrize("read", SIZE_READS)
+def test_a_read_of_how_wide_a_later_bar_is_is_caught(tmp_path, monkeypatch, read):
+    size, copy = SIZE_READS[read]
+    monkeypatch.setattr(evaluate, "_decide", toggles_at(6, lambda bars, t: size(bars[t + 1])))
+    data = wave(12)
+    result = diagnose(tmp_path, spot(tmp_path, data), data)
+    first = result["future"]["first"]
+    assert result["causality"] == "violation"
+    assert (first["index"], first["group"], first["boundary"], first["mutation"]) == (6, "decision", 7, copy)
+
+
+def test_a_fall_read_through_floats_as_conditions_read_prices_is_caught(tmp_path, monkeypatch):
+    # Bar 8 of wave(12) rises, so only a copy whose bar 8 falls can turn this read around.
+
+    def falls(bars, t):
+        return float(bars[t + 1].close) < float(bars[t + 1].open)
+
+    monkeypatch.setattr(evaluate, "_decide", toggles_at(7, falls))
+    data = wave(12)
+    result = diagnose(tmp_path, spot(tmp_path, data), data)
+    first = result["future"]["first"]
+    assert (first["index"], first["boundary"], first["mutation"]) == (7, 8, "below")
+
+
 @pytest.mark.parametrize("leak", ["next_bar", "series_length"])
 def test_an_indicator_that_reads_a_later_bar_without_changing_a_decision_is_not_a_violation(
     tmp_path, monkeypatch, leak
@@ -331,7 +378,7 @@ def test_changed_bars_stay_valid_candles_at_the_limits_of_the_attachment(tmp_pat
     data["candles"][2]["volume"] = "9999999999999999"
     result = diagnose(tmp_path, spot(tmp_path, data), data)
     future = result["future"]
-    above = {"low": "9999999999999998.5", "high": "9999999999999999", "volume": "9999999999999999"}
+    above = {"low": "9999999999999998.1", "high": "9999999999999999", "volume": "9999999999999999"}
     assert (future["above"], future["below"]) == (above, None)
     assert future["runs"] == 4 and future["unknown"] == 2
     # Nothing lies below the smallest price, so the verdict says reruns are missing.
@@ -340,15 +387,40 @@ def test_changed_bars_stay_valid_candles_at_the_limits_of_the_attachment(tmp_pat
     assert result["correction"]["candle"] == {"ts_ms": HOUR, **flat, "volume": "9999999999999999"}
 
 
+@pytest.mark.parametrize(
+    ("high", "low", "above_low", "below_low", "below_high"),
+    [
+        # A price lies between the input's top and the largest whole price only at the 13th decimal.
+        ("9999999999999998.9999999999995", "0.0000000000000004", "9999999999999998.9999999999996", "1E-16", "2E-16"),
+        # Half the lowest price is the smallest price an attachment holds, so the copy below is flat.
+        ("96", "0.0000000000000002", "96.00000000001", "1E-16", "1E-16"),
+        # The copy below a whole half price sits a hair under it, far enough apart for floats.
+        ("96", "84", "96.00000000001", "41.99999999999", "42"),
+    ],
+)
+def test_each_copy_finds_its_second_price_when_one_exists(tmp_path, high, low, above_low, below_low, below_high):
+    bars = ((0, "90", "91", "89", "90"), (HOUR, "90", high, low, "95"), (2 * HOUR, "95", "96", "94", "95"))
+    data = candles(bars)
+    future = diagnose(tmp_path, spot(tmp_path, data), data)["future"]
+    text = manifest.amount
+    assert (future["above"]["low"], future["below"]["low"], future["below"]["high"]) == (
+        above_low,
+        text(Decimal(below_low)),
+        text(Decimal(below_high)),
+    )
+    assert Decimal(future["above"]["low"]) > Decimal(high) and Decimal(future["below"]["high"]) < Decimal(low)
+
+
 def test_an_engine_check_that_stops_a_changed_copy_counts_as_unknown(tmp_path):
     data = wave(12)
     body = record(tmp_path, _pack(), data, starting_cash=ROUNDING_CASH, costs=ROUNDING_COSTS)
     result = diagnose(tmp_path, body, data)
     assert (result["status"], result["causality"]) == ("checked", "incomplete")
     assert (result["future"]["runs"], result["future"]["unknown"]) == (32, 1)
+    assert result["future"]["could_not_run"] == {**NONE_COULD_NOT_RUN, "engine_check": 1}
 
 
-def test_a_copy_whose_fills_do_not_reconcile_counts_as_unknown(tmp_path, monkeypatch):
+def test_a_copy_whose_fills_stop_reconciling_at_or_after_the_changed_bar_counts_as_unknown(tmp_path, monkeypatch):
     execute = Backtester._execute_pending
     step = Backtester.step_bar
 
@@ -382,7 +454,67 @@ def test_a_copy_whose_fills_do_not_reconcile_counts_as_unknown(tmp_path, monkeyp
     monkeypatch.setattr(causality, "_trace", watched)
     result = diagnose(tmp_path, body, data)
     assert unreconciled and set(unreconciled) == {"Experiment fills do not reconcile with the ledger."}
-    assert result["future"]["unknown"] == len(unreconciled) and result["causality"] == "violation"
+    unknown = result["future"]["unknown"]
+    assert result["future"]["could_not_run"] == {**NONE_COULD_NOT_RUN, "ledger": unknown}
+    assert 0 < unknown <= len(unreconciled)
+    # The read of the next bar's volume also changes earlier fees, which the copy below shows.
+    assert result["causality"] == "violation" and result["future"]["first"]["group"] == "fill"
+
+
+TOP = Decimal(150)  # above every close of wave(40), below every price of the copy above it
+
+
+def overspends_or_misreports(kind):
+    """A buy whose next bar closes above 150 spends more than the cash, or reports a fee it did not charge."""
+    execute = Backtester._execute_pending
+
+    def planted(self, pending, ledger, candle_open):
+        price = execute(self, pending, ledger, candle_open)
+        later = self.candles[self.at + 1] if self.at + 1 < len(self.candles) else None
+        if pending.side == "buy" and ledger.last_fill_qty and later is not None and later.close > TOP:
+            if kind == "engine_check":
+                ledger.cash -= ledger.cash + 1
+            else:
+                ledger.last_fill_fee += 1
+        return price
+
+    return planted
+
+
+def remembers_the_step(monkeypatch):
+    step = Backtester.step_bar
+
+    def remembers(self, t, target, ledger, state):
+        self.at = t
+        return step(self, t, target, ledger, state)
+
+    monkeypatch.setattr(Backtester, "step_bar", remembers)
+
+
+@pytest.mark.parametrize("cause", ["engine_check", "ledger"])
+def test_a_copy_that_stops_before_the_changed_bar_is_a_violation(tmp_path, monkeypatch, cause):
+    remembers_the_step(monkeypatch)
+    monkeypatch.setattr(Backtester, "_execute_pending", overspends_or_misreports(cause))
+    data = wave(40)
+    result = diagnose(tmp_path, spot(tmp_path, data), data)
+    first = result["future"]["first"]
+    assert result["causality"] == "violation" and result["future"]["state"] == "violation"
+    assert (first["group"], first["mutation"], first["boundary"]) == (cause, "above", first["index"] + 1)
+    assert result["future"]["could_not_run"][cause] == 0
+
+
+@pytest.mark.parametrize("cause", ["engine_check", "ledger"])
+def test_a_corrected_copy_that_stops_before_the_corrected_candle_is_a_violation(tmp_path, monkeypatch, cause):
+    data = wave(40)
+    body = spot(tmp_path, data)
+    bought = next(t for t, row in enumerate(body["sequence"]) if any(f["side"] == "buy" for f in row["fills"]))
+    remembers_the_step(monkeypatch)
+    monkeypatch.setattr(Backtester, "_execute_pending", overspends_or_misreports(cause))
+    corrected = dict(data["candles"][bought + 1], close="200", high="202")
+    result = diagnose(tmp_path, body, data, correction=corrected)
+    correction = result["correction"]
+    assert (correction["state"], correction["stopped"]) == ("violation", {"index": bought, "cause": cause})
+    assert correction["before"] is correction["after"] is None and result["causality"] == "violation"
 
 
 def test_an_assertion_raised_outside_the_engine_is_not_hidden(tmp_path, monkeypatch):
@@ -419,6 +551,8 @@ def test_reruns_that_cannot_run_never_read_as_no_violation(tmp_path, monkeypatch
     result = diagnose(tmp_path, spot(tmp_path, data), data)
     future = result["future"]
     assert (future["above"], future["below"], future["runs"], future["unknown"]) == (None, None, 39, 78)
+    assert future["could_not_run"] == {**NONE_COULD_NOT_RUN, "no_price_beyond_input": 78}
+    assert result["correction"]["stopped"] == {"index": None, "cause": "no_price_beyond_input"}
     assert (result["causality"], result["coverage"]) == ("incomplete", "every_step")
     assert future["state"] == "stable" and result["correction"]["state"] == "unknown"
 

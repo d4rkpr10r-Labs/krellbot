@@ -6,7 +6,9 @@ loop on changed copies of the input and compares each step with the original run
 
 * Future: for each boundary, the later bars move above every price in the input, then below every price,
   then they are removed. Above and below, the later bars alternate between two prices: above, a rising bar
-  first, then a falling one; below, a falling bar first. A step before the boundary must not change.
+  first, then a falling one; below, a falling bar first. The bars above are wide, from a hair over the input's
+  highest price to twice it; the bars below are narrow, a hair apart under half its lowest price. A step
+  before the boundary must not change.
 * Correction: one candle is replaced, keeping its time. A step before it must not change. Steps from it on
   show how far one corrected candle reaches.
 * Warm-up: the earliest bars are removed. Steps both runs have ready are compared.
@@ -17,16 +19,20 @@ bar. An earlier indicator that moved while every decision held read a later bar 
 decision. Changes at or after a corrected candle, and changes after removing warm-up history, are
 sensitivity. Too little comparable history is unknown.
 
+A rerun that stops before the changed bar, on the engine's own check or on fills that do not reconcile with
+the ledger, is a violation too: an honest copy runs exactly as the original until then. One that stops at or
+after it could not run, as does one with no price beyond the input or numbers the verifier refuses.
+
 The verdict is ``violation`` when any rerun changed an earlier decision, whatever else could not run. It is
-``incomplete`` when no rerun did but a planned rerun could not run (no price beyond the input, the verifier
-refused the changed numbers, the engine stopped on its own check, the fills did not reconcile with the ledger)
-or the correction had nothing earlier to compare. It is ``unknown`` when no rerun gave evidence, and
-``no_violation_found`` otherwise. ``coverage`` beside it says whether every boundary was checked or a sample.
+``incomplete`` when no rerun did but a planned rerun could not run or the correction had nothing earlier to
+compare. It is ``unknown`` when no rerun gave evidence, and ``no_violation_found`` otherwise. ``coverage``
+beside it says whether every boundary was checked or a sample.
 
 Blind spots: a read that only changes for later prices or volumes inside the input's range, such as a band
-between two input prices; a read of a later bar's wicks, of a later bar that opens and closes at one price,
-or of two later bars in a row that both rise or both fall, since every changed bar is a plain rising or
-falling bar and the copies alternate; and the order of prices inside a bar.
+between two input prices; a read of a later bar's wicks, of a later bar at one price (its open equals its
+close, or its high its low), of its size beyond what the wide and narrow copies reach (range, body, high to
+low ratio), or of two later bars in a row that both rise or both fall, since every changed bar is a plain
+rising or falling bar and the copies alternate; and the order of prices inside a bar.
 
 Everything runs in the manifest's fixed Decimal settings. Nothing is written to the home, the experiment
 and its input are not changed, and no network is used. Each rerun counts its bars times the verifier's units
@@ -40,18 +46,21 @@ bars and one boundary, the last bar.
 from __future__ import annotations
 
 import math
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, DecimalException, InvalidOperation, localcontext
+from decimal import ROUND_CEILING, ROUND_FLOOR, Context, Decimal, DecimalException, localcontext
+from functools import partial
 
 from krellbot.application.experiment_verifier import (
     _UNRECONCILED,
     MAX_SPOT_WORK,
     ExperimentRefused,
     _candles,
+    _settings,
     _simulate,
     _units,
     verify,
 )
 from krellbot.backtest.engine import Backtester
+from krellbot.backtest.trades import record_legs
 from krellbot.pack import evaluate
 from krellbot.research import experiment_manifest as manifest
 
@@ -63,16 +72,28 @@ _GROUPS = ("decision", "fill", "quantity", "cash", "order")
 # The largest whole price and the smallest price an attachment can hold.
 _MOST = Decimal(9999999999999999)
 _LEAST = Decimal("1E-16")
+# Exact for any two attachment prices, whose digits the manifest's 28 would round.
+_WIDE = Context(prec=64)
+# Why a planned rerun could not run.
+_CAUSES = ("no_price_beyond_input", "numbers_refused", "engine_check", "ledger")
 
 
 class _Decisions(Backtester):
-    """Main's loop, unchanged. After each bar it keeps the order queued for the next bar and the resting stop."""
+    """Main's loop, unchanged. After each bar it keeps the order queued for the next bar and the resting stop. It
+    also keeps the step it is on and its records, to find where a rerun that stopped did so."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, built, **kwargs):
         super().__init__(*args, **kwargs)
         self.orders = []
+        self.stepping = self.records = None
+        built.append(self)
+
+    def run(self):
+        self.records = super().run()
+        return self.records
 
     def step_bar(self, t, target, ledger, state):
+        self.stepping = t
         legs = super().step_bar(t, target, ledger, state)
         # The queued price is the next open by design. The side and the stop are what this close decided.
         self.orders.append((None if state.pending is None else state.pending.side, state.stop_price))
@@ -86,8 +107,10 @@ def _indicators(pack, candles):
     return list(zip(*series)) if series else [()] * len(candles)
 
 
-def _trace(pack, candles, cash, costs):
-    steps, engine = _simulate(pack, candles, cash, costs, runner=_Decisions)
+def _trace(pack, candles, cash, costs, built=None):
+    """Each step's decision and indicators. ``built`` collects the loop the run builds."""
+    built = [] if built is None else built
+    steps, engine = _simulate(pack, candles, cash, costs, runner=partial(_Decisions, built=built))
     decisions = [
         (
             (status, target.reason, target.stop_price),
@@ -143,28 +166,35 @@ def _state(result):
     return "indicator_read_later_bar" if result["changed_indicators"] else "stable"
 
 
-def _between(low, high):
-    """The roundest price an attachment holds strictly between two prices, or None."""
-    middle = (low + high) / 2
-    for places in range(17):
-        try:
-            price = middle.quantize(Decimal(1).scaleb(-places), ROUND_CEILING)
-        except InvalidOperation:
-            return None
-        if low < price < high:
-            return price
+def _between(low, high, upper=False):
+    """A price an attachment holds strictly between two prices, or None when there is none.
+
+    It lies a hair above ``low``, or below ``high`` when ``upper``, or nearer when the room is smaller. A hair is
+    the price's 13th significant digit and at least the 16th decimal: small beside the price, yet floats, which
+    the evaluator's conditions compare, still tell the two prices apart.
+    """
+    near = high if upper else low
+    with localcontext(_WIDE):
+        step = max(Decimal(1).scaleb(near.adjusted() - 12), _LEAST)
+        while step >= _LEAST:
+            whole = (near / step).to_integral_value(ROUND_CEILING if upper else ROUND_FLOOR)
+            price = (whole - 1 if upper else whole + 1) * step
+            if low < price < high:
+                return price
+            step = step.scaleb(-1)
     return None
 
 
 def _levels(candles):
     """The two prices and the volume of the copy above and of the copy below the input, as text.
 
-    Above: ``high`` is twice the input's highest price, at most 9999999999999999, the largest whole price an
-    attachment holds, and ``low`` lies between the input's highest price and ``high``. The copy is None when the
-    input reaches that price. Below: ``high`` is half the input's lowest price, rounded down to 16 decimal places,
-    and ``low`` lies between zero and ``high``. The copy is None when that half rounds to zero. ``low`` is
-    ``high`` when no price lies between. The volume above is above every volume in the input, at most
-    9999999999999999, so it is not above an input volume that large. The volume below is zero.
+    The copy above is wide: ``high`` is twice the input's highest price, at most 9999999999999999, the largest
+    whole price an attachment holds, and ``low`` is a hair over the input's highest price. It is None when the
+    input reaches that largest whole price. The copy below is narrow: ``high`` is half the input's lowest price,
+    rounded down to a whole number when it is at least 1 and to 16 decimal places otherwise, and ``low`` is a hair
+    under it. It is None when that half rounds to zero. ``low`` is ``high`` when no price lies between. The volume
+    above is above every volume in the input, at most 9999999999999999, so it is not above an input volume that
+    large. The volume below is zero.
     """
     top, bottom = max(c.high for c in candles), min(c.low for c in candles)
     roof = (top * 2).to_integral_value(ROUND_CEILING)
@@ -173,15 +203,18 @@ def _levels(candles):
     half = bottom / 2
     floor = half.quantize(_LEAST, ROUND_FLOOR) if half < 1 else half.to_integral_value(ROUND_FLOOR)
     loud = min((max(c.volume for c in candles) * 2 + 1).to_integral_value(ROUND_CEILING), _MOST)
-    levels = []
-    for low, high, volume in ((top, roof, loud), (Decimal(0), floor, Decimal(0))):
-        if not high:
-            levels.append(None)
-            continue
-        inner = _between(low, high)
-        prices = (high if inner is None else inner, high, volume)
-        levels.append(dict(zip(("low", "high", "volume"), map(manifest.amount, prices))))
-    return levels[0], levels[1]
+    above = below = None
+    if roof is not None:
+        inner = _between(top, roof)
+        above = _level(roof if inner is None else inner, roof, loud)
+    if floor:
+        inner = _between(Decimal(0), floor, upper=True)
+        below = _level(floor if inner is None else inner, floor, Decimal(0))
+    return above, below
+
+
+def _level(low, high, volume):
+    return {"low": manifest.amount(low), "high": manifest.amount(high), "volume": manifest.amount(volume)}
 
 
 def _flat(row, price, volume):
@@ -226,37 +259,70 @@ def _engine_stopped(error):
     return last.tb_frame.f_globals.get("__name__") == Backtester.__module__
 
 
+def _unreconciled_at(records, cash, costs):
+    """The first step whose fills do not reproduce the ledger, as the verifier's check meets it, or None."""
+
+    def reconciles(count):
+        return record_legs(records[:count], starting_cash=Decimal(cash), **_settings(costs)) is not None
+
+    if records is None or reconciles(len(records)):
+        return None
+    # The check stops at the first step that fails, so a longer prefix fails whenever a shorter one does.
+    low, high = 0, len(records) - 1
+    while low < high:
+        middle = (low + high) // 2
+        low, high = (middle + 1, high) if reconciles(middle + 1) else (low, middle)
+    return low
+
+
 def _rerun(pack, candles, cash, costs):
-    """Main's loop on a changed copy, or None when it cannot be compared: the verifier refuses its numbers, the
-    engine stops on its own check (as main's engine can when it rounds a changed copy's cash below zero), or the
-    copy's fills do not reconcile with its ledger. Any other error is raised."""
+    """Main's loop on a changed copy: ``(trace, None)``, or ``(None, (cause, step))`` when it could not finish.
+
+    A refusal of the copy's numbers has no step. When the engine stops on its own check, as main's engine can
+    when it rounds a changed copy's cash below zero, the step is the one it was on. When the copy's fills do not
+    reconcile with its ledger, it is the first step whose fills do not reproduce it. Any other error is raised,
+    and so is a stop whose step cannot be found.
+    """
+    built = []
     try:
-        return _trace(pack, candles, cash, costs)
+        return _trace(pack, candles, cash, costs, built), None
     except ExperimentRefused:
-        return None
+        return None, ("numbers_refused", None)
     except AssertionError as error:
-        if not _engine_stopped(error):
+        step = built[0].stepping if built and _engine_stopped(error) else None
+        if step is None:
             raise
-        return None
+        return None, ("engine_check", step)
     except ValueError as error:
-        if error.args != (_UNRECONCILED,):
+        step = _unreconciled_at(built[0].records, cash, costs) if built and error.args == (_UNRECONCILED,) else None
+        if step is None:
             raise
-        return None
+        return None, ("ledger", step)
 
 
 def _future(pack, data, original, boundaries, levels, cash, costs):
     above, below = levels
     runs = unknown = changed = moved = 0
     first = first_indicator = None
+    causes = dict.fromkeys(_CAUSES, 0)
     for b in boundaries:
         for mutation, level in (("above", above), ("below", below), ("removed", None)):
-            trace = None
+            trace, stop = None, ("no_price_beyond_input", None)
             if mutation == "removed" or level is not None:
                 later = [] if level is None else _alternating(data["candles"][b:], level, mutation == "above")
                 rows = data["candles"][:b] + later
-                trace = _rerun(pack, _candles(pack, {**data, "candles": rows}), cash, costs)
-            if trace is None:
-                unknown += 1
+                trace, stop = _rerun(pack, _candles(pack, {**data, "candles": rows}), cash, costs)
+            if stop is not None:
+                cause, step = stop
+                if step is None or step >= b:
+                    unknown += 1
+                    causes[cause] += 1
+                    continue
+                # An honest copy runs exactly as the original until the boundary: this one read a later bar.
+                runs += 1
+                changed += 1
+                if first is None or step < first["index"]:
+                    first = {"index": step, "group": cause, "boundary": b, "mutation": mutation}
                 continue
             runs += 1
             # Removing the later bars leaves the last kept bar no bar to queue an order for.
@@ -284,6 +350,7 @@ def _future(pack, data, original, boundaries, levels, cash, costs):
         "below": below,
         "runs": runs,
         "unknown": unknown,
+        "could_not_run": causes,
         "changed_runs": changed,
         "first": first,
         "indicator_only_runs": moved,
@@ -309,15 +376,21 @@ def _correction(pack, data, candles, original, correction, levels, cash, costs):
             raise ValueError("Choose a candle of the experiment's input to correct.")
     if correction is None:
         empty = dict.fromkeys(("index", "candle", "sha256", "before", "after"))
-        return {**empty, "synthetic": True, "state": "unknown"}
+        stopped = {"index": None, "cause": "no_price_beyond_input"}
+        return {**empty, "synthetic": True, "stopped": stopped, "state": "unknown"}
     rows = list(data["candles"])
     rows[index] = correction
     corrected = {**data, "candles": rows}
     revised = _candles(pack, corrected)
     if revised[index] == candles[index]:
         raise ValueError("The correction must change a value.")
-    trace = _rerun(pack, revised, cash, costs)
+    trace, stop = _rerun(pack, revised, cash, costs)
     before = None if trace is None else _compare(original, trace, 0, index)
+    if stop is None:
+        state = _state(before)
+    else:
+        # Stopping before the corrected candle shows an earlier step read it.
+        state = "violation" if stop[1] is not None and stop[1] < index else "unknown"
     return {
         "index": index,
         "candle": dict(correction),
@@ -325,7 +398,8 @@ def _correction(pack, data, candles, original, correction, levels, cash, costs):
         "sha256": manifest.digest(corrected),
         "before": before,
         "after": None if trace is None else _compare(original, trace, index, n),
-        "state": _state(before),
+        "stopped": None if stop is None else {"index": stop[1], "cause": stop[0]},
+        "state": state,
     }
 
 
@@ -382,7 +456,8 @@ def diagnose(home, body, data, *, drop=None, correction=None):
 
     ``drop`` is how many of the earliest bars the warm-up check removes: a tenth of the input by default, at
     least one. ``correction`` is one candle of the input with new values and the same time. By default the
-    middle candle becomes a flat bar at the higher price of the copy above the input.
+    middle candle becomes a flat bar at the higher price of the copy above the input, or of the copy below it when
+    there is no copy above.
 
     Returns the verifier's own result, unchanged, when the experiment does not verify or the home refuses it.
     Otherwise returns ``checked`` with the verdict (``causality``), the boundaries' ``coverage`` beside it, and

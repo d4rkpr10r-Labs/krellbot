@@ -144,16 +144,21 @@ def _holdout(home, pack, data, candles, declared):
     return {"from_ms": lock.holdout_from_ms, "to_ms": lock.holdout_to_ms, "lock_sha256": lock.lock_sha256}
 
 
-def _simulate(pack, candles, cash, costs, runner=Backtester):
-    """Main's research loop on these candles. Returns each bar's record, target, legs and status, and the runner.
-
-    ``runner`` is `Backtester` or a subclass that only observes the loop.
-    """
+def _settings(costs):
+    """The cost settings a research run passes to the loop and to its fill legs."""
     mult = float(costs["slippage_mult"])
     if Decimal(str(mult)) != Decimal(costs["slippage_mult"]):
         # A research run passes the multiplier as a float. Record only one it keeps exactly.
         raise ValueError("Invalid spot settings.")
-    settings = {"fee_bps": costs["fee_bps"], "slippage_bps": costs["slippage_bps"], "slippage_mult": mult}
+    return {"fee_bps": costs["fee_bps"], "slippage_bps": costs["slippage_bps"], "slippage_mult": mult}
+
+
+def _simulate(pack, candles, cash, costs, runner=Backtester):
+    """Main's research loop on these candles. Returns each bar's record, target, legs and status, and the runner.
+
+    ``runner`` is `Backtester`, or builds a subclass of it that only observes the loop.
+    """
+    settings = _settings(costs)
     runners = []
 
     def evaluate(stripped):
