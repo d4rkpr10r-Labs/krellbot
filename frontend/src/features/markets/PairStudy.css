@@ -1,11 +1,45 @@
-.pair-study { overflow-wrap: anywhere; }
+/* Compare two venues · KRELL-SIGNAL-20261010 */
+.market-panel.pair-study { padding-block: var(--space-2); }
+.pair-study h2 > button { width: 100%; justify-content: flex-start; }
 .pair-study input { max-width: 100%; }
+.pair-study-body:not([hidden]),
+.pair-study-pair,
+.pair-study-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  min-width: 0;
+}
+.pair-study-body { padding-bottom: var(--space-3); }
+.pair-study-body > :is(p, h3) { margin: 0; }
+.pair-study-pair,
+.pair-study-result {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-4);
+}
+.pair-study-body > button,
+.pair-study-pair > button { justify-self: start; }
 .pair-study-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
-  gap: 1.25rem;
+  gap: var(--space-5);
 }
-.pair-study-grid section { min-width: 0; }
-.pair-study-grid dt { font-weight: var(--font-weight-title); }
-.pair-study-grid dd { margin: 0 0 .65rem; white-space: pre-wrap; }
-.pair-study-grid p { font-variant-numeric: tabular-nums; }
+.pair-study-grid > * { min-width: 0; }
+.pair-study-grid :is(h3, h4, p, dl) { margin: 0 0 var(--space-2); }
+.pair-study-grid h4,
+.pair-study-confirm h4 { font-size: var(--font-size-sm); font-weight: var(--font-weight-title); }
+.pair-study-grid dt { color: var(--text-secondary); font-size: var(--font-size-sm); font-weight: var(--font-weight-label); }
+.pair-study-grid dd { margin: 0 0 var(--space-3); white-space: pre-wrap; }
+.pair-study-grid p,
+.pair-study-result h3 { font-variant-numeric: tabular-nums; }
+.pair-study-pair .market-caution :is(p, ul) { margin: 0; }
+/* A callout inside the panel: a coloured rule on the left, not a box. */
+.pair-study-confirm {
+  display: grid;
+  gap: var(--space-3);
+  padding-inline-start: var(--space-3);
+  border-inline-start: 2px solid var(--accent);
+}
+.pair-study-confirm :is(h4, p) { margin: 0; }
+.pair-study-form { align-items: end; }
+.pair-study [aria-disabled="true"] { cursor: progress; }
