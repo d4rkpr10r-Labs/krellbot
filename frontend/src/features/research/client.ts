@@ -369,6 +369,73 @@ export type RevisionComparisonRead =
   | { status: "refused"; reason: string }
   | { status: "busy" | "missing" | "unreadable" };
 
+/** The newest recorded book a depth check may use was recorded at most this long before the bar's open. */
+export const RECORDED_DEPTH_MAX_AGE_MS = 15000;
+
+/** One level a recorded depth check took: the book's price, and the part of the order it filled there with its fee. */
+export type RecordedDepthLeg = { price: string; quantity: string; fee: string };
+
+/**
+ * `GET /api/v1/jobs/{id}/recorded-depth/{bar_ts}` (M-03b, ADR 0715): the
+ * first fill a backtest recorded on one bar, walked against the newest order
+ * book this workstation recorded at or before that bar's open, at most
+ * `RECORDED_DEPTH_MAX_AGE_MS` earlier, on the run's exact venue and pair. One
+ * isolated order against one recorded book: nothing is written, and it is
+ * never evidence of a real fill. Amounts are exact decimal text.
+ */
+export type RecordedDepth = {
+  job_id: string;
+  bar_ts: number;
+  venue: string;
+  pair: string;
+  /** The run's own fee rate, in basis points. */
+  fee_bps: number;
+  run_id: string;
+  receipt_canonical_sha256: string;
+  /** The fill the run recorded, as its fills record states it. */
+  order: { side: "buy" | "sell"; quantity: string; price: string };
+  /** A stop later on the same bar, which is never checked. */
+  stop_excluded: boolean;
+  /** `unknown`: `reason` says why, and nothing was walked. */
+  status: "compared" | "unknown";
+  reason: string | null;
+  /**
+   * The book used, or for `stale` the newest one, which was too old. Only a
+   * book that was used says whether the recorder cut it to its best 50
+   * levels (`truncated`) and has a digest.
+   */
+  book: {
+    sequence: number;
+    observed_ms: number;
+    age_ms: number;
+    truncated: boolean | null;
+    book_sha256: string | null;
+  } | null;
+  fill: {
+    status: "filled" | "partial" | "unfilled";
+    requested: string;
+    filled: string;
+    remaining: string;
+    unfilled_because: "end_of_recorded_depth" | null;
+    fee: string;
+    notional: string;
+    legs: RecordedDepthLeg[];
+  } | null;
+  /** The volume the order left on the side of the book it took. */
+  unused: string | null;
+};
+
+/**
+ * What a recorded depth read found. `refused`: this bar's fill cannot be
+ * checked (409, with the reason's code). `missing`: no such job (404).
+ * `unreadable`: the body is not a check of the bar asked for, or its amounts
+ * do not add up.
+ */
+export type RecordedDepthRead =
+  | { status: "loaded"; depth: RecordedDepth }
+  | { status: "refused"; reason: string }
+  | { status: "missing" | "unreadable" };
+
 /**
  * `GET /api/v1/jobs/{id}/label`: whether the run is development or a
  * recorded confirmation (M29.7), derived by the server from the run record.
@@ -510,6 +577,13 @@ export type ResearchClient = {
    * any other failed read.
    */
   getRevisionComparison?(jobId: string, signal?: AbortSignal): Promise<RevisionComparisonRead>;
+  /**
+   * One bar's first fill beside the order book recorded at that bar's open
+   * (M-03b), read only on request. Says why there is none rather than
+   * `null`; `signal` drops a read that is no longer wanted. Throws for any
+   * other failed read.
+   */
+  getRecordedDepth?(jobId: string, barTs: number, signal?: AbortSignal): Promise<RecordedDepthRead>;
   /** `null` when the job has no analytics side-car (404) or it is malformed. */
   getAnalytics?(jobId: string): Promise<ResearchAnalytics | null>;
   /** `null` when the job has no run record to label yet (404) or the body is malformed. */
@@ -3129,6 +3203,180 @@ function readComparisonColumn(raw: unknown): RevisionComparisonColumn | null {
   return obj as RevisionComparisonColumn;
 }
 
+const PLAIN_AMOUNT = /^\d+(\.\d+)?$/;
+
+/** A plain decimal as a whole number of 10^-places, so sums and products stay exact. */
+function scaledAmount(text: string, places: number): bigint {
+  const [whole, fraction = ""] = text.split(".");
+  return BigInt(whole + fraction.padEnd(places, "0"));
+}
+
+function readDepthBook(raw: unknown, barTs: number, used: boolean): RecordedDepth["book"] {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const { sequence, observed_ms: observedMs, age_ms: ageMs, truncated, book_sha256: digest } = raw;
+  const whole = (value: unknown, low: number): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= low;
+  if (!whole(sequence, 1) || !whole(observedMs, 0) || !whole(ageMs, 0) || observedMs + ageMs !== barTs) {
+    return null;
+  }
+  if (!used) {
+    // Only a book too old to use is named without being used.
+    return ageMs > RECORDED_DEPTH_MAX_AGE_MS
+      ? { sequence, observed_ms: observedMs, age_ms: ageMs, truncated: null, book_sha256: null }
+      : null;
+  }
+  return ageMs <= RECORDED_DEPTH_MAX_AGE_MS &&
+    typeof truncated === "boolean" &&
+    typeof digest === "string" &&
+    SHA256_HEX.test(digest)
+    ? { sequence, observed_ms: observedMs, age_ms: ageMs, truncated, book_sha256: digest }
+    : null;
+}
+
+/**
+ * The fill a recorded depth check walked, or `null` unless its amounts follow
+ * exactly from the order at the run's fee rate: best price first, every
+ * level's fee at that rate with no rounding, and the parts adding up to the
+ * order. Nothing is rounded here; the text shown is the text served.
+ */
+function readDepthFill(
+  raw: unknown,
+  order: RecordedDepth["order"],
+  feeBps: number,
+  unused: string,
+): RecordedDepth["fill"] {
+  if (!isRecord(raw) || !Array.isArray(raw.legs)) {
+    return null;
+  }
+  const { status, requested, filled, remaining, unfilled_because: because, fee, notional } = raw;
+  const legs: RecordedDepthLeg[] = [];
+  for (const leg of raw.legs as unknown[]) {
+    if (!isRecord(leg) || ![leg.price, leg.quantity, leg.fee].every((v) => typeof v === "string" && PLAIN_AMOUNT.test(v))) {
+      return null;
+    }
+    legs.push({ price: leg.price as string, quantity: leg.quantity as string, fee: leg.fee as string });
+  }
+  const texts = [requested, filled, remaining, fee, notional, unused, order.quantity];
+  if (!texts.every((v): v is string => typeof v === "string" && PLAIN_AMOUNT.test(v))) {
+    return null;
+  }
+  const all = [...(texts as string[]), ...legs.flatMap((leg) => [leg.price, leg.quantity, leg.fee])];
+  const places = Math.max(...all.map((text) => text.split(".")[1]?.length ?? 0));
+  const exact = (text: string): bigint => scaledAmount(text, places);
+  const scale = 10n ** BigInt(places);
+  const buy = order.side === "buy";
+  let size = 0n;
+  let fees = 0n;
+  let value = 0n;
+  let previous: bigint | null = null;
+  for (const leg of legs) {
+    const [price, quantity, cost] = [exact(leg.price), exact(leg.quantity), exact(leg.fee)];
+    if (
+      price === 0n ||
+      quantity === 0n ||
+      (previous !== null && (buy ? price <= previous : price >= previous)) ||
+      cost * scale * 10000n !== price * quantity * BigInt(feeBps)
+    ) {
+      return null;
+    }
+    previous = price;
+    size += quantity;
+    fees += cost;
+    value += price * quantity;
+  }
+  const [asked, got, left] = [exact(requested as string), exact(filled as string), exact(remaining as string)];
+  const consistent =
+    asked === exact(order.quantity) &&
+    got + left === asked &&
+    size === got &&
+    fees === exact(fee as string) &&
+    value === exact(notional as string) * scale &&
+    status === (got === 0n ? "unfilled" : left === 0n ? "filled" : "partial") &&
+    because === (left === 0n ? null : "end_of_recorded_depth");
+  return consistent
+    ? {
+        status: status as "filled" | "partial" | "unfilled",
+        requested: requested as string,
+        filled: filled as string,
+        remaining: remaining as string,
+        unfilled_because: because as "end_of_recorded_depth" | null,
+        fee: fee as string,
+        notional: notional as string,
+        legs,
+      }
+    : null;
+}
+
+/**
+ * A recorded depth check of `barTs` in `jobId`, or `null`. A body for
+ * another job or bar, wrong-typed, or whose fill does not add up reads
+ * `null`: nothing is shown rather than a guessed figure.
+ */
+export function readRecordedDepth(raw: unknown, jobId: string, barTs: number): RecordedDepth | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const { job_id: job, bar_ts: at, venue, pair, fee_bps: feeBps, run_id: runId, order, stop_excluded: stopExcluded } = raw;
+  const receipt = raw.receipt_canonical_sha256;
+  if (
+    job !== jobId ||
+    at !== barTs ||
+    typeof venue !== "string" ||
+    venue === "" ||
+    typeof pair !== "string" ||
+    pair === "" ||
+    typeof feeBps !== "number" ||
+    !Number.isSafeInteger(feeBps) ||
+    feeBps < 0 ||
+    feeBps > 10000 ||
+    typeof runId !== "string" ||
+    !SHA256_HEX.test(runId) ||
+    typeof receipt !== "string" ||
+    !SHA256_HEX.test(receipt) ||
+    typeof stopExcluded !== "boolean" ||
+    !isRecord(order) ||
+    (order.side !== "buy" && order.side !== "sell") ||
+    typeof order.quantity !== "string" ||
+    !PLAIN_AMOUNT.test(order.quantity) ||
+    typeof order.price !== "string" ||
+    !PLAIN_AMOUNT.test(order.price)
+  ) {
+    return null;
+  }
+  const shown = {
+    job_id: jobId,
+    bar_ts: barTs,
+    venue,
+    pair,
+    fee_bps: feeBps,
+    run_id: runId,
+    receipt_canonical_sha256: receipt,
+    order: { side: order.side, quantity: order.quantity, price: order.price } as RecordedDepth["order"],
+    stop_excluded: stopExcluded,
+  };
+  if (raw.status === "unknown") {
+    const { reason, book } = raw;
+    if (typeof reason !== "string" || reason === "" || raw.fill !== null || raw.unused !== null) {
+      return null;
+    }
+    const named = reason === "stale" ? readDepthBook(book, barTs, false) : null;
+    if ((reason === "stale") !== (named !== null) || (named === null && book !== null)) {
+      return null;
+    }
+    return { ...shown, status: "unknown", reason, book: named, fill: null, unused: null };
+  }
+  if (raw.status !== "compared" || raw.reason !== null || typeof raw.unused !== "string") {
+    return null;
+  }
+  const book = readDepthBook(raw.book, barTs, true);
+  const fill = readDepthFill(raw.fill, shown.order, feeBps, raw.unused);
+  return book === null || fill === null
+    ? null
+    : { ...shown, status: "compared", reason: null, book, fill, unused: raw.unused };
+}
+
 /**
  * Validate a revision comparison body (V-09) for `jobId`. Anything missing,
  * wrong-typed, naming another job, or with the open result not first or a
@@ -3531,6 +3779,40 @@ async function getRevisionComparison(jobId: string, signal?: AbortSignal): Promi
   });
 }
 
+/**
+ * `GET /api/v1/jobs/{id}/recorded-depth/{bar_ts}` (M-03b). A 409 says why
+ * this bar's fill cannot be checked; `signal` drops a read that is no longer
+ * wanted. A check reads the job's own records and a few rows of the capture
+ * archive, so the short reads' deadline holds. Any other error status throws
+ * `ResearchReadFailed`, as `getJson` does.
+ */
+async function getRecordedDepth(jobId: string, barTs: number, signal?: AbortSignal): Promise<RecordedDepthRead> {
+  return readWithin(READ_DEADLINE_MS, signal, async (fetchSignal, deadline) => {
+    const response = (await Promise.race([
+      fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/recorded-depth/${barTs}`, {
+        method: "GET",
+        credentials: "include",
+        headers: { "X-Krellbot-CSRF": getCsrf() },
+        signal: fetchSignal,
+      }),
+      deadline,
+    ])) as Response;
+    if (response.status === 404) {
+      return { status: "missing" };
+    }
+    if (response.status === 409) {
+      const body = readObject(await Promise.race([response.json(), deadline]).catch(() => null));
+      const reason = body?.code === "depth_comparison_unavailable" ? body.reason : null;
+      return typeof reason === "string" && reason !== "" ? { status: "refused", reason } : { status: "unreadable" };
+    }
+    if (!response.ok) {
+      throw new ResearchReadFailed(response.status, null);
+    }
+    const depth = readRecordedDepth(await Promise.race([response.json(), deadline]), jobId, barTs);
+    return depth === null ? { status: "unreadable" } : { status: "loaded", depth };
+  });
+}
+
 export function createHttpClient(): ResearchClient {
   return {
     async submitRun(request: RunRequest): Promise<ResearchJobSummary> {
@@ -3652,6 +3934,7 @@ export function createHttpClient(): ResearchClient {
     },
     getTimedEquity,
     getRevisionComparison,
+    getRecordedDepth,
     async getAnalytics(jobId: string): Promise<ResearchAnalytics | null> {
       const raw = await getJson(
         `/api/v1/jobs/${encodeURIComponent(jobId)}/analytics`,

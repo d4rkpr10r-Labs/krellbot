@@ -273,6 +273,41 @@ changes a paper wallet, run or order.
 For a bid and an offer that rest through later books, see [Replay two-sided
 quotes](maker-replay.md). That replay needs consecutive recorded books.
 
+### Check a Research fill against recorded depth
+
+In **Jobs**, open a saved Research backtest and select a bar with a
+simulated fill under **Trace**. Under the bar's fills, choose **Check
+recorded depth**. The check walks the first fill the run recorded on that
+bar against the newest book this workstation recorded for exactly the
+run's venue and pair at or before the bar opened, at most 15 seconds
+earlier. A book recorded after the open is never used, so record the pair
+before the bars you want to check.
+
+The result names the market and the book used. It says how much of the
+order would have filled, how much would not and why, its value at the
+book's prices, the fee at the run's own rate with no rounding, and the
+volume left on the side the order took. Only recorded levels count, and a
+book the recorder cut to its best 50 levels says so.
+
+The outcome is unknown, with the reason, when the bar's first fill is a
+stop, whose time inside the bar is unknown. It is also unknown when no
+book was recorded by the open or the newest is more than 15 seconds old,
+when the recording has a gap or a failed read at the open, and when the
+recordings around that book are out of time order, as after a clock
+change. Only the 64 recordings on each side of that book are checked, so
+a clock step further away, or a clock that was wrong all along, is not
+seen. A stop later on the same bar is not checked.
+
+A bar is refused when the run's record, receipt or fills record does not
+check out, or when another trace row has its time. Every bar of a
+confirmation run, and every bar inside the run's declared holdout, is
+refused too. The check reads only what a backtest already saves, so
+older results can be checked too, apart from runs from before M31.7, which
+keep no costs record. It is one isolated order against one recorded book,
+with no wallet, and is not evidence of a real fill. Nothing is sent or
+saved, and the backtest, its balances and its later bars stay as they are.
+[ADR 0715](adr/0715-recorded-research-depth.md) records the choices.
+
 ### Share depth in arrival order
 
 In **Simulate against recorded depth**, turn on **Share depth in arrival

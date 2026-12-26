@@ -2154,6 +2154,27 @@ class JobManager:
 
         return comparison_history.read_side_car(self._costs_path(job_id), comparison_history.COSTS_MAX_BYTES)
 
+    def depth_side_cars(self, job_id: str) -> tuple[object | None, object | None]:
+        """``job_id``'s fills and costs side-cars as stored, for a recorded depth check (ADR 0715).
+
+        Each is read once and bounded (``comparison_history.read_side_car``)
+        from the path the job id names, and is ``None`` when it is missing,
+        damaged, over its bound, not a regular file, or a link. The caller
+        checks both against the run. The read blocks on the disk, so an
+        ``async`` caller runs it off its event loop.
+        """
+
+        from krellbot.application import comparison_history
+
+        def read(path: Path | None, max_bytes: int) -> object | None:
+            # A link is never followed here, as a home backup never follows one.
+            return None if path is None or os.path.islink(path) else comparison_history.read_side_car(path, max_bytes)
+
+        return (
+            read(self._fills_path(job_id), comparison_history.FILLS_MAX_BYTES),
+            read(self._costs_path(job_id), comparison_history.COSTS_MAX_BYTES),
+        )
+
     def analytics_for(self, job_id: str) -> dict | None:
         """Return the trade list and risk metrics side-car for ``job_id``, or ``None``.
 
