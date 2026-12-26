@@ -754,7 +754,9 @@ def project_paper_assumptions(home: Path, *, venue: str, pair: str | None = None
     if armed is None or armed.mode != "paper":
         return body
 
-    # Same read as ``run.armed_pack_dict``: the pack file the tick evaluates.
+    # The pack file alone, as ``run.armed_pack_dict`` reads it. While a numbered
+    # paper run's file can't be read, its tick follows the run's kept copy
+    # (``run.tick_rules``); here a missing or unparseable file reads as unknown.
     try:
         pack = json.loads(Path(armed.pack_path).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):

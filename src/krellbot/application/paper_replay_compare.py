@@ -6,12 +6,15 @@ then lines each bar up with the run's journal tick and names what happened:
 
   * ``match``: paper and the backtest made the same decision. When both
     traded, the paper fill price is set beside the backtest's modelled fill
-    price, as exact Decimal strings.
+    price, as exact Decimal strings. An entry both held under the same rule
+    (one of the pack's four protection locks, or no entry on a stop's bar)
+    is a match too, and keeps paper's gate.
   * ``signal_gated``: both read a signal the other side acted on, and a gate
     held one side. On paper the gate is what the tick journaled (the kill
     switch, ``entries_paused``, the license gate, the daily loss limit, an
     ``intent_refused`` or ``metadata_refusal`` code, ``entry_skipped``, or a
-    held exit); in the backtest it is its own rule of no entry on a stop bar.
+    held exit); in the backtest it is its own rule of no entry on a stop bar,
+    or the pack's entry protections.
   * ``signal_without_fill``: one side acted on the signal but no fill came of
     it (paper sent an entry the wallet did not fill, an exit sold nothing, or
     the backtest could not fund its entry).
@@ -55,6 +58,14 @@ scheduled public candle fetch both cover); any other arm reads 'venue not
 supported for replay'. ``MODEL_DIFFERENCES`` lists, from the code, every way
 the paper venue's model differs from the backtest fill model.
 
+A recurring-buy plan (spot execution plan 1.1 with a budget schedule, the
+only execution plan a paper arm runs) is never replayed: the single-entry
+replay cannot model its installments, and replaying the pack without them
+would compare another strategy. On any venue it reads ``scheduled_plan``,
+and a paged read adds ``scheduled``, the arm's own schedule receipts bar by
+bar (``scheduled_decisions.project``). A stop or bar-timing variant
+(``variant``) still refuses it as research does.
+
 Nothing is written: the config, journal, wallet, ``ops.sqlite``, datasets
 and research results are only read (files with plain reads; no SQLite store
 is opened). A live arm is never read: a market whose arm is live answers as
@@ -81,6 +92,7 @@ from krellbot.api.jobs import DATASET_CATALOG_FILENAME, JOB_STATE_SUCCEEDED
 from krellbot.application.comparison_attribution import attribute
 from krellbot.application.comparison_history import HistoryReader, attach_history
 from krellbot.application.comparison_markers import attach_markers
+from krellbot.application.comparison_refusals import UNKNOWN, RefusalQuery, list_refusals, unreadable_since
 from krellbot.application.paper import _PAPER_TAKER_BPS, _read_paper_wallet, _tick_mode, _wallet_decimal
 from krellbot.application.research import (
     SOURCE_KIND_USER_CSV,
@@ -95,12 +107,14 @@ from krellbot.data import TF_MS
 from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha256_bytes
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
+from krellbot.pack.spot_plan import recurring_plan
 from krellbot.research.holdout_locks import HoldoutLockRefusal, check_holdout_lock
 
 # Read-only imports from risk paths: the coid the tick gives an intent, its journaled codes,
-# and the paper venue's slippage.
+# the digest it records for the protection rules it checked, and the paper venue's slippage.
 from krellbot.run import OWNERSHIP_AMBIGUOUS, coid_for
 from krellbot.run.daily_loss import CODE_DAILY_LOSS_LIMIT, CODE_LOSS_LIMIT_UNAVAILABLE
+from krellbot.run.protections import protection_ref
 from krellbot.storage import paper_tick_evidence
 from krellbot.strategy_ir.v1 import strip_editor
 from krellbot.venues.paper import SLIPPAGE_BPS
@@ -153,6 +167,7 @@ CODE_NO_TICKS = "no_ticks_since_arm"
 CODE_NO_COVERING_DATASET = "no_covering_dataset"
 CODE_REPLAY_REFUSED = "replay_refused"
 CODE_HOLDOUT_LOCKED = "holdout_locked"
+CODE_SCHEDULED = "scheduled_plan"
 UNAVAILABLE_MESSAGES: dict[str, str] = {
     CODE_VENUE_NOT_SUPPORTED: "venue not supported for replay",
     CODE_PACK_UNREADABLE: "The armed pack file cannot be read, so its bars cannot be replayed.",
@@ -168,6 +183,10 @@ UNAVAILABLE_MESSAGES: dict[str, str] = {
     CODE_HOLDOUT_LOCKED: (
         "This strategy's locked holdout covers bars this replay would trade, and replaying them would reveal it, "
         "so they are not compared."
+    ),
+    CODE_SCHEDULED: (
+        "A replay comparison is not available for a scheduled (recurring-buy) plan: the replay models one entry at "
+        "a time, and replaying this strategy without its schedule would compare a different one."
     ),
 }
 
@@ -188,6 +207,7 @@ GATE_TEXT: dict[str, str] = {
     "exits_held": "A sale on this market is not linked to an order, so exits were held until it is resolved.",
     "exit_pending": "An earlier exit's outcome was not settled, so exits were held.",
     "stop_bar": "The backtest takes no new entry on the bar its stop fills.",
+    "protections": "The pack's entry protections held the backtest's new entry.",
 }
 
 REASON_TEXT: dict[str, str] = {
@@ -214,6 +234,139 @@ REASON_TEXT: dict[str, str] = {
         "the fills cannot be compared."
     ),
 }
+# The rule each code a paper tick or the replay records as a hold stands for, one sentence per code whichever gate
+# or direction held it, so a refusal marker, the refusal list and a held bar on a paged read say the same thing. A
+# code reads its rule only from a field that can record it (``FIELD_CODES``); any other, as an older or newer journal
+# can hold, reads as unknown (``UNKNOWN_CODE_TEXT``), never as its gate's text. The replay's holds say "the replay":
+# on the comparison panel, "backtest" names the linked research run.
+# tests/test_comparison_refusals.py derives every code this build can journal from its source and pins one rule each.
+CODE_TEXT: dict[str, str] = {
+    # Gates that hold one journaled key read the gate's own text.
+    "kill_switch": GATE_TEXT["kill_switch"],
+    "entries_paused": GATE_TEXT["entries_paused"],
+    "entries_blocked": GATE_TEXT["license"],
+    "reconcile_blocked": GATE_TEXT["reconciliation"],
+    "exits_held_by": GATE_TEXT["exits_held"],
+    "exits_pending": GATE_TEXT["exit_pending"],
+    "stop_bar": "The replay takes no new entry on the bar its stop fills.",
+    "entry_not_funded": "The replay could not fund the entry: its sized quantity was zero.",
+    CODE_DAILY_LOSS_LIMIT: GATE_TEXT["daily_loss"],
+    CODE_LOSS_LIMIT_UNAVAILABLE: "The daily loss limit could not be checked, so new entries were held.",
+    # The pack's entry protections, and the tick's other entry holds.
+    "cooldown": "The pack's cooldown after a closed trade held new entries.",
+    "stoploss_guard": "Too many recent trades ended at their stop, so the pack's stop-loss guard held new entries.",
+    "drawdown_lock": "Recent closed trades lost more than the pack's drawdown limit allows, so new entries were held.",
+    "low_profit_lock": "Recent closed trades earned less than the pack's minimum profit, so new entries were held.",
+    "protection_unavailable": "The pack's entry protections could not be checked, so new entries were held.",
+    "closed_trade_unverified": (
+        "A closed trade's result could not be confirmed from the records, so the pack's protections held new entries."
+    ),
+    "protection_state_unreadable": "The records the pack's protections read could not be read, so new entries were held.",
+    "same_bar_stop": "The stop filled on this bar, and no new entry opens on the bar a stop fills.",
+    "obligations_unavailable": (
+        "The run's earlier buys could not be read or matched to their records, so new entries were held."
+    ),
+    "entry_bar_already_seen": "An entry for this bar was already decided, so no second one was sent.",
+    OWNERSHIP_AMBIGUOUS: "The run's holdings could not be attributed, so this entry or exit was held.",
+    "open_orders_unread": "The venue listed an open order that could not be read, so orders that could clash were held.",
+    "plan_refused": "This run cannot follow its recurring plan, so the plan's buy was held.",
+    "protection_mismatch": "The run's protective stop did not match what it holds, so its buys and profit sales were held.",
+    "strategy_file_unreadable": (
+        "The strategy file was missing or could not be read, so new buys were held. Exits and the stop "
+        "followed the rules the run started with: an edit made to the file before it was lost no longer applied."
+    ),
+    "strategy_rules_unavailable": (
+        "The strategy file and the copy of the rules the run started with could not be read, so no market "
+        "prices were read for this run: new buys were held, and its stop could not be checked until the file was back."
+    ),
+    "profit_price_not_met": "The price was below the plan's profit target when the sale was placed, so it was refused.",
+    # Cash and the market's minimums.
+    "insufficient_cash": "The cash this run may use was below the market's smallest order, so no buy was sized.",
+    "minimum_not_met": "The buy or its protective stop was below the market's minimum size or value, so nothing was sent.",
+    "insufficient_funds": "There was not enough cash for the order at its price and fee, so it was refused.",
+    "order_minimum_not_met": "The venue said the order was below its minimum, so it was refused.",
+    # Only Kraken's refusal records it. The clock is one possible cause, and the record keeps only the code.
+    "invalid_nonce": "The venue rejected the request number, so the order was refused. The record does not show why.",
+    # The market's instrument rules.
+    "metadata_unavailable": "The market's instrument rules were not available, so nothing was bought.",
+    "metadata_stale": "The market's instrument rules were out of date, so nothing was bought.",
+    "metadata_symbol_mismatch": "The market's instrument rules named a different market, so nothing was bought.",
+    "metadata_invalid": "The market's instrument rules were not valid, so nothing was bought.",
+    # Krellbot's own order records and stop cancels.
+    "store_error": "Krellbot could not read or write its order records, so the order was held.",
+    "store_busy": "Krellbot's order records were busy with another change, so the order was held.",
+    "store_corrupt": "Krellbot's order records are damaged, so the order was held.",
+    "store_full": "The disk was full, so the order could not be recorded and was held.",
+    "stop_cancel_unwritable": "The protective stop's cancel could not be recorded, so nothing was cancelled or sold.",
+    "stop_cancel_failed": "The protective stop could not be confirmed cancelled, so nothing was sold.",
+    "stop_cancel_unreconciled": "An earlier cancel of the protective stop is not settled yet, so orders were held.",
+    "live_marker_unwritable": "Krellbot could not record its live activity, so the order was held.",
+    "live_state_needs_newer_build": "This home holds live records that need a newer Krellbot, so the order was held.",
+}
+UNKNOWN_CODE_TEXT = "This version of Krellbot does not know this code, so it cannot say which rule held the decision."
+# The codes each journaled field can hold in this build, as the tick records them on a paper decision.
+FIELD_CODES: dict[str, frozenset[str]] = {
+    "intent_refused": frozenset(
+        {
+            # The daily loss limit, the pack's entry protections, and the tick's other entry holds.
+            CODE_DAILY_LOSS_LIMIT,
+            CODE_LOSS_LIMIT_UNAVAILABLE,
+            "cooldown",
+            "stoploss_guard",
+            "drawdown_lock",
+            "low_profit_lock",
+            "protection_unavailable",
+            "closed_trade_unverified",
+            "protection_state_unreadable",
+            "same_bar_stop",
+            "obligations_unavailable",
+            "entry_bar_already_seen",
+            OWNERSHIP_AMBIGUOUS,
+            "open_orders_unread",
+            "plan_refused",
+            "strategy_file_unreadable",
+            "strategy_rules_unavailable",
+            # The venue's refusals.
+            "insufficient_funds",
+            "order_minimum_not_met",
+            "invalid_nonce",
+            "profit_price_not_met",
+            "protection_mismatch",
+            # Krellbot's own order records and stop cancels.
+            "store_error",
+            "store_busy",
+            "store_corrupt",
+            "store_full",
+            "stop_cancel_unwritable",
+            "stop_cancel_failed",
+            "stop_cancel_unreconciled",
+            "live_marker_unwritable",
+            "live_state_needs_newer_build",
+        }
+    ),
+    "metadata_refusal": frozenset(
+        {"metadata_unavailable", "metadata_stale", "metadata_symbol_mismatch", "metadata_invalid", "minimum_not_met"}
+    ),
+    "entry_skipped": frozenset({"insufficient_cash", "minimum_not_met"}),
+}
+# The journaled field each paper gate reads its code from. Every other gate records one key of its own as its code.
+_GATE_FIELDS = {
+    "daily_loss": "intent_refused",
+    "ownership_ambiguous": "intent_refused",
+    "intent_refused": "intent_refused",
+    "instrument_metadata": "metadata_refusal",
+    "entry_skipped": "entry_skipped",
+}
+# The pack's four protection rules, in the order the engine checks them (``domain.protections``).
+_PROTECTION_RULES = ("cooldown", "stoploss_guard", "drawdown_lock", "low_profit_lock")
+# Holds on protection evidence that could not be checked: every configured rule stands behind them.
+_PROTECTION_EVIDENCE = frozenset({"protection_unavailable", "closed_trade_unverified", "protection_state_unreadable"})
+# The paper code and the replay hold that name one rule, so an entry both held under it is one decision. Evidence
+# the rules could not be checked never agrees with a lock.
+_SAME_RULE = {**{name: name for name in _PROTECTION_RULES}, "same_bar_stop": "stop_bar"}
+SETTINGS_UNKNOWN = (
+    "Paper's record for this bar does not show that it checked these settings, so the settings it used are unknown."
+)
 _POSITIONS_PAPER_STOP = "Paper's stop filled on this bar and the backtest's did not, so they hold different positions."
 _POSITIONS_EARLIER_STOP = (
     "Paper's stop filled on an earlier bar that no tick evaluated, and the backtest's did not, "
@@ -329,6 +482,19 @@ MODEL_DIFFERENCES: list[dict[str, str]] = [
     },
 ]
 
+# The entry gates of a pack with protections: both sides hold entries under them, each counting its own history.
+# Paper reads every paper tick of this pack on this market (``run.protections``); the replay starts with none.
+_PROTECTED_ENTRY_GATES = {
+    "paper": (
+        " The pack's entry protections hold entries too. They count every closed paper trade of this pack on this "
+        "market, earlier runs included."
+    ),
+    "backtest": (
+        "Only the pack's entry protections hold an entry. They count only the replay's own closed trades, and the "
+        "replay starts with none at the arm."
+    ),
+}
+
 RunReader = Callable[..., Iterable[dict]]
 
 
@@ -375,27 +541,30 @@ class _PaperBar:
     fill: dict | None = None
 
 
+def _run_tick(record: dict, armed: kb_config.ArmedPack) -> bool:
+    """Whether a journal record is a tick of this run of a closed bar: it names the run's venue, pack, pair and
+    paper mode, and was journaled at or after the arm."""
+    detail = record.get("detail")
+    if record.get("kind") != "tick" or record.get("venue") != armed.venue or record.get("pack") != armed.pack_id:
+        return False
+    if not isinstance(detail, dict) or detail.get("pair") != armed.pair or _tick_mode(detail) != MODE:
+        return False
+    ts, bar_ts = record.get("ts"), record.get("bar_ts")
+    return _is_int(ts) and ts >= armed.armed_at_ts and _is_int(bar_ts) and bar_ts > 0
+
+
 def _evaluation_ticks(records: list[dict], armed: kb_config.ArmedPack) -> dict[int, list[dict]]:
     """The run's tick records that evaluated a bar since it was armed, by ``bar_ts``.
 
     A tick counts when it names the run's venue, pack, pair and paper mode, was
     journaled at or after the arm, and carries a closed bar and one of the four
-    decisions. Reconciled outcomes, operator closes and refusals are not
-    evaluations of a bar.
+    decisions (``_run_tick``). Reconciled outcomes, operator closes and refusals
+    are not evaluations of a bar.
     """
     out: dict[int, list[dict]] = {}
     for record in records:
-        detail = record.get("detail")
-        if record.get("kind") != "tick" or record.get("venue") != armed.venue or record.get("pack") != armed.pack_id:
-            continue
-        if not isinstance(detail, dict) or detail.get("pair") != armed.pair or _tick_mode(detail) != MODE:
-            continue
-        ts, bar_ts = record.get("ts"), record.get("bar_ts")
-        if not _is_int(ts) or ts < armed.armed_at_ts or not _is_int(bar_ts) or bar_ts <= 0:
-            continue
-        if detail.get("reason") not in _DECISIONS:
-            continue
-        out.setdefault(bar_ts, []).append(record)
+        if _run_tick(record, armed) and record["detail"].get("reason") in _DECISIONS:
+            out.setdefault(record["bar_ts"], []).append(record)
     return out
 
 
@@ -586,7 +755,8 @@ class _ReplayBar:
     # A stop that filled on this bar on its own, not as the fill of an exit queued the bar before.
     stop: dict | None
     action: str = "none"
-    # Why an actionable signal was not queued: ``stop_bar`` or ``dataset_ends``.
+    # Why an actionable signal was not queued: ``stop_bar``, ``dataset_ends``, or the code of the pack
+    # protection that held an entry (the engine's report for the bar names it).
     held_by: str | None = None
     # The modelled fill of this bar's decision, on the next bar.
     fill: dict | None = None
@@ -662,6 +832,9 @@ def _replay(
                 bar.held_by = "stop_bar"
             elif t + 1 >= len(candles):
                 bar.held_by = "dataset_ends"
+            elif signal == "entry" and engine.protections and engine.protections[-1]["status"] != "clear":
+                # A pack with protections gets one report per stepped bar: this bar's names the rule that held it.
+                bar.held_by = engine.protections[-1]["reason"]
         out[bar_ts] = bar
     return out
 
@@ -913,7 +1086,7 @@ def _replay_view(bar: _ReplayBar) -> dict:
         "signal": bar.signal,
         "position": bar.position,
         "action": bar.action,
-        # Why an actionable signal was not queued: ``stop_bar`` or ``dataset_ends``; else ``None``.
+        # Why an actionable signal was not queued: ``stop_bar``, ``dataset_ends`` or a protection's code; else ``None``.
         "held_by": bar.held_by,
         "stop": copy.deepcopy(bar.stop),
         "fill": copy.deepcopy(bar.fill),
@@ -979,6 +1152,11 @@ def _comparisons(paper: _PaperBar, replay: _ReplayBar, bar_ts: int) -> list[dict
     return out
 
 
+def _replay_protection(replay: _ReplayBar) -> str | None:
+    """The code of the pack protection that held the replay's entry on this bar; ``None`` for any other hold."""
+    return None if replay.held_by in (None, "stop_bar", "dataset_ends") else replay.held_by
+
+
 def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None, *, tf_ms: int) -> dict:
     """One bar's class, the side it applies to, and why."""
     if paper is None:
@@ -1029,8 +1207,17 @@ def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None, *
     if not paper_acted:
         gate = _entry_gate(paper.detail) if paper.signal == "entry" else _exit_gate(paper.detail)
         if gate is not None:
+            # Both held the entry under one rule: one decision, with paper's gate. Both holds stay listed.
+            same = gate[0] == "intent_refused" and replay.held_by is not None
+            same = same and _SAME_RULE.get(gate[1]) == replay.held_by
             return _row(
-                bar_ts, CLASS_SIGNAL_GATED, "gated", side=SIDE_PAPER, gate=gate, comparisons=comparisons, **both
+                bar_ts,
+                CLASS_MATCH if same else CLASS_SIGNAL_GATED,
+                "gated",
+                side=SIDE_PAPER,
+                gate=gate,
+                comparisons=comparisons,
+                **both,
             )
         if paper.signal == "exit":
             code, cls = "paper_exit_not_filled", CLASS_SIGNAL_WITHOUT_FILL
@@ -1050,6 +1237,16 @@ def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None, *
             comparisons=comparisons,
             **both,
         )
+    if _replay_protection(replay) is not None:
+        return _row(
+            bar_ts,
+            CLASS_SIGNAL_GATED,
+            "gated",
+            side=SIDE_REPLAY,
+            gate=("protections", None),
+            comparisons=comparisons,
+            **both,
+        )
     if replay.action == "entry_not_funded":
         return _row(
             bar_ts,
@@ -1062,17 +1259,150 @@ def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None, *
     return _row(bar_ts, CLASS_UNKNOWN, "dataset_ends", side=SIDE_REPLAY, comparisons=comparisons, **both)
 
 
-def _refusals(paper: _PaperBar | None, replay: _ReplayBar | None) -> list[dict]:
-    """What each side was due to do on this bar and recorded as held or unfunded, each from its own evidence."""
+def _hold(source: str, signal: str, code: str, rule: str, known: bool = True) -> dict:
+    """A held decision: ``action`` is its code and ``text`` the rule it stands for. A code its field cannot
+    record in this build reads ``unknown`` and is never echoed."""
+    return {
+        "source": source,
+        "signal": signal,
+        "action": code if known else UNKNOWN,
+        "rule": rule,
+        "text": CODE_TEXT[code] if known else UNKNOWN_CODE_TEXT,
+    }
+
+
+def _shown(row: dict) -> dict:
+    """``row`` as the answer shows it: its gate names the code its tick journaled only when the gate's field can record
+    that code in this build, and ``unknown`` otherwise, as the bar's hold does.
+
+    ``_classify`` compares the journaled value itself, so an unknown code never agrees with the replay's rule. Any text
+    an older, newer or damaged record holds there stays in the journal and never reaches an answer.
+    """
+    gate = row["gate"]
+    field = _GATE_FIELDS.get(gate["code"]) if gate is not None else None
+    if field is not None and gate["journaled"] not in FIELD_CODES[field]:
+        gate["journaled"] = UNKNOWN
+    return row
+
+
+@dataclass(frozen=True)
+class _ArmedRules:
+    """The armed pack's entry protections, and the digest a paper tick that checked exactly them recorded.
+
+    The pack is the armed bytes (the arm's sha256 is checked first), so these are the rules the replay ran. A tick
+    reads the pack file as it finds it, so only its recorded ``protection_ref`` shows that it checked these.
+    """
+
+    rules: dict
+    ref: str | None
+
+
+def _whole(value: object) -> int | None:
+    """A setting's whole number (the schema's integers, written ``2`` or ``2.0``); ``None`` for anything else."""
+    if type(value) is float and value.is_integer():
+        value = int(value)
+    return value if type(value) is int else None
+
+
+def _capital(bps: int | None) -> str | None:
+    """Basis points of starting capital, exactly: ``10% of starting capital (1000 basis points)``."""
+    if bps is None:
+        return None
+    whole, part = divmod(abs(bps), 100)
+    percent = ("-" if bps < 0 else "") + str(whole) + (f".{part:02d}".rstrip("0") if part else "")
+    return f"{percent}% of starting capital ({bps} basis point{'' if abs(bps) == 1 else 's'})"
+
+
+def _setting(name: str, rule: object) -> str | None:
+    """One configured protection in words, with the armed pack's own numbers; ``None`` when one cannot be read.
+
+    Each says what ``domain.protections.assess`` does: a rule that triggers holds new entries on the bar of the
+    last close and the next ``lock_bars`` bars. Money is fee-inclusive and measured against starting capital.
+    """
+    if not isinstance(rule, dict):
+        return None
+    lock, trades = _whole(rule.get("lock_bars")), _whole(rule.get("trades"))
+    if lock is None:
+        return None
+    after = "the next bar" if lock == 1 else f"the next {lock} bars"
+    if name == "cooldown":
+        return f"holds new entries on the bar each trade closed on and {after}"
+    if name == "stoploss_guard":
+        stops = _whole(rule.get("stops"))
+        if None in (trades, stops):
+            return None
+        when = (
+            "the last trade ended at a stop"
+            if trades == stops == 1
+            else f"at least {stops} of the last {trades} trades ended at a stop"
+        )
+    elif name == "drawdown_lock":
+        limit = _capital(_whole(rule.get("max_drawdown_bps")))
+        if None in (trades, limit):
+            return None
+        # The window's running total starts at zero, so one trade is a drawdown only when it lost.
+        when = (
+            f"the net result on the last trade is a loss of at least {limit}"
+            if trades == 1
+            else f"the last {trades} trades' net results, added up in order from zero, end at least {limit} below "
+            "their highest running total"
+        )
+    elif name == "low_profit_lock":
+        floor = _capital(_whole(rule.get("min_profit_bps")))
+        if None in (trades, floor):
+            return None
+        # Only a full window counts.
+        when = (
+            f"the net result on the last trade is below {floor}"
+            if trades == 1
+            else f"{trades} trades or more have closed and the net results of the last {trades} add up to less "
+            f"than {floor}"
+        )
+    else:
+        return None
+    return f"holds new entries on the bar the last trade closed on and {after} when {when}"
+
+
+def _settings(rules: dict, code: str) -> str | None:
+    """The armed pack's settings behind a protection hold's ``code``, in words; ``None`` when none stands behind it.
+
+    A lock names its own rule. A hold on evidence the rules could not check names every configured rule.
+    """
+    names = (code,) if code in _PROTECTION_RULES else _PROTECTION_RULES if code in _PROTECTION_EVIDENCE else ()
+    parts = [_setting(name, rules[name]) for name in names if name in rules]
+    if not parts or None in parts:
+        return None
+    return "As armed, this strategy " + "; ".join(parts) + "."
+
+
+def _refusals(paper: _PaperBar | None, replay: _ReplayBar | None, armed: _ArmedRules | None = None) -> list[dict]:
+    """What each side was due to do on this bar and recorded as held or unfunded, each from its own evidence.
+
+    With the armed pack's protections (``armed``), a protection hold adds the settings behind it: the replay's
+    always, since it ran the armed bytes; a paper tick's only when its record shows it checked those, and
+    otherwise a sentence that says they are unknown.
+    """
     out = []
     hold = _paper_hold(paper) if paper is not None else None
-    if hold is not None:
-        out.append({"source": SIDE_PAPER, "action": hold[1], "rule": hold[0], "text": GATE_TEXT[hold[0]]})
+    if paper is not None and hold is not None:
+        gate, code = hold
+        field = _GATE_FIELDS.get(gate)
+        held = _hold(SIDE_PAPER, paper.signal, code, gate, known=field is None or code in FIELD_CODES[field])
+        if armed is not None and held["action"] in (*_PROTECTION_RULES, *_PROTECTION_EVIDENCE):
+            checked = armed.ref is not None and paper.detail.get("protection_ref") == armed.ref
+            held["text"] += " " + ((_settings(armed.rules, code) if checked else None) or SETTINGS_UNKNOWN)
+        out.append(held)
     if replay is not None and replay.held_by == "stop_bar":
-        out.append({"source": SIDE_REPLAY, "action": "stop_bar", "rule": "stop_bar", "text": GATE_TEXT["stop_bar"]})
+        out.append(_hold(SIDE_REPLAY, replay.signal, "stop_bar", "stop_bar"))
+    protection = _replay_protection(replay) if replay is not None else None
+    if protection is not None:
+        held = _hold(SIDE_REPLAY, "entry", protection, "protections", known=protection in CODE_TEXT)
+        settings = _settings(armed.rules, protection) if armed is not None and protection in CODE_TEXT else None
+        if settings is not None:
+            held["text"] += " " + settings
+        out.append(held)
     if replay is not None and replay.action == "entry_not_funded":
-        text = REASON_TEXT["replay_entry_not_funded"]
-        out.append({"source": SIDE_REPLAY, "action": "entry_not_funded", "rule": "entry", "text": text})
+        out.append(_hold(SIDE_REPLAY, "entry", "entry_not_funded", "entry"))
     return out
 
 
@@ -1122,6 +1452,33 @@ def _first_bar(armed: kb_config.ArmedPack, first_tick: int, tf_ms: int) -> int:
         return first_tick
     forming_at_arm = armed.armed_at_ts * 1000 // tf_ms * tf_ms
     return min(first_tick, forming_at_arm)
+
+
+def _armed_pack(armed: kb_config.ArmedPack) -> tuple[dict | None, str | None]:
+    """The armed pack, checked against the sha256 the arm recorded, or ``None`` and the code that says why not."""
+    try:
+        pack_bytes = Path(armed.pack_path).read_bytes()
+    except OSError:
+        return None, CODE_PACK_UNREADABLE
+    if hashlib.sha256(pack_bytes).hexdigest() != armed.pack_sha256:
+        return None, CODE_PACK_CHANGED
+    try:
+        pack = json.loads(pack_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        pack = None
+    return (pack, None) if isinstance(pack, dict) else (None, CODE_PACK_UNREADABLE)
+
+
+def _on_schedule(pack: dict, armed: kb_config.ArmedPack) -> bool:
+    """Whether the armed pack is a recurring plan for this market that passes the plan check, as the tick runs one.
+
+    ``recurring_plan`` first, as ``run.tick`` asks it: it claims nothing for a document it cannot read as a plan.
+    """
+    return (
+        recurring_plan(pack)
+        and not kb_pack_lint.check_document(pack)
+        and any(market.get("venue") == armed.venue and market.get("pair") == armed.pair for market in pack["markets"])
+    )
 
 
 def _pack_refusal(pack: dict, armed: kb_config.ArmedPack) -> str | None:
@@ -1226,6 +1583,7 @@ def project_replay_compare(
     read_runs: RunReader | None = None,
     variant: Callable[[ReplayInputs], dict] | None = None,
     read_history: HistoryReader | None = None,
+    refusal_query: RefusalQuery | None = None,
 ) -> dict | None:
     """Classify every bar the paper run armed on ``(venue, pair)`` evaluated since arm; ``None`` for no paper arm.
 
@@ -1234,33 +1592,31 @@ def project_replay_compare(
     without it no research run is linked and no user CSV is found. A paged
     read also asks ``read_history`` (``JobManager.stored_backtest``) for the
     linked run's stored backtest, joined on the listed bars' times
-    (``comparison_history.attach_history``). See the module docstring.
-    Read-only.
+    (``comparison_history.attach_history``), and one page of the decisions
+    either side held across the whole interval that ``refusal_query``
+    selects (``comparison_refusals.list_refusals``, every one when
+    ``None``). A recurring-buy plan reads ``scheduled_plan``; its paged
+    read lists the arm's schedule receipts instead, filtered by
+    ``refusal_query.code`` alone. See the module docstring. Read-only.
     """
     home = Path(home)
     armed = _paper_arm(home, venue, pair)
     if armed is None:
         return None
     body = _skeleton(armed)
-    if armed.venue not in REPLAY_VENUES:
+    pack, unreadable = _armed_pack(armed)
+    # A schedule's receipts need no replay, so on any venue it reads as one. A variant replays, so never.
+    scheduled = variant is None and pack is not None and _on_schedule(pack, armed)
+    if armed.venue not in REPLAY_VENUES and not scheduled:
         return _unavailable(body, CODE_VENUE_NOT_SUPPORTED)
-
-    try:
-        pack_bytes = Path(armed.pack_path).read_bytes()
-    except OSError:
-        return _unavailable(body, CODE_PACK_UNREADABLE)
-    if hashlib.sha256(pack_bytes).hexdigest() != armed.pack_sha256:
-        return _unavailable(body, CODE_PACK_CHANGED)
-    try:
-        pack = json.loads(pack_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        pack = None
-    if not isinstance(pack, dict):
-        return _unavailable(body, CODE_PACK_UNREADABLE)
+    if pack is None:
+        return _unavailable(body, unreadable)
     tf = pack.get("timeframe")
     body["timeframe"] = tf if isinstance(tf, str) else None
 
-    ticks = _evaluation_ticks(kb_journal.read_records_lenient(home), armed)
+    skipped = kb_journal.Skipped()
+    records = kb_journal.read_records_lenient(home, skipped)
+    ticks = _evaluation_ticks(records, armed)
     if not ticks:
         return _unavailable(body, CODE_NO_TICKS)
     if not isinstance(tf, str) or tf not in TF_MS:
@@ -1269,9 +1625,27 @@ def project_replay_compare(
     tf_ms = TF_MS[tf]
     window = (_first_bar(armed, min(ticks), tf_ms), max(ticks))
     body["window"] = {"from_bar_ms": window[0], "to_bar_ms": window[1], "paper_ticks": _tick_count(ticks)}
+    if scheduled:
+        _unavailable(body, CODE_SCHEDULED)
+        if page is not None:
+            # Imported here: it reads this module's codes and their rules.
+            from krellbot.application.scheduled_decisions import project as project_schedule
+
+            code = refusal_query.code if refusal_query is not None else None
+            journal = unreadable_since(skipped, armed.armed_at_ts)
+            body["scheduled"] = project_schedule(ticks, armed, pack, page, code, journal, records)
+        return body
     refusal = _pack_refusal(pack, armed)
     if refusal is not None:
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code=refusal)
+    rules = pack.get("risk", {}).get("protections")
+    armed_rules = _ArmedRules(rules, protection_ref(armed, rules)) if rules else None
+    if armed_rules is not None:
+        # Both sides hold entries under the pack's protections, so the backtest's entry gates are not none.
+        for item in body["model_differences"]:
+            if item["id"] == "entry_gates":
+                item["paper"] += _PROTECTED_ENTRY_GATES["paper"]
+                item["backtest"] = _PROTECTED_ENTRY_GATES["backtest"]
 
     identity = receipt_pack_sha256(strip_editor(pack))
     runs = _market_runs(read_runs(), armed, tf) if read_runs is not None else []
@@ -1364,7 +1738,7 @@ def project_replay_compare(
                 **supplement,
             }
         replay = replayed.get(bar_ts) if bar_ts in inside else None
-        row = _classify(bar_ts, paper, replay, tf_ms=tf_ms)
+        row = _shown(_classify(bar_ts, paper, replay, tf_ms=tf_ms))
         if page is not None and paper is not None:
             detail = paper.detail if paper.unreadable is None else {}
             gate = detail.get("reconcile_blocked")
@@ -1373,7 +1747,7 @@ def project_replay_compare(
             row["paper"]["modeled_px"] = _exact(price) if price is not None and price > 0 else None
             row["paper"]["stop_change"] = detail.get("stop_change")
         if page is not None:
-            refusals.append(_refusals(paper, replay))
+            refusals.append(_refusals(paper, replay, armed_rules))
             missing.append(_stop_missing(paper))
         rows.append(row)
     _publish_rows(body, rows, page)
@@ -1390,6 +1764,13 @@ def project_replay_compare(
         listed = {row["bar_ts"]: row for row in body["bars"]}
         first = body["comparison"]["page"]["start"]
         attach_markers(rows, refusals, missing, first, first + len(body["bars"]))
+        # A held bar says what its marker and the refusal list say: its own side's hold, in its code's sentence.
+        for row, held in zip(body["bars"], refusals[first:]):
+            own = [hold["text"] for hold in held if hold["source"] == row["side"]]
+            if own:
+                row["reason"] = own[0]
+                if row["gate"] is not None:
+                    row["gate"]["text"] = own[0]
         for stamp, row in listed.items():
             row["input"] = None
             if row["paper"] is not None:
@@ -1402,6 +1783,9 @@ def project_replay_compare(
                 }
         # The linked run's stored backtest, on the listed bars only, after every pack, data and holdout check.
         attach_history(body, listed, read_history)
+        # The holds the markers show, across every bar, with what the journal read had to skip.
+        journal = unreadable_since(skipped, armed.armed_at_ts)
+        body["comparison"]["refusals"] = list_refusals(rows, refusals, refusal_query or RefusalQuery(), journal)
     return body
 
 

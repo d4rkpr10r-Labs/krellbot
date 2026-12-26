@@ -37,10 +37,11 @@ archive answers 503 `discovery_unavailable`.
 
 The latest book and market must be no older than 60 seconds. Older
 evidence, or a capture dated after the local clock, reads as `stale`. A
-missing, crossed, repeated or off-grid book, changed rules or fee model, an
-invalid native token mapping or a gap breaks the comparison. The feed uses up
-to twelve consecutive captures and records the actual start and end. Check
-the timestamps before comparing two different windows.
+missing, crossed, repeated or off-grid book, a book read before the market
+opened, changed rules or fee model, an invalid native token mapping or a gap
+breaks the comparison. The feed uses up to twelve consecutive captures and
+records the actual start and end. Check the timestamps before comparing two
+different windows.
 
 A capture must have exactly the fields the archive writes. A damaged latest
 capture reads as `invalid_observation` for its own market only. A damaged
@@ -57,10 +58,14 @@ Other reasons:
 - `not_open`: the latest capture shows the market is not open to new trades
   at the local time, for example before it opens or after it closes. An
   open market that reports a result, a settlement value or a settlement
-  time also reads `not_open`. An older capture like that ends the window.
-- `depth_unknown`: the latest capture has no book, no YES bid or ask, or a
-  crossed, locked or off-grid leg. The item keeps its new or closing soon
-  match but shows no prices.
+  time also reads `not_open`. So does a market record read before the
+  opening time, even if you view it after opening, or one whose payoff is
+  not in the provider's own unit: USD on Kalshi, pUSD on Polymarket. An
+  older capture like that ends the window.
+  See [ADR 1167](adr/1167-discovery-trading-hours.md).
+- `depth_unknown`: the latest capture has no book, no YES bid or ask, a
+  crossed, locked or off-grid leg, or a book read before the opening time.
+  The item keeps its new or closing soon match but shows no prices.
 - `need_comparable_book`: no earlier capture can be compared with the latest
   one. The item shows the latest prices without a change.
 

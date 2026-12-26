@@ -33,7 +33,7 @@ Rules:
 
 ## Shared component
 
-`frontend/src/components/disclosure/DisclosureSection.tsx` implements summary → detail with optional `storageKey` persistence and `forceOpen` for validation.
+`frontend/src/components/disclosure/DisclosureSection.tsx` implements summary → detail with optional `storageKey` persistence and `forceOpen` for validation. Read-only detail may opt in to `mountOnFirstOpen`: its body stays empty until the section first opens, then stays mounted. Never use it for form fields. Research's **Inspect bar and fills** uses it ([ADR 1129](adr/1129-inspect-spot-bars.md)).
 
 ## Capability → destination map
 

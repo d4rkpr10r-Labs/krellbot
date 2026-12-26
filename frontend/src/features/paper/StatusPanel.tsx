@@ -2207,7 +2207,7 @@ function ArmForm({
           ) : null}
           {revisionId && client.readRunSummary && (
             <SavedRunSummary revisionId={revisionId} read={client.readRunSummary}
-              market={{ venue, pair: selectedPair ?? "" }} />
+              market={{ venue, pair: selectedPair ?? "" }} balance={balanceValid ? balance : undefined} />
           )}
           <button
             ref={submitRef}

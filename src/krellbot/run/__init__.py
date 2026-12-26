@@ -72,6 +72,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
@@ -220,6 +221,15 @@ PLAN_REFUSED = "plan_refused"
 # installment it holds. The arm buys nothing, sells nothing at a profit target
 # and raises no stop. Its pack exit still sells what it owns.
 PROTECTION_MISMATCH = "protection_mismatch"
+# Why a numbered paper arm holds new buys while its strategy file cannot be read
+# (``tick_rules``), as a tick ``intent_refused`` code and a due installment's
+# reason, recorded on every check it holds. With ``RULES_KEPT_COPY`` its stop,
+# exits and timed sales follow the copy of the bytes it armed with, so an edit
+# made to the file before it was lost no longer applies. With
+# ``RULES_UNAVAILABLE`` no copy matches either: it follows no rules, no candle
+# is read for it (``cli``), and so its stop is not checked until the file is back.
+RULES_KEPT_COPY = "strategy_file_unreadable"
+RULES_UNAVAILABLE = "strategy_rules_unavailable"
 
 
 # ---- coid ----------------------------------------------------------------
@@ -323,6 +333,29 @@ def arm_terms_from_pack(pack_data: object, *, venue: str, mode: str) -> ArmTerms
     return ArmTerms(pair=pair, pack_id=pack_id, pack_version=pack_version, cap=cap, stop=stop, pack=pack_data)
 
 
+def _read_paper_arm_terms(pack_path: Path, *, venue: str) -> tuple[ArmTerms | int, bytes | None]:
+    """``read_arm_terms`` for a paper arm, from one read: the terms and the bytes they were checked from.
+
+    The arm digests and keeps those very bytes, so the copy its ticks follow
+    while the file cannot be read (``tick_rules``) is what passed the checks,
+    even if the file changes before the arm is saved. The file must be one a
+    tick can read: a regular file of at most ``MAX_REVISION_BYTES``.
+    """
+    if not pack_path.exists():
+        print("no such pack", flush=True)
+        return 2, None
+    raw = _rules_bytes(pack_path)
+    if raw is None:
+        print("pack cannot be read", flush=True)
+        return 2, None
+    try:
+        pack_data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        print("invalid JSON", flush=True)
+        return 2, None
+    return arm_terms_from_pack(pack_data, venue=venue, mode="paper"), raw
+
+
 def paper_cash_refusal(paper_balance: Decimal | None, cap: Decimal) -> int | None:
     """``arm_pack``'s paper balance checks: 2 without a positive balance, 1 when ``cap`` cannot meet the minimum.
 
@@ -414,7 +447,11 @@ def arm_pack(
             return 1
         freeze_generation = start.generation
     pack_path = Path(pack_path)
-    terms = read_arm_terms(pack_path, venue=venue, mode=mode)
+    pack_bytes = None
+    if mode == "paper":
+        terms, pack_bytes = _read_paper_arm_terms(pack_path, venue=venue)
+    else:
+        terms = read_arm_terms(pack_path, venue=venue, mode=mode)
     if isinstance(terms, int):
         return terms
     pair, pack_id, pack_version, cap, stop = terms.pair, terms.pack_id, terms.pack_version, terms.cap, terms.stop
@@ -531,6 +568,7 @@ def arm_pack(
         paper_balance=paper_balance,
         requires_license=bool(requires_license),
         armed_at_ts=int(_now_seconds()),
+        pack_bytes=pack_bytes,
     )
     if mode == "live":
         # The marker names the build that may manage this arm before the arm
@@ -556,6 +594,8 @@ def arm_pack(
             _settle_live_state(home, venue)
             raise
     else:
+        # The copy a tick follows while the file cannot be read: the bytes checked above.
+        kb_config._pin_pack(home, armed, pack_bytes)
         config.armed.append(armed)
         config.entry_generation = freeze_generation
         try:
@@ -1145,7 +1185,10 @@ def tick(
         loss_updates: dict[str, dict] = {}
 
         for arm_order_index, armed in enumerate(armed_for_venue):
-            pack = armed_pack_dict(home, armed)
+            # A numbered paper arm whose file cannot be read follows the rules it
+            # armed with and holds new buys (``tick_rules``). Live arms read as before.
+            _keep_missing_copy(home, armed)
+            pack, rules_held = tick_rules(home, armed)
             schedule = None
             plan_refused: str | None = None
             if isinstance(pack, dict) and pack.get("schema_version") == 1.1:
@@ -1679,6 +1722,9 @@ def tick(
                         "mode": armed.mode,
                         "pair": armed.pair,
                         "ensure_stop_failed": ensure_stop_failed,
+                        # A run with no rules to follow reads no candle (``cli``):
+                        # each check says why, and that its stop went unchecked.
+                        **({"intent_refused": RULES_UNAVAILABLE} if rules_held == RULES_UNAVAILABLE else {}),
                     },
                 )
                 if on_pack_completed is not None:
@@ -1794,6 +1840,8 @@ def tick(
                         if kill_engaged
                         else "paused"
                         if entries_suppressed
+                        else rules_held
+                        if rules_held
                         else "license"
                         if blocked
                         else "reconciliation"
@@ -1891,6 +1939,7 @@ def tick(
                 and not ambiguous
                 and not repair_exited
                 and plan_refused is None
+                and rules_held is None
                 and target.long
                 and (order.ready if order is not None else owned == Decimal(0))
                 and target.stop_price is not None
@@ -1904,6 +1953,10 @@ def tick(
                 # On every bar the plan would buy on. Its exits and stops run below.
                 pack_intent_refused.setdefault(armed.pack_id, plan_refused)
                 print(f"entries held: {plan_refused}", flush=True)
+            if rules_held is not None:
+                # On every bar the kept copy decides, a sale's included, or that no rules are known.
+                pack_intent_refused.setdefault(armed.pack_id, rules_held)
+                print(f"entries held: {rules_held}", flush=True)
             if (entry_ready or limit_pending) and orders_unread:
                 # Recorded only for an entry that would otherwise be placed: an
                 # order the snapshot could not read may hold base or be the
@@ -2960,6 +3013,10 @@ _CLOSE_MESSAGES = {
     "nothing_to_close": "This strategy owns nothing on this pair. Nothing was sent.",
     "venue_unavailable": "The venue could not be reached. Nothing was sent.",
     "candles_unavailable": "No closed candle could be read for this pair. Nothing was sent.",
+    RULES_UNAVAILABLE: (
+        "The strategy file and the copy saved when the run started can't be read, so Krellbot can't tell which "
+        "candles this run reads, or check its stop, until the file is back. Nothing was sent."
+    ),
     STOP_CANCEL_FAILED: "The resting stop could not be cancelled, so nothing was sold. Check the stop at the venue.",
     STOP_CANCEL_UNRECONCILED: (
         "Krellbot cancelled this strategy's stop earlier and has not yet read from the exchange what that stop "
@@ -3028,7 +3085,8 @@ def close_position(
     venue and mode, ambiguous ownership. Only then is
     ``open_venue(armed_for_venue)`` called (default: ``cli.venue_for_tick``),
     which returns ``(venue_obj, reader)`` or a refusal string; a candle must
-    be readable and the snapshot must show nothing unrecorded (an unlinked
+    be readable (a paper run with no rules to follow reads none:
+    ``strategy_rules_unavailable``) and the snapshot must show nothing unrecorded (an unlinked
     sell is ambiguous ownership) and an owned quantity above zero.
 
     Then, under the config lock: the marker is saved, ``cancel_stops`` runs
@@ -3150,13 +3208,16 @@ def _close_locked(
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError, TypeError, KeyError):
         candles = []  # a feed failure (``cli.CandleFetchError`` is a RuntimeError): no candle read
     if not candles:
-        return ClosePositionResult(code="candles_unavailable", mode=mode)
+        # A paper run with no rules to follow reads no candle (``cli``): say so.
+        unread = mode == "paper" and tick_rules(home, armed)[1] == RULES_UNAVAILABLE
+        return ClosePositionResult(code=RULES_UNAVAILABLE if unread else "candles_unavailable", mode=mode)
     bar_ts = int(candles[-1].ts_ms)
     # A missing or unreadable pack must never block a protective close.
     close_pack = {}
     if mode == "paper":
         try:
-            close_pack = armed_pack_dict(home, armed)
+            # The rules the tick follows, whose timeframe the candles were read at.
+            close_pack = tick_rules(home, armed)[0]
         except (OSError, ValueError, TypeError, RecursionError):
             pass
     try:
@@ -6448,3 +6509,138 @@ def armed_pack_dict(home: Path, armed: kb_config.ArmedPack) -> dict:
         return json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         return {}
+
+
+def tick_rules(home: Path, armed: kb_config.ArmedPack) -> tuple[dict, str | None]:
+    """The rules a tick follows for ``armed``, and the code that holds its new buys, if any.
+
+    A live arm, and a paper arm saved before arms were numbered, read their
+    file with ``armed_pack_dict``, as before (``reads_kept_copy``).
+
+    A numbered paper arm follows its file whenever the file holds a JSON
+    object, an edited plan included (``execution.recurring`` says what such a
+    plan holds). While the file is missing, or is not a regular file of at most
+    ``MAX_REVISION_BYTES`` holding a UTF-8 JSON object, the arm follows the
+    copy of the exact bytes it armed with (``config._pin_pack``), at any size,
+    checked against its digest, and its new buys are held (``RULES_KEPT_COPY``):
+    an edit made to the file before it was lost no longer applies. A stopped
+    run's record names that copy itself: it follows it only while the bytes
+    match the digest, else the copy of that digest in ``home`` (a home moved
+    since). With no matching copy the rules are ``{}`` and new buys are held
+    (``RULES_UNAVAILABLE``): nothing is guessed. This reads and never writes;
+    the tick keeps a missing copy first (``_keep_missing_copy``).
+    """
+    if not reads_kept_copy(armed):
+        return armed_pack_dict(home, armed), None
+    kept = _names_its_copy(armed)
+    if not kept:
+        rules = _rules_object(_rules_bytes(Path(armed.pack_path)))
+        if rules is not None:
+            return rules, None
+    # A stopped run's own copy while it matches, then the copy of its digest in this home.
+    copies = [Path(armed.pack_path), _kept_copy(home, armed)] if kept else [_kept_copy(home, armed)]
+    for copy in copies:
+        rules = _rules_object(_digest_checked_bytes(copy, armed.pack_sha256))
+        if rules is not None:
+            return rules, None if kept else RULES_KEPT_COPY
+    return {}, RULES_UNAVAILABLE
+
+
+def _keep_missing_copy(home: Path, armed: kb_config.ArmedPack) -> None:
+    """Keep a copy of its armed rules for a run that reads one but has no copy that matches the arm's digest.
+
+    That is a run started before copies were kept, or one whose copy was
+    damaged since. Only from its file while that still matches the digest, at
+    any size. Each tick reads the copy and checks its digest, as a tick the
+    copy decides does: microseconds for a plan of a few KB.
+    Best effort: a copy that cannot be written changes nothing in the tick,
+    and the next tick tries again.
+    """
+    if not reads_kept_copy(armed) or _digest_checked_bytes(_kept_copy(home, armed), armed.pack_sha256) is not None:
+        return
+    data = _digest_checked_bytes(Path(armed.pack_path), armed.pack_sha256)
+    if data is None:
+        return
+    try:
+        kb_config._pin_pack(home, armed, data)
+    except OSError:
+        pass  # a home that cannot be written: tried again on the next tick
+
+
+def reads_kept_copy(armed: kb_config.ArmedPack) -> bool:
+    """Whether a tick may follow the kept copy of ``armed``'s rules: a numbered paper arm, or a record naming it.
+
+    A record that carries no arm number or digest at all reads its file, as an arm saved before either existed.
+    """
+    return armed.mode == "paper" and (bool(getattr(armed, "arm_id", None)) or _names_its_copy(armed))
+
+
+def _names_its_copy(armed: kb_config.ArmedPack) -> bool:
+    """Whether ``armed`` names the kept copy of its rules (``config._pin_pack``) itself, as a stopped run does."""
+    digest = getattr(armed, "pack_sha256", "")
+    if not _is_digest(digest):
+        return False
+    path = Path(armed.pack_path)
+    return (path.parent.name, path.name) == ("managed-exits", f"{digest}.json")
+
+
+def _is_digest(text: str) -> bool:
+    return len(text) == 64 and all(c in "0123456789abcdef" for c in text)
+
+
+def _rules_bytes(path: Path) -> bytes | None:
+    """The bytes of a regular file of at most ``MAX_REVISION_BYTES``, read once; else ``None``."""
+    from krellbot.application.strategy import MAX_REVISION_BYTES, _read_regular_file
+
+    try:
+        return _read_regular_file(path, MAX_REVISION_BYTES)
+    except ValueError:  # a path no file can have
+        return None
+
+
+def _kept_copy(home: Path, armed: kb_config.ArmedPack) -> Path:
+    """Where ``home`` keeps the copy of ``armed``'s rules (``config._pin_pack``)."""
+    return Path(home) / "run" / "managed-exits" / f"{armed.pack_sha256}.json"
+
+
+def _digest_checked_bytes(path: Path, digest: str) -> bytes | None:
+    """The bytes of the regular file at ``path`` when they hash to ``digest``, at any size; else ``None``.
+
+    The bytes a run armed with are used whatever their size: a run may have
+    started from a file larger than ``MAX_REVISION_BYTES`` before arms were
+    held to it. They are hashed a chunk at a time before any is kept, so a
+    large file that is not them is never held in memory. As in ``_rules_bytes``,
+    a pipe, a device or a directory is never opened or read, and a link is
+    followed.
+    """
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            hasher = hashlib.sha256()
+            for chunk in iter(partial(handle.read, 1 << 20), b""):
+                hasher.update(chunk)
+            if hasher.hexdigest() != digest:
+                return None
+            handle.seek(0)
+            data = handle.read()
+    except OSError:
+        return None
+    return data if hashlib.sha256(data).hexdigest() == digest else None
+
+
+def _rules_object(raw: bytes | None) -> dict | None:
+    """``raw`` as a JSON object, or ``None`` when it is not UTF-8 JSON holding one."""
+    if raw is None:
+        return None
+    try:
+        rules = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    return rules if isinstance(rules, dict) else None

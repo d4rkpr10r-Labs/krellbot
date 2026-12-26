@@ -290,6 +290,86 @@ export type TimedEquityRead =
   | { status: "unavailable" | "unreadable" | "missing" };
 
 /**
+ * One field where a column's saved revision differs from the open result's
+ * (V-09). `value` (this column's) and `this_result` are exact JSON text, or
+ * `null` where that pack has no such field; both are left out when either is
+ * too long to show.
+ */
+export type RevisionComparisonDifference = { path: string; value?: string | null; this_result?: string | null };
+
+/**
+ * One saved revision's column in a revision comparison (V-09), as the server
+ * checked it against its saved revision, run record, receipt and costs
+ * record. Figures are the receipt's own digits as exact decimal text.
+ * Backtest figures, never market performance.
+ */
+export type RevisionComparisonColumn = {
+  job_id: string;
+  revision_id: string;
+  /** When the revision was saved, "2026-12-01T00:00:05Z"; `null` when its record cannot be read. */
+  saved_at: string | null;
+  run_id: string;
+  receipt_canonical_sha256: string;
+  total_return_pct: string;
+  max_drawdown_pct: string;
+  exposure_pct: string;
+  trade_count: number;
+  /** Where its pack differs from the open result's, in path order: the first few. */
+  differences: RevisionComparisonDifference[];
+  /** Differences past the listed ones. */
+  differences_unlisted: number;
+};
+
+/** The conditions every column of a revision comparison ran on. */
+export type RevisionComparisonConditions = {
+  venue: string;
+  pair: string;
+  tf: string;
+  data_manifest_sha256: string;
+  from_ms: number | null;
+  to_ms: number | null;
+  holdout_from_ms: number | null;
+  holdout_to_ms: number | null;
+  fee_bps: number;
+  slippage_bps: number;
+  slippage_mult: string;
+  engine_version: string;
+  first_bar_ms: number;
+  last_bar_ms: number;
+  bar_count: number;
+  starting_cash: string;
+};
+
+/** A saved revision with no column, and the code of why (`revision_comparison.py`). */
+export type RevisionComparisonLeftOut = { revision_id: string; job_id: string; reason: string };
+
+/**
+ * `GET /api/v1/jobs/{id}/revision-comparison`: the open result first, then
+ * the other saved revisions of its strategy run on its conditions, in the
+ * order they ran, newest first. Nothing is ranked.
+ */
+export type RevisionComparison = {
+  job_id: string;
+  strategy_id: string;
+  conditions: RevisionComparisonConditions;
+  columns: RevisionComparisonColumn[];
+  left_out: RevisionComparisonLeftOut[];
+  /** Left-out revisions past the listed ones. */
+  unlisted: number;
+};
+
+/**
+ * What a revision comparison read found. `refused`: the open result cannot
+ * be compared (409, with the reason's code). `busy`: another comparison is
+ * running (429). `missing`: no such job (404). `unreadable`: the body is not
+ * a comparison of the job asked for.
+ */
+export type RevisionComparisonRead =
+  | { status: "loaded"; comparison: RevisionComparison }
+  | { status: "refused"; reason: string }
+  | { status: "busy" | "missing" | "unreadable" };
+
+/**
  * `GET /api/v1/jobs/{id}/label`: whether the run is development or a
  * recorded confirmation (M29.7), derived by the server from the run record.
  */
@@ -388,12 +468,29 @@ export class ResearchReadFailed extends Error {
   }
 }
 
+/** The server refused to export a result's exact window (ADR 0718); `message` is its fixed words, with a next step. */
+export class WindowExportRefused extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export type ResearchClient = {
   submitRun(request: RunRequest): Promise<ResearchJobSummary>;
   cancelJob(jobId: string): Promise<void>;
   getResult(jobId: string): Promise<StoredResult | null>;
   getJob(jobId: string): Promise<ResearchJobSnapshot | null>;
   getResultDownload(jobId: string): Promise<Response>;
+  /**
+   * A saved backtest's receipt with the exact window its run scored, as a
+   * download (ADR 0718); the canonical receipt is `getResultDownload`.
+   * Throws `WindowExportRefused` with the server's words when it refuses, and
+   * an `Error` for any other failure.
+   */
+  getWindowDownload?(jobId: string): Promise<Response>;
   /** Null when the run recorded no fills (404) or the body is malformed. */
   getFills?(jobId: string): Promise<ResearchFills | null>;
   /** `null` when the job has no cost side-car (404) or it is malformed. */
@@ -406,6 +503,13 @@ export type ResearchClient = {
    * is no longer wanted. Throws for any other failed read.
    */
   getTimedEquity?(jobId: string, signal?: AbortSignal): Promise<TimedEquityRead>;
+  /**
+   * The saved revisions of a finished backtest's strategy side by side on its
+   * conditions (V-09), read only on request. Says why there is none rather
+   * than `null`; `signal` drops a read that is no longer wanted. Throws for
+   * any other failed read.
+   */
+  getRevisionComparison?(jobId: string, signal?: AbortSignal): Promise<RevisionComparisonRead>;
   /** `null` when the job has no analytics side-car (404) or it is malformed. */
   getAnalytics?(jobId: string): Promise<ResearchAnalytics | null>;
   /** `null` when the job has no run record to label yet (404) or the body is malformed. */
@@ -2958,6 +3062,123 @@ export function readTimedEquity(raw: unknown, jobId: string): TimedEquity | null
   };
 }
 
+function readComparisonConditions(raw: unknown): RevisionComparisonConditions | null {
+  const obj = readObject(raw);
+  if (obj === null) {
+    return null;
+  }
+  const texts = [obj.venue, obj.pair, obj.tf, obj.engine_version];
+  const whole = [obj.fee_bps, obj.slippage_bps, obj.first_bar_ms, obj.last_bar_ms, obj.bar_count].map(readWhole);
+  const bounds = [obj.from_ms, obj.to_ms, obj.holdout_from_ms, obj.holdout_to_ms].map(readNullableWhole);
+  if (
+    !texts.every((text) => typeof text === "string" && text !== "") ||
+    typeof obj.data_manifest_sha256 !== "string" ||
+    !SHA256_HEX.test(obj.data_manifest_sha256) ||
+    whole.some((value) => value === undefined || value < 0) ||
+    bounds.some((value) => value === undefined) ||
+    Math.abs(obj.first_bar_ms as number) > MAX_DATE_MS ||
+    Math.abs(obj.last_bar_ms as number) > MAX_DATE_MS ||
+    (obj.bar_count as number) === 0 ||
+    typeof obj.slippage_mult !== "string" ||
+    !DECIMAL_TEXT.test(obj.slippage_mult) ||
+    typeof obj.starting_cash !== "string" ||
+    !DECIMAL_TEXT.test(obj.starting_cash)
+  ) {
+    return null;
+  }
+  return obj as RevisionComparisonConditions;
+}
+
+// A revision's saved time as its record states it, to the second in UTC.
+const SAVED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+/** A listed difference: a path, and both values (text or `null`) or neither. */
+function isComparisonDifference(raw: unknown): boolean {
+  const obj = readObject(raw);
+  if (obj === null || typeof obj.path !== "string" || obj.path === "") {
+    return false;
+  }
+  return (
+    (!("value" in obj) && !("this_result" in obj)) ||
+    [obj.value, obj.this_result].every((text) => text === null || typeof text === "string")
+  );
+}
+
+function readComparisonColumn(raw: unknown): RevisionComparisonColumn | null {
+  const obj = readObject(raw);
+  if (
+    obj === null ||
+    typeof obj.job_id !== "string" ||
+    obj.job_id === "" ||
+    ![obj.revision_id, obj.run_id, obj.receipt_canonical_sha256].every(
+      (digest) => typeof digest === "string" && SHA256_HEX.test(digest),
+    ) ||
+    !(obj.saved_at === null || (typeof obj.saved_at === "string" && SAVED_AT.test(obj.saved_at))) ||
+    ![obj.total_return_pct, obj.max_drawdown_pct, obj.exposure_pct].every(
+      (figure) => typeof figure === "string" && DECIMAL_TEXT.test(figure),
+    ) ||
+    readWhole(obj.trade_count) === undefined ||
+    (obj.trade_count as number) < 0 ||
+    !Array.isArray(obj.differences) ||
+    !obj.differences.every(isComparisonDifference) ||
+    readWhole(obj.differences_unlisted) === undefined ||
+    (obj.differences_unlisted as number) < 0
+  ) {
+    return null;
+  }
+  return obj as RevisionComparisonColumn;
+}
+
+/**
+ * Validate a revision comparison body (V-09) for `jobId`. Anything missing,
+ * wrong-typed, naming another job, or with the open result not first or a
+ * revision twice reads `null`: no column is shown rather than a guessed one.
+ */
+export function readRevisionComparison(raw: unknown, jobId: string): RevisionComparison | null {
+  const obj = readObject(raw);
+  if (
+    obj === null ||
+    obj.schema_version !== "1" ||
+    obj.basis !== "backtest" ||
+    obj.job_id !== jobId ||
+    typeof obj.strategy_id !== "string" ||
+    obj.strategy_id === "" ||
+    !Array.isArray(obj.columns) ||
+    !Array.isArray(obj.left_out) ||
+    readWhole(obj.unlisted) === undefined ||
+    (obj.unlisted as number) < 0
+  ) {
+    return null;
+  }
+  const conditions = readComparisonConditions(obj.conditions);
+  const columns = (obj.columns as unknown[]).map(readComparisonColumn);
+  const leftOut = (obj.left_out as unknown[]).map((item) => {
+    const entry = readObject(item);
+    return entry !== null &&
+      [entry.revision_id, entry.job_id, entry.reason].every((text) => typeof text === "string" && text !== "")
+      ? (entry as RevisionComparisonLeftOut)
+      : null;
+  });
+  if (
+    conditions === null ||
+    columns.length === 0 ||
+    columns.some((column) => column === null) ||
+    columns[0]?.job_id !== jobId ||
+    new Set(columns.map((column) => column?.revision_id)).size !== columns.length ||
+    leftOut.some((entry) => entry === null)
+  ) {
+    return null;
+  }
+  return {
+    job_id: jobId,
+    strategy_id: obj.strategy_id,
+    conditions,
+    columns: columns as RevisionComparisonColumn[],
+    left_out: leftOut as RevisionComparisonLeftOut[],
+    unlisted: obj.unlisted as number,
+  };
+}
+
 function readMeanInterval(raw: unknown): ResearchMeanInterval | null | undefined {
   if (raw === null) {
     return null;
@@ -3267,6 +3488,49 @@ async function getTimedEquity(jobId: string, signal?: AbortSignal): Promise<Time
   });
 }
 
+// A comparison checks at most eight stored runs, comparing their bar times and
+// reading each one's saved revision, saved time and costs record. Eight runs
+// of 1,000,000 bars each took 0.46 s on a shared four-processor machine
+// (docs/research-visuals.md). The server answers a second comparison at once
+// with 429 rather than queue it, so a read never waits behind another.
+const COMPARISON_READ_DEADLINE_MS = 30000;
+
+/**
+ * `GET /api/v1/jobs/{id}/revision-comparison` (V-09). A 409 says why the
+ * result cannot be compared, a 429 that another comparison is running;
+ * `signal` drops a read that is no longer wanted. Any other error status
+ * throws `ResearchReadFailed`, as `getJson` does.
+ */
+async function getRevisionComparison(jobId: string, signal?: AbortSignal): Promise<RevisionComparisonRead> {
+  return readWithin(COMPARISON_READ_DEADLINE_MS, signal, async (fetchSignal, deadline) => {
+    const response = (await Promise.race([
+      fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/revision-comparison`, {
+        method: "GET",
+        credentials: "include",
+        headers: { "X-Krellbot-CSRF": getCsrf() },
+        signal: fetchSignal,
+      }),
+      deadline,
+    ])) as Response;
+    if (response.status === 404) {
+      return { status: "missing" };
+    }
+    if (response.status === 429) {
+      return { status: "busy" };
+    }
+    if (response.status === 409) {
+      const body = readObject(await Promise.race([response.json(), deadline]).catch(() => null));
+      const reason = body?.code === "comparison_unavailable" ? body.reason : null;
+      return typeof reason === "string" && reason !== "" ? { status: "refused", reason } : { status: "unreadable" };
+    }
+    if (!response.ok) {
+      throw new ResearchReadFailed(response.status, null);
+    }
+    const comparison = readRevisionComparison(await Promise.race([response.json(), deadline]), jobId);
+    return comparison === null ? { status: "unreadable" } : { status: "loaded", comparison };
+  });
+}
+
 export function createHttpClient(): ResearchClient {
   return {
     async submitRun(request: RunRequest): Promise<ResearchJobSummary> {
@@ -3387,6 +3651,7 @@ export function createHttpClient(): ResearchClient {
       return readResearchRunIdentity(raw);
     },
     getTimedEquity,
+    getRevisionComparison,
     async getAnalytics(jobId: string): Promise<ResearchAnalytics | null> {
       const raw = await getJson(
         `/api/v1/jobs/${encodeURIComponent(jobId)}/analytics`,
@@ -3540,6 +3805,33 @@ export function createHttpClient(): ResearchClient {
         },
       );
       if (!response.ok) {
+        throw new Error(`download failed: ${response.status}`);
+      }
+      return response;
+    },
+    async getWindowDownload(jobId: string): Promise<Response> {
+      // Unbounded, like the canonical download beside it.
+      const response = await fetch(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/result/window/download`,
+        {
+          method: "GET",
+          credentials: "include",
+          headers: {
+            "X-Krellbot-CSRF": getCsrf(),
+          },
+        },
+      );
+      if (!response.ok) {
+        // The route refuses in the house error shape, in fixed words; a session gate's answer is not one.
+        let refusal: unknown = null;
+        try {
+          refusal = await response.json();
+        } catch {
+          refusal = null;
+        }
+        if (isRecord(refusal) && typeof refusal.code === "string" && typeof refusal.message === "string") {
+          throw new WindowExportRefused(refusal.code, refusal.message);
+        }
         throw new Error(`download failed: ${response.status}`);
       }
       return response;
