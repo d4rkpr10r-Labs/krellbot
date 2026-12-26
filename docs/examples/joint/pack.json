@@ -29,7 +29,7 @@
   },
   "id": "example",
   "model": "btc_threshold_blend_v1",
-  "rules_sha256": "3b86f00e95cc5d9797d1667cc3291dcb889c42096a65d1d12a24396dea110b62",
+  "rules_digest": "00206f87ec22502424d5a38cce82f99894e4decb0e2eaaefa8beeb9075773ae3",
   "schema_version": 3,
   "spot_input": {
     "comparison": "above",

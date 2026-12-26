@@ -5,12 +5,12 @@ import type { JournalRecordRow } from "./client";
 /**
  * The Operations journal line for a paper command's receipt (M39.37), in
  * plain words: "Stopped BTC/USD on Kraken (paper)", "Raise stop refused:
- * this run holds nothing (ETH/USD on Coinbase, paper)". A command Krell or
- * an MCP client gave says so first ("Krell: …"). Only the receipt's own
- * fields are read. A command, outcome or code the screen doesn't know is put
- * into plain, generic words: never the record's raw JSON, and never "done"
- * when the receipt doesn't say it was. The exact fields are in the row's
- * title (`paperCommandTitle`).
+ * this run holds nothing (ETH/USD on Coinbase, paper)". A command Krell, an
+ * MCP client or a signed TradingView alert gave says so first ("Krell: …",
+ * "TradingView alert: …"). Only the receipt's own fields are read. A command,
+ * outcome or code the screen doesn't know is put into plain, generic words:
+ * never the record's raw JSON, and never "done" when the receipt doesn't say
+ * it was. The exact fields are in the row's title (`paperCommandTitle`).
  */
 
 /** What each command is called when it is refused, changed nothing, or its outcome is unknown. */
@@ -100,6 +100,9 @@ function price(value: unknown, quote: string): string | null {
 function by(actor: string): string {
   if (actor === "krell") {
     return "Krell: ";
+  }
+  if (actor === "tradingview") {
+    return "TradingView alert: ";
   }
   if (actor.startsWith("mcp:")) {
     const client = actor.slice(4);

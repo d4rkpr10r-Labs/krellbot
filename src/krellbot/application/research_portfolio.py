@@ -27,7 +27,9 @@ the file and the route:
   * ``prepare_portfolio`` reads what the run needs and refuses what cannot
     share one ledger. Each pack is read and checked exactly as a single
     research run reads it (``ResearchService``): the revision's pack file,
-    the legacy and lint checks, its market on the venue, its timeframe, the
+    read once and checked against its id
+    (``StrategyDraftService.checked_revision``), the legacy and lint
+    checks, its market on the venue, its timeframe, the
     editor keys stripped (``strategy_ir.strip_editor``), so its
     ``pack_sha256`` is the receipt identity its single run carries. Then
     the packs must share one venue and one quote asset (the engine keeps
@@ -56,6 +58,16 @@ the file and the route:
 
 Every figure is a backtest over the caller's datasets, never market
 performance: the document says so in ``basis`` and ``labels``.
+
+The opt-in ``profile: "pools_v1"`` (ADR 0713) replaces the top-level
+``packs`` and ``starting_capital`` with ``pools``: up to
+``MAX_POOL_PACKS`` packs in all, each pool one ledger with its own capital
+in its own quote asset, over the shared window and costs. Every pool is
+prepared before any is scored (``prepare_pools``), two pools never share a
+venue, quote and timeframe, and the study's id binds every pool's run
+inputs in order (``pool_study_inputs``). The scored study holds each pool's
+own document and nothing combined: no converted, summed or transferred
+amount. ``bound_pools`` refuses a pooled side-car that is not whole.
 """
 
 from __future__ import annotations
@@ -71,6 +83,7 @@ from krellbot.application.paper import base_quote
 from krellbot.application.research_batch import BATCH_VENUES, MAX_WINDOW_MS
 from krellbot.backtest.portfolio import (
     INSUFFICIENT_CASH,
+    RESULT_KIND,
     PortfolioBacktester,
     PortfolioPack,
     PortfolioRefused,
@@ -83,6 +96,10 @@ PORTFOLIO_SCHEMA_VERSION = "1"
 
 # At most this many packs share one ledger in one job (as a batch's members).
 MAX_PORTFOLIO_PACKS = 8
+# The opt-in profile of separately funded pools (ADR 0713), and the most packs
+# all its pools hold together.
+POOL_PROFILE = "pools_v1"
+MAX_POOL_PACKS = 16
 # The research venue whitelist every pack's venue must be in.
 PORTFOLIO_VENUES: tuple[str, ...] = BATCH_VENUES
 # Starting capital is more than zero and at most this much. One billion keeps
@@ -131,6 +148,7 @@ CODE_PACK_EVALUATION_FAILED = "pack_evaluation_failed"
 CODE_ENGINE_FAILED = "engine_failed"
 CODE_PORTFOLIO_TIME_LIMIT = "portfolio_time_limit"
 CODE_PORTFOLIO_NOT_SAVED = "portfolio_not_saved"
+CODE_DUPLICATE_POOL = "duplicate_pool"
 
 PORTFOLIO_TOP_KEYS: frozenset[str] = frozenset(
     {
@@ -147,6 +165,9 @@ PORTFOLIO_TOP_KEYS: frozenset[str] = frozenset(
 )
 PORTFOLIO_PACK_KEYS: frozenset[str] = frozenset({"revision_id", "dataset_csv", "dataset_id", "venue", "pair"})
 PACK_DATASET_KEYS: tuple[str, ...] = ("dataset_csv", "dataset_id")
+# A pool holds what one ledger's request holds apart from the window and costs it shares.
+POOL_KEYS: frozenset[str] = frozenset({"packs", "starting_capital"})
+POOL_TOP_KEYS: frozenset[str] = (PORTFOLIO_TOP_KEYS - POOL_KEYS) | {"profile", "pools"}
 
 # A saved revision's id: the sha256 of its canonical pack bytes. Nothing else
 # ever reaches the draft store's lookup, so no request text becomes a path.
@@ -169,6 +190,18 @@ FEE_MESSAGE = f"fee_bps must be whole basis points from 0 to {MAX_COST_BPS}."
 SLIPPAGE_MESSAGE = f"slippage_bps must be whole basis points from 0 to {MAX_COST_BPS}."
 SLIPPAGE_MULT_MESSAGE = f"slippage_mult must be a number from 0 to {MAX_SLIPPAGE_MULT}."
 VENUE_WORDS = " or ".join(PORTFOLIO_VENUES)
+PROFILE_MESSAGE = f'profile must be "{POOL_PROFILE}" for separately funded pools, or left out for one shared ledger.'
+POOL_KEYS_MESSAGE = (
+    "A pooled portfolio takes profile, pools, from_ms and to_ms, and may set fee_bps, slippage_bps and "
+    "slippage_mult. Each pool's packs and starting_capital go inside its pool. This one has a field it does not take."
+)
+POOLS_MESSAGE = (
+    f"A pooled portfolio needs a pools list of 1 to {MAX_POOL_PACKS} pools, each with its packs and starting_capital."
+)
+POOL_PACKS_MESSAGE = (
+    f"A pool needs a packs list of 1 to {MAX_POOL_PACKS} saved revisions, each with its dataset, and all pools "
+    f"together hold at most {MAX_POOL_PACKS}."
+)
 
 # The words for a code the runner or the engine refuses with, outside a
 # pack-numbered refusal: fixed text only, never an exception's.
@@ -307,33 +340,76 @@ def _costs_refusal(payload: dict) -> dict | None:
     return None
 
 
+def pool_requests(payload: dict) -> list[dict]:
+    """Each pool of a ``pools_v1`` request as a single-ledger request: the shared window and costs, its own packs and capital.
+
+    A request without the profile is its own one ledger.
+    """
+
+    if payload.get("profile") != POOL_PROFILE:
+        return [payload]
+    common = {key: value for key, value in payload.items() if key not in ("profile", "pools")}
+    return [{**common, **pool} for pool in payload["pools"]]
+
+
 def portfolio_request_refusal(payload: Any) -> dict | None:
     """Why ``payload`` is not a portfolio request that can run, as ``{"code", "message"}``, or ``None``.
 
     Shape only: it reads no file. The API calls it before a job exists and
     answers 400 with it; the runner calls it again on the stored request.
+    A request without ``profile`` is one shared ledger of at most
+    ``MAX_PORTFOLIO_PACKS``, checked and worded as it always was. With
+    ``profile: "pools_v1"`` (ADR 0713) it is ``_pools_refusal``'s.
     """
 
-    if not isinstance(payload, dict):
-        return _refusal(CODE_INVALID_PORTFOLIO, PACKS_MESSAGE)
-    if any(key not in PORTFOLIO_TOP_KEYS for key in payload):
-        return _refusal(CODE_INVALID_PORTFOLIO, KEYS_MESSAGE)
-    packs = payload.get("packs")
-    if not isinstance(packs, list) or not packs:
-        return _refusal(CODE_INVALID_PORTFOLIO, PACKS_MESSAGE)
-    if len(packs) > MAX_PORTFOLIO_PACKS:
+    if not isinstance(payload, dict) or "profile" not in payload:
+        return _ledger_refusal(payload, MAX_PORTFOLIO_PACKS)
+    if payload["profile"] != POOL_PROFILE:
+        return _refusal(CODE_INVALID_PORTFOLIO, PROFILE_MESSAGE)
+    return _pools_refusal(payload)
+
+
+def _pools_refusal(payload: dict) -> dict | None:
+    """A ``pools_v1`` request's shape: separately funded pools over one shared window and costs.
+
+    Only ``profile``, ``pools``, the window and the costs sit at the top. Each
+    pool holds exactly ``packs`` and ``starting_capital``, as a single
+    ledger takes them, and all pools together list at most
+    ``MAX_POOL_PACKS`` packs. The window and costs are checked once, for the
+    whole study; a pack or capital refusal names its pool, and its pack
+    number counts within that pool.
+    """
+
+    if any(key not in POOL_TOP_KEYS for key in payload):
+        return _refusal(CODE_INVALID_PORTFOLIO, POOL_KEYS_MESSAGE)
+    pools = payload.get("pools")
+    if not isinstance(pools, list) or not 1 <= len(pools) <= MAX_POOL_PACKS:
+        return _refusal(CODE_INVALID_PORTFOLIO, POOLS_MESSAGE)
+    for number, pool in enumerate(pools, start=1):
+        if not isinstance(pool, dict) or set(pool) != POOL_KEYS:
+            return _refusal(
+                CODE_INVALID_PORTFOLIO, f"Pool {number} must hold its packs and starting_capital, and nothing else."
+            )
+    count = sum(len(pool["packs"]) for pool in pools if isinstance(pool["packs"], list))
+    if count > MAX_POOL_PACKS:
         return _refusal(
             CODE_PORTFOLIO_TOO_LARGE,
-            f"This portfolio lists {len(packs)} packs; at most {MAX_PORTFOLIO_PACKS} can share one ledger. "
-            f"Remove {len(packs) - MAX_PORTFOLIO_PACKS}.",
+            f"These pools list {count} packs; at most {MAX_POOL_PACKS} can run in one study. "
+            f"Remove {count - MAX_POOL_PACKS}.",
         )
-    for number, entry in enumerate(packs, start=1):
-        refusal = _pack_refusal(number, entry)
-        if refusal is not None:
-            return refusal
-    refusal = _capital_refusal(payload.get("starting_capital"))
+    refusal = _shared_refusal(payload)
     if refusal is not None:
         return refusal
+    for number, request in enumerate(pool_requests(payload), start=1):
+        refusal = _ledger_refusal(request, MAX_POOL_PACKS, POOL_PACKS_MESSAGE)
+        if refusal is not None:
+            return _refusal(refusal["code"], f"Pool {number}. {refusal['message']}")
+    return None
+
+
+def _shared_refusal(payload: dict) -> dict | None:
+    """The window and the costs: what every pack, and every pool, shares."""
+
     from_ms, to_ms = payload.get("from_ms"), payload.get("to_ms")
     if (
         not _is_whole(from_ms)
@@ -344,6 +420,36 @@ def portfolio_request_refusal(payload: Any) -> dict | None:
     ):
         return _refusal(CODE_INVALID_PORTFOLIO, WINDOW_MESSAGE)
     return _costs_refusal(payload)
+
+
+def _ledger_refusal(payload: Any, limit: int, packs_message: str = PACKS_MESSAGE) -> dict | None:
+    """One ledger's shape: at most ``limit`` packs on one starting capital (see ``portfolio_request_refusal``).
+
+    ``packs_message`` answers a missing or empty packs list: a pool's words
+    name the pool limit, never the single ledger's eight.
+    """
+
+    if not isinstance(payload, dict):
+        return _refusal(CODE_INVALID_PORTFOLIO, packs_message)
+    if any(key not in PORTFOLIO_TOP_KEYS for key in payload):
+        return _refusal(CODE_INVALID_PORTFOLIO, KEYS_MESSAGE)
+    packs = payload.get("packs")
+    if not isinstance(packs, list) or not packs:
+        return _refusal(CODE_INVALID_PORTFOLIO, packs_message)
+    if len(packs) > limit:
+        return _refusal(
+            CODE_PORTFOLIO_TOO_LARGE,
+            f"This portfolio lists {len(packs)} packs; at most {limit} can share one ledger. "
+            f"Remove {len(packs) - limit}.",
+        )
+    for number, entry in enumerate(packs, start=1):
+        refusal = _pack_refusal(number, entry)
+        if refusal is not None:
+            return refusal
+    refusal = _capital_refusal(payload.get("starting_capital"))
+    if refusal is not None:
+        return refusal
+    return _shared_refusal(payload)
 
 
 # ---------------------------------------------------------------------------
@@ -617,6 +723,11 @@ def _pack_words(number: int, words: str) -> str:
 
 _PACK_MESSAGES: dict[str, str] = {
     CODE_REVISION_NOT_FOUND: "its saved revision was not found.",
+    "revision_changed": (
+        "its saved revision's file has changed since it was saved. Move <revision SHA-256>.json out of the drafts "
+        "folder in the Krellbot home (keep it if you want to look at it), then save it again as a new draft and add "
+        "that."
+    ),
     "missing_pack": "its saved revision could not be read as a pack.",
     "legacy_pack_not_runnable": "legacy packs cannot run in research.",
     "invalid_pack": "the pack did not pass validation.",
@@ -687,20 +798,26 @@ def _identify(home: Path, number: int, entry: dict, order: list[dict]) -> dict:
     ``order[number - 1]`` is kept up to date with what resolved, so a refusal lists it.
     """
 
-    from krellbot.application.research import ResearchService
-    from krellbot.application.strategy import RevisionNotFound, StrategyDraftService
+    from krellbot.application.strategy import (
+        RevisionChanged,
+        RevisionNotFound,
+        RevisionUnreadable,
+        StrategyDraftService,
+    )
     from krellbot.data import TF_MS
     from krellbot.pack import lint as pack_lint
     from krellbot.strategy_ir.v1 import strip_editor
 
     try:
-        path = StrategyDraftService(home=home).revision_path(entry["revision_id"])
+        # One read of the revision's file, checked against its id: the pack every step below uses.
+        _path, _raw, pack = StrategyDraftService(home=home).checked_revision(entry["revision_id"])
+    except RevisionChanged:
+        raise _pack_refused("revision_changed", number, order) from None
+    except RevisionUnreadable:
+        raise _pack_refused("missing_pack", number, order) from None
     except (RevisionNotFound, OSError):
         # A draft store that cannot be walked holds no revision this run can read.
         raise _pack_refused(CODE_REVISION_NOT_FOUND, number, order) from None
-    pack = ResearchService(home=home).load_pack(path)
-    if pack is None:
-        raise _pack_refused("missing_pack", number, order)
     if pack_lint.is_legacy(pack):
         raise _pack_refused("legacy_pack_not_runnable", number, order)
     try:
@@ -899,6 +1016,63 @@ def _default_fee(venue: str) -> int:
     return _PAPER_TAKER_BPS.get(venue, 120)
 
 
+def prepare_pools(
+    home: Path,
+    payload: dict,
+    *,
+    resolve_dataset: Callable[[Any, Any], tuple[Any, dict | None]],
+    pack_done: Callable[[int], Any] | None = None,
+    order: list[dict] | None = None,
+) -> list[tuple[dict, PreparedPortfolio]]:
+    """Read and check every pool of a ``pools_v1`` request before any is scored; ``(request, prepared)`` per pool.
+
+    Each pool is prepared exactly as one ledger is (``prepare_portfolio``):
+    its revisions, markets, datasets, gaps, window, holdout locks and
+    aligned bars. A refusal anywhere names its pool and stops the study, so
+    nothing is scored when the last pool's dataset or holdout refuses. Two
+    pools on one venue, quote asset and timeframe are ``duplicate_pool``:
+    one balance belongs in one pool. ``order`` is filled with every pack in
+    study order (index across pools), as far as preparation resolved it;
+    ``pack_done(n)`` counts packs across pools. A misaligned window's
+    ``series`` names its ``pool``; its ``pack`` counts within that pool.
+    Raises ``ValueError`` for a request ``portfolio_request_refusal`` refuses.
+    """
+
+    if payload.get("profile") != POOL_PROFILE or portfolio_request_refusal(payload) is not None:
+        raise ValueError("not a well-formed pooled portfolio request")
+    entries = order if order is not None else []
+    entries[:] = new_portfolio_document("", payload)["declared_order"]
+    prepared: list[tuple[dict, PreparedPortfolio]] = []
+    seen: dict[tuple[str, str, str], int] = {}
+    offset = 0
+    for number, request in enumerate(pool_requests(payload), start=1):
+        local: list[dict] = []
+        counted = None if pack_done is None else (lambda done, base=offset: pack_done(base + done))
+        try:
+            portfolio = prepare_portfolio(
+                home, request, resolve_dataset=resolve_dataset, pack_done=counted, order=local, limit=MAX_POOL_PACKS
+            )
+        except PortfolioRequestRefused as exc:
+            series = None if exc.series is None else {"pool": number, **exc.series}
+            raise PortfolioRequestRefused(exc.code, f"Pool {number}. {exc.message}", entries, series) from None
+        finally:
+            # Whatever this pool resolved, even when it refused or a cancel stopped it.
+            for position, entry in enumerate(local):
+                entries[offset + position] = {**entry, "index": offset + position}
+        offset += len(request["packs"])
+        key = (portfolio.venue, portfolio.quote, portfolio.timeframe)
+        earlier = seen.setdefault(key, number)
+        if earlier != number:
+            raise PortfolioRequestRefused(
+                CODE_DUPLICATE_POOL,
+                f"Pool {number} runs on {portfolio.venue} in {portfolio.quote} on {portfolio.timeframe} bars, as pool "
+                f"{earlier} does. Packs that share a venue, quote and interval share one balance: put them in one pool.",
+                entries,
+            )
+        prepared.append((request, portfolio))
+    return prepared
+
+
 def prepare_portfolio(
     home: Path,
     payload: dict,
@@ -906,6 +1080,7 @@ def prepare_portfolio(
     resolve_dataset: Callable[[Any, Any], tuple[Any, dict | None]],
     pack_done: Callable[[int], Any] | None = None,
     order: list[dict] | None = None,
+    limit: int = MAX_PORTFOLIO_PACKS,
 ) -> PreparedPortfolio:
     """Read and check everything a well-formed request runs; the prepared portfolio, or raise.
 
@@ -918,7 +1093,7 @@ def prepare_portfolio(
     Raises ``ValueError`` for a request ``portfolio_request_refusal`` refuses.
     """
 
-    if portfolio_request_refusal(payload) is not None:
+    if _ledger_refusal(payload, limit) is not None:
         raise ValueError("not a well-formed portfolio request")
     order = order if order is not None else []
     entries: list[dict] = payload["packs"]
@@ -1183,11 +1358,26 @@ def _echo_capital(value: Any) -> Any:
 
 
 def new_portfolio_document(job_id: str, payload: dict) -> dict:
-    """The side-car for a request before it runs: the declared order as asked, nothing resolved."""
+    """The side-car for a request before it runs: the declared order as asked, nothing resolved.
+
+    A well-formed ``pools_v1`` request adds ``profile`` and ``pool_sizes``
+    (each pool's pack count, in order). Its declared order lists every
+    pack across pools, and its capital, venue, quote and timeframe stay
+    null: each pool has its own, and the study has none.
+    """
 
     packs = payload.get("packs") if isinstance(payload, dict) else None
     entries = packs if isinstance(packs, list) else []
+    extras = {}
+    if (
+        isinstance(payload, dict)
+        and payload.get("profile") == POOL_PROFILE
+        and portfolio_request_refusal(payload) is None
+    ):
+        entries = [entry for pool in payload["pools"] for entry in pool["packs"]]
+        extras = {"profile": POOL_PROFILE, "pool_sizes": [len(pool["packs"]) for pool in payload["pools"]]}
     return {
+        **extras,
         "schema_version": PORTFOLIO_SCHEMA_VERSION,
         "job_id": job_id,
         "basis": PORTFOLIO_BASIS,
@@ -1251,6 +1441,196 @@ def scored_document(document: dict, result: PortfolioResult) -> dict:
     }
 
 
+def pool_study_inputs(pools: list[dict]) -> dict:
+    """What a pooled study's id hashes: every pool's own run inputs in order, and their packs flattened.
+
+    Each pool's inputs name its packs in order, its data, capital, costs,
+    window and engine (``run_id_inputs``), so changing any pool, or the
+    order of the pools, changes the study id. ``packs`` lists every pack in
+    study order, as a single ledger's inputs do, for readers that ask
+    whether a study includes a pack.
+    """
+
+    return {
+        "kind": "research.portfolio",
+        "profile": POOL_PROFILE,
+        "pools": pools,
+        "packs": [pack for inputs in pools for pack in inputs["packs"]],
+    }
+
+
+def pool_study_order(documents: list[dict]) -> list[dict]:
+    """Every pool's resolved declared order, in study order and indexed across pools."""
+
+    entries = [entry for document in documents for entry in document["declared_order"]]
+    return [{**entry, "index": index} for index, entry in enumerate(entries)]
+
+
+def scored_ledgers(document: dict) -> list[dict]:
+    """The scored ledgers a side-car holds: each pool of a pooled study, else the document itself."""
+
+    if document.get("profile") == POOL_PROFILE:
+        return list(document["result"]["pools"])
+    return [document]
+
+
+# A pooled study carries no single ledger's figures: each pool has its own.
+_STUDY_NULL_KEYS: tuple[str, ...] = (
+    "starting_capital",
+    "venue",
+    "quote",
+    "timeframe",
+    "refusal_count",
+    "pack_counts",
+    "equity_summary",
+)
+
+
+def bound_pools(document: dict, compute_id: Callable[[dict], str]) -> bool:
+    """Whether a side-car reads as the runner writes it; a pooled study is checked whole, never one pool alone.
+
+    A side-car without ``profile`` is one ledger, checked as before, unless
+    it carries a pooled study's ``pool_sizes``, or ``pools`` in its run
+    inputs or its result. A pooled study must list positive ``pool_sizes``
+    that cover its declared order (at most ``MAX_POOL_PACKS`` packs) and no
+    single ledger's capital, market or figures. Once it has run inputs they
+    must be ``pool_study_inputs`` of one input per pool, under its run id.
+    Scored, its result holds exactly ``pools``: one scored ledger per pool,
+    in order, each this job's, without a profile of its own, under its own
+    run id over the inputs the study names, over the study's window, with
+    one pack result and one declared-order entry per pack, the entries
+    matching the study's in order, and no two pools on one venue, quote and
+    timeframe. Each ledger names exactly what its own inputs ran
+    (``_ledger_matches_inputs``). Anything else is unreadable, so no reader
+    shows a part of the study as the whole, or one pack's result under
+    another.
+    """
+
+    if "profile" not in document:
+        return "pool_sizes" not in document and not any(
+            isinstance(value, dict) and "pools" in value
+            for value in (document.get("run_inputs"), document.get("result"))
+        )
+    if document["profile"] != POOL_PROFILE:
+        return False
+    try:
+        return _study_is_whole(document, compute_id)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError, RecursionError):
+        # ArithmeticError: decimal.InvalidOperation, for amount text that is no number.
+        return False
+
+
+def _study_is_whole(document: dict, compute_id: Callable[[dict], str]) -> bool:
+    sizes, order = document["pool_sizes"], document["declared_order"]
+    if (
+        not isinstance(sizes, list)
+        or not 1 <= len(sizes) <= MAX_POOL_PACKS
+        or not all(type(size) is int and size >= 1 for size in sizes)
+        or not isinstance(order, list)
+        or sum(sizes) != len(order)
+        or len(order) > MAX_POOL_PACKS
+        or any(document[key] is not None for key in _STUDY_NULL_KEYS)
+    ):
+        return False
+    inputs, status, result = document["run_inputs"], document["status"], document["result"]
+    if inputs is None:
+        return document["run_id"] is None and status != STATUS_SCORED and result is None
+    if (
+        not isinstance(inputs.get("pools"), list)
+        or len(inputs["pools"]) != len(sizes)
+        or inputs != pool_study_inputs(inputs["pools"])
+        or document["run_id"] != compute_id(inputs)
+    ):
+        return False
+    if status != STATUS_SCORED:
+        return result is None
+    if not isinstance(result, dict) or set(result) != {"pools"} or not isinstance(result["pools"], list):
+        return False
+    pools = result["pools"]
+    if len(pools) != len(sizes):
+        return False
+    seen: set[tuple[Any, Any, Any]] = set()
+    offset = 0
+    for pool, size, pool_inputs in zip(pools, sizes, inputs["pools"]):
+        if (
+            not isinstance(pool, dict)
+            or "profile" in pool
+            or "pool_sizes" in pool
+            or pool["job_id"] != document["job_id"]
+            or pool["status"] != STATUS_SCORED
+            or pool["run_inputs"] != pool_inputs
+            or pool["run_id"] != compute_id(pool_inputs)
+            or pool["from_ms"] != document["from_ms"]
+            or pool["to_ms"] != document["to_ms"]
+            or pool["result"].get("kind") != RESULT_KIND
+            or not isinstance(pool["result"].get("packs"), list)
+            or len(pool["result"]["packs"]) != size
+            or not isinstance(pool["declared_order"], list)
+            or len(pool["declared_order"]) != size
+            or not _ledger_matches_inputs(pool, pool_inputs)
+        ):
+            return False
+        for position, entry in enumerate(pool["declared_order"]):
+            if order[offset + position] != {**entry, "index": offset + position}:
+                return False
+        key = (pool["venue"], pool["quote"], pool["timeframe"])
+        if key in seen:
+            return False
+        seen.add(key)
+        offset += size
+    return True
+
+
+# What a pool's ledger repeats of the run inputs its id hashes: its capital, costs and window.
+_LEDGER_INPUT_KEYS: tuple[str, ...] = (
+    "starting_capital",
+    "fee_bps",
+    "slippage_bps",
+    "slippage_mult",
+    "from_ms",
+    "to_ms",
+)
+
+
+def _ledger_matches_inputs(ledger: dict, inputs: dict) -> bool:
+    """Whether one pool's ledger names exactly what its own hashed inputs ran.
+
+    Its capital, costs and window; its result's capital, costs and interval;
+    and at each position, its declared-order entry and its pack result name
+    the pack bytes, data, venue, pair, market and interval the inputs list
+    there, with the ledger's venue, quote and interval. The market is read
+    from the hashed venue and pair as the runner read it
+    (``market_identity``). So no figure reads under another pack, market,
+    capital or cost than the one that produced it.
+    """
+
+    packs, order, result = inputs["packs"], ledger["declared_order"], ledger["result"]
+    if (
+        any(ledger[key] != inputs[key] for key in _LEDGER_INPUT_KEYS)
+        or Decimal(result["starting_capital"]) != Decimal(inputs["starting_capital"])
+        or result["fee_bps"] != inputs["fee_bps"]
+        or result["slippage_bps"] != inputs["slippage_bps"]
+        # The engine ran Decimal(str(float)) (``run_prepared``).
+        or Decimal(result["slippage_mult"]) != Decimal(str(inputs["slippage_mult"]))
+        or result["timeframe"] != ledger["timeframe"]
+        or len(packs) != len(order)
+    ):
+        return False
+    for index, (spec, entry, outcome) in enumerate(zip(packs, order, result["packs"])):
+        market = market_identity(spec["venue"], spec["pair"])
+        if (
+            market is None
+            or (ledger["venue"], ledger["quote"], ledger["timeframe"]) != (spec["venue"], market[1], spec["tf"])
+            or entry["index"] != index
+            or any(entry[key] != spec[key] for key in ("pack_sha256", "data_manifest_sha256", "venue", "pair"))
+            or (entry["market"], entry["timeframe"]) != ("/".join(market), spec["tf"])
+            or (outcome["index"], outcome["pack_sha256"], outcome["pair"]) != (index, spec["pack_sha256"], spec["pair"])
+            or (outcome["pack_id"], outcome["pack_version"]) != (entry["pack_id"], entry["pack_version"])
+        ):
+            return False
+    return True
+
+
 def route_document(document: dict) -> dict:
     """The side-car as ``GET /api/v1/jobs/{id}/portfolio`` serves it; the side-car itself is not changed.
 
@@ -1258,12 +1638,16 @@ def route_document(document: dict) -> dict:
     ``equity_summary``), and each pack's ``attempts``, ``fills`` and
     ``refusals`` are cut to their first ``ROUTE_LIST_CAP`` entries.
     ``pack_counts`` and ``refusal_count`` still count every one, and
-    ``list_cap`` names the cut, so nothing reads as fewer than it was.
+    ``list_cap`` names the cut, so nothing reads as fewer than it was. A
+    scored pooled study serves each pool cut the same way, in order.
     """
 
     served = {**document, "list_cap": ROUTE_LIST_CAP}
     result = document.get("result")
     if not isinstance(result, dict):
+        return served
+    if document.get("profile") == POOL_PROFILE:
+        served["result"] = {"pools": [route_document(pool) for pool in result["pools"]]}
         return served
     packs = result.get("packs")
     cut = {key: value for key, value in result.items() if key != "equity_curve"}

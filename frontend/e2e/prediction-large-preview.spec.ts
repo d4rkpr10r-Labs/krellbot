@@ -41,8 +41,10 @@ test("small and sliced files preview the same capture and replay with a checked 
     await page.getByRole("button", { name: "Clear recording" }).click();
     await choose(text);
     await expect(preview.locator("code")).toHaveText(/^[0-9a-f]{64}$/);
+    // The pressed button is disabled during the check, so keyboard focus moves on to its result.
+    await expect(preview).toBeFocused();
     await expect(preview).toContainText(Buffer.byteLength(text) + " bytes");
-    await expect(preview).toContainText("2 of 2 observations contain a book object");
+    await expect(preview).toContainText("2 of 2 observations have an order book");
     digest ||= await preview.locator("code").innerText();
     await expect(preview.locator("code")).toHaveText(digest);
     await page.getByLabel("Forecast observed").fill(dates[0]);
@@ -56,7 +58,7 @@ test("small and sliced files preview the same capture and replay with a checked 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
   await choose(padding + raw.replace('"provider":', '"provider":"kalshi","provider":'));
-  await expect(page.getByText(/Recording unavailable/)).toBeVisible();
+  await expect(page.getByText("Invalid recording. Check its JSON, observation times and books.")).toBeVisible();
   await expect(preview).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Replay result" })).toHaveCount(0);
   journey.assertGuards();

@@ -5,6 +5,8 @@
  * marks anything "valid" or "safe": unknown constructs are reported as
  * unsupported, with the raw detail shown safely as text.
  */
+import { publicPair, publicVenue } from "../paper/marketAvailability";
+import { NumberTooLarge, parsePackTerms, RepeatedField } from "./packJson";
 
 export const NOT_SUPPLIED = "not supplied";
 
@@ -71,6 +73,11 @@ export type ExplainResult = {
   savedStatus: "saved" | "unsaved";
   /** true when the bytes parsed as a JSON object. */
   parsed: boolean;
+  /**
+   * Why JSON.parse reads the bytes yet nothing is explained (ADR 1117): they name
+   * a field twice, or hold a number JSON.parse reads as Infinity. Absent otherwise.
+   */
+  unstated?: "repeated field" | "number too large";
   /** Stored fields we can show but not verify. */
   metadata: {
     label: string | null;
@@ -79,7 +86,7 @@ export type ExplainResult = {
     author: string | null;
     origin: string | null;
   };
-  timeframe: { text: string; supported: boolean };
+  timeframe: { text: string; supported: boolean; interval?: string };
   indicators: IndicatorExplanation[];
   entry: ConditionExplanation;
   exit: ConditionExplanation;
@@ -371,15 +378,33 @@ function describeIndicator(name: string, value: Json): IndicatorExplanation {
   };
 }
 
-function describeTimeframe(value: Json): { text: string; supported: boolean } {
+function describeTimeframe(value: Json): ExplainResult["timeframe"] {
   if (typeof value !== "string" || !(KNOWN_TIMEFRAMES as readonly string[]).includes(value)) {
     return { supported: false, text: `unsupported timeframe (${safelyStringify(value)})` };
   }
   const perBar = value === "1h" ? "hour" : value === "4h" ? "4 hours" : "day";
-  return { supported: true, text: `${value} (one bar per ${perBar})` };
+  return { supported: true, interval: value, text: `${value} (one bar per ${perBar})` };
 }
 
-function describeMarkets(value: Json): MarketExplanation[] {
+// JSON.parse reads 2.0, 2e0 or 20e-1 as 2, but the engine refuses a registry
+// number written with a fraction or exponent. Any such spelling of the key in
+// the bytes counts as a value no registry admits.
+const NON_INTEGER_REGISTRY = /"venue_registry_version"\s*:\s*-?\d+[.eE]/;
+
+/**
+ * Which markets the pack's registry admits. Without `venue_registry_version`
+ * the original venues; with the integer 2 exactly one public market
+ * (Hyperliquid UBTC-USDC or HollaEx BTC-USDT); any other value none, as the
+ * engine refuses it.
+ */
+function registryAdmits(registry: Json | undefined, count: number, venue: string, pair: unknown): boolean {
+  if (registry === undefined) {
+    return (KNOWN_VENUES as readonly string[]).includes(venue);
+  }
+  return registry === 2 && count === 1 && publicVenue(venue) && publicPair(venue) === pair;
+}
+
+function describeMarkets(value: Json, registry: Json | undefined): MarketExplanation[] {
   if (!Array.isArray(value) || value.length === 0) {
     return [
       {
@@ -401,7 +426,7 @@ function describeMarkets(value: Json): MarketExplanation[] {
     }
     const venue = entry.venue;
     const pair = entry.pair;
-    const venueOk = typeof venue === "string" && (KNOWN_VENUES as readonly string[]).includes(venue);
+    const venueOk = typeof venue === "string" && registryAdmits(registry, value.length, venue, pair);
     const pairOk = typeof pair === "string" && /^[A-Z0-9]{2,16}(-[A-Z0-9]{2,16})?$/.test(pair);
     if (!venueOk || !pairOk) {
       return {
@@ -680,15 +705,17 @@ function readMetadataString(pack: Record<string, Json>, key: string): string | n
 export function explainPack(bytes: string, revisionId: string | null): ExplainResult {
   const savedStatus = revisionId === null ? "unsaved" : "saved";
   let parsed = false;
+  let unstated: ExplainResult["unstated"];
   let pack: Record<string, Json> = {};
   try {
-    const value = JSON.parse(bytes) as Json;
+    const value = parsePackTerms(bytes) as Json;
     if (isRecord(value)) {
       pack = value;
       parsed = true;
     }
-  } catch {
-    parsed = false;
+  } catch (cause) {
+    if (cause instanceof RepeatedField) unstated = "repeated field";
+    else if (cause instanceof NumberTooLarge) unstated = "number too large";
   }
 
   const indicatorsInput = pack.indicators;
@@ -710,10 +737,17 @@ export function explainPack(bytes: string, revisionId: string | null): ExplainRe
   const timeframe = describeTimeframe(pack.timeframe);
   const entry = describeCondition(pack.entry, 1);
   const exit = describeCondition(pack.exit, 1);
-  const markets = describeMarkets(pack.markets);
+  const registry = NON_INTEGER_REGISTRY.test(bytes) ? "not an integer" : pack.venue_registry_version;
+  const markets = describeMarkets(pack.markets, registry);
   const allocation = isRecord(pack.risk)
     ? describeAllocation(pack.risk.max_account_pct)
     : { supported: false, text: `an unsupported risk block (${safelyStringify(pack.risk)})` };
+  // A scheduled plan's percent caps what all its buys spend from the balance it
+  // starts with (`execution.recurring.installment`), never one entry's size.
+  if (allocation.supported && pack.schema_version === 1.1 && isRecord(pack.risk) &&
+      isRecord(pack.execution) && isRecord(pack.execution.budget_schedule)) {
+    allocation.text = `at most ${pack.risk.max_account_pct}% of the paper balance at start, across all of this plan's buys`;
+  }
   const stop: StopExplanation = isRecord(pack.risk)
     ? describeStop(pack.risk.stop)
     : {
@@ -736,6 +770,7 @@ export function explainPack(bytes: string, revisionId: string | null): ExplainRe
     revisionId,
     savedStatus,
     parsed,
+    ...(unstated && { unstated }),
     metadata: {
       label: readMetadataString(pack, "label"),
       packId: readMetadataString(pack, "id"),
