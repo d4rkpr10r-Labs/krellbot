@@ -144,8 +144,9 @@ CLOSE_HELD = "close_held"
 CLOSED_BY_STOP = "closed_by_stop"
 # Close code when such a fill sold all the balance showed, but less than the journal attributes.
 CLOSE_UNRESOLVED = "close_unresolved"
-# Close code when the paper run a close names or first read is no longer the run
-# armed: it was stopped or armed again. Nothing is cancelled or sold.
+# Close code when the paper run a close names or first read was armed again, or
+# was stopped once the close held the venue's tick lock (a stop before then is
+# ``not_armed``). Nothing is cancelled or sold.
 PAPER_RUN_CHANGED = "paper_run_changed"
 # Tick ``intent_refused`` code (and close refusal) when the arm's stop could not
 # be confirmed cancelled: the exit is held and nothing is sold.
@@ -3033,7 +3034,7 @@ _CLOSE_MESSAGES = {
     "config_busy": "Another command is updating this run's settings. Try again in a moment. Nothing was sent.",
     PAPER_RUN_CHANGED: (
         "The paper run you reviewed was stopped or armed again, so nothing was cancelled or sold. "
-        "Review the new run, then confirm the close again."
+        "If a run is armed on this venue and pair now, review it, then confirm the close again."
     ),
 }
 
@@ -3120,13 +3121,14 @@ def close_position(
     sell is ambiguous ownership) and an owned quantity above zero.
 
     A paper close acts only on the run it first read: the same run
-    (``_same_run``) from the same armed bytes (``pack_sha256``). It checks
-    that when it reads the arm again under the tick lock, after the candles
-    and before the snapshot, and under the config lock before the marker is
-    saved, and refuses with ``paper_run_changed`` once that run was stopped
-    or armed again (``_paper_run_changed``). After that last check the close
-    completes: a run stopped once its stop is cancelled keeps the sale, and
-    a run armed again then is not held by it.
+    (``_same_run``) from the same armed bytes (``pack_sha256``). When it
+    reads the arm again under the tick lock, nothing armed is still
+    ``not_armed`` and another run is refused with ``paper_run_changed``.
+    After the candles and before the snapshot, and under the config lock
+    before the marker is saved, a run stopped or armed again is refused with
+    ``paper_run_changed`` (``_paper_run_changed``). After that last check
+    the close completes: a run stopped once its stop is cancelled keeps the
+    sale, and a run armed again then is not held by it.
 
     Then, under the config lock: the marker is saved, ``cancel_stops`` runs
     and a fresh snapshot must show no stop resting on the pair, else the
@@ -3265,7 +3267,8 @@ def _close_locked(
     ``observed`` as ``(rules, latest candle)``, for the loss check after it.
 
     ``first`` is the arm the close read before it took the lock: a paper
-    close refuses with ``paper_run_changed`` here, after the candles and in
+    close refuses with ``paper_run_changed`` here once another run is armed
+    (nothing armed is ``not_armed``), and after the candles and in
     ``_set_closed_marker`` once that run was stopped or armed again. The
     stop is cancelled only after the last of these checks.
     """

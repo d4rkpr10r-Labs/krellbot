@@ -1,9 +1,11 @@
 /**
  * Close position names the paper run the status showed: the arm number from
  * the `X-Krellbot-Paper-Arm` header goes back as `arm_id`, so the backend
- * never closes another run. When the run was stopped or armed again, the
- * panel shows the backend's refusal, reads the run as it is now and asks for
- * the pair again before the new run can be closed.
+ * never closes another run. When that run was stopped (`not_armed`, or
+ * `paper_run_changed` once the close was under way) or armed again
+ * (`paper_run_changed`), the panel reads the market again: it says the run
+ * was stopped, with focus on that note as after its own Stop, or shows the
+ * new run beside the backend's refusal and asks for the pair again.
  *
  * `fetch` is an in-memory vi.fn() fake; the status goes through the real HTTP
  * client so the header is read as the workstation reads it.
@@ -29,17 +31,25 @@ const STATUS = {
 };
 
 const CHANGED =
-  "The paper run you reviewed was stopped or armed again, so nothing was cancelled or sold. Review the new run, then confirm the close again.";
+  "The paper run you reviewed was stopped or armed again, so nothing was cancelled or sold. If a run is armed on this venue and pair now, review it, then confirm the close again.";
+const NOT_ARMED = "No strategy is armed on this venue and pair.";
 const CLOSED =
   "Position closed: only this strategy's quantity was sold, after its stop was cancelled. New buys stay paused until you resume them, or stop the run and arm it again.";
 
 function workstation(answers: Array<Record<string, unknown>>) {
-  const server = { armed: true, arm: "7" as string | null, sent: [] as Array<Record<string, unknown>> };
+  const server = {
+    armed: true,
+    arm: "7" as string | null,
+    sent: [] as Array<Record<string, unknown>>,
+    /** What happens to the run while the backend works on a command. */
+    meanwhile: (): void => {},
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/api/v1/commands") {
         server.sent.push(JSON.parse(String(init?.body)).payload);
+        server.meanwhile();
         return Response.json(answers.shift());
       }
       if (!server.armed) {
@@ -58,7 +68,9 @@ function workstation(answers: Array<Record<string, unknown>>) {
 async function confirmClose(): Promise<void> {
   fireEvent.click(await screen.findByRole("radio", { name: "Close position now" }));
   fireEvent.change(screen.getByTestId("paper-close-position-confirm"), { target: { value: "SUIUSD" } });
-  fireEvent.click(screen.getByRole("button", { name: "Close position" }));
+  const close = screen.getByRole("button", { name: "Close position" });
+  close.focus();
+  fireEvent.click(close);
 }
 
 it("sends the arm number shown, and after the run changed asks for the pair again before closing the new run", async () => {
@@ -90,21 +102,35 @@ it("sends the arm number shown, and after the run changed asks for the pair agai
   expect(server.sent).toHaveLength(2);
 });
 
-it("says the run was stopped when the refused close finds no run there any more", async () => {
-  const { server, getStatus, client } = workstation([
-    { ok: false, code: "paper_run_changed", effect: "refused", message: CHANGED },
-  ]);
+it.each([
+  {
+    when: "while the pair is typed",
+    answer: { ok: false, code: "not_armed", effect: "refused", message: NOT_ARMED },
+    stops: "before",
+  },
+  {
+    when: "while the close reads prices",
+    answer: { ok: false, code: "paper_run_changed", effect: "refused", message: CHANGED },
+    stops: "meanwhile",
+  },
+])("says the run was stopped $when, and moves focus to that note", async ({ answer, stops }) => {
+  const { server, getStatus, client } = workstation([answer]);
   render(<StatusPanel client={client} />);
   await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(1));
-  server.armed = false; // the run is stopped while the pair is typed
+  const stop = (): void => {
+    server.armed = false;
+  };
+  if (stops === "before") stop();
+  else server.meanwhile = stop;
 
   await confirmClose();
 
-  expect((await screen.findByTestId("paper-status-stopped-note")).textContent).toBe(
-    "Stopped trend-follow on kraken SUIUSD.",
-  );
+  const note = await screen.findByTestId("paper-status-stopped-note");
+  expect(note.textContent).toBe("Stopped trend-follow on kraken SUIUSD.");
+  await waitFor(() => expect(document.activeElement).toBe(note));
   expect(server.sent).toEqual([{ venue: "kraken", pair: "SUIUSD", confirmation: "SUIUSD", arm_id: "7" }]);
   expect(screen.queryByTestId("paper-close-position")).toBeNull();
+  expect(screen.queryByTestId("paper-close-position-apply")).toBeNull();
   expect(screen.queryByTestId("paper-close-position-ok")).toBeNull();
 });
 

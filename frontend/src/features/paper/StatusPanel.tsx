@@ -2715,7 +2715,12 @@ function ClientStatusPanel({
     return "followed";
   };
 
-  const refreshStatus = async (source: "manual" | "auto" = "manual"): Promise<void> => {
+  // ``focusFrom``: a press that asked for this read, watched as the panel's
+  // own Stop is, so a stop note it brings takes focus as after that Stop.
+  const refreshStatus = async (
+    source: "manual" | "auto" = "manual",
+    focusFrom: StopFocus | null = null,
+  ): Promise<void> => {
     if (inFlightRef.current) {
       if (source === "manual" && autoReadInFlightRef.current) {
         manualReadQueuedRef.current = true;
@@ -2738,7 +2743,7 @@ function ClientStatusPanel({
       if (stoppedSinceShown(shown, next, statusSelect)) {
         // Stopped from the fleet or the armed records: follow another
         // running strategy, as after this panel's own Stop.
-        if ((await followAfterStop(shown, epoch, null)) !== "none") {
+        if ((await followAfterStop(shown, epoch, focusFrom)) !== "none") {
           return;
         }
       }
@@ -2811,6 +2816,7 @@ function ClientStatusPanel({
     command: CommandName,
     action: () => Promise<PaperCommandResult>,
     onConfirmed: () => { status: PaperStatus | null; sentence?: EntriesSentence },
+    focusFrom: StopFocus | null = null,
   ): Promise<void> => {
     if (inFlightRef.current) {
       return;
@@ -2849,7 +2855,10 @@ function ClientStatusPanel({
           type: "command-refused",
           message: refusalMessage(command, result),
         });
-        if (command === "close" && result?.code === "paper_run_changed") {
+        if (
+          command === "close" &&
+          (result?.code === "paper_run_changed" || result?.code === "not_armed")
+        ) {
           // The run shown was stopped or armed again, and nothing was sent.
           // Once this command ends, read the market again as Refresh status
           // does: the run there now shows, or the stop is said, and a new
@@ -2915,7 +2924,7 @@ function ClientStatusPanel({
         dispatch({ type: "live-stop-superseded" });
       }
       if (rereadRun && epoch === epochRef.current) {
-        void refreshStatus("auto");
+        await refreshStatus("auto", focusFrom);
       }
     }
   };
@@ -3054,6 +3063,9 @@ function ClientStatusPanel({
   const handleClose = (): Promise<void> => {
     const current = state.status;
     const confirmation = closeConfirmValue;
+    // A run found stopped takes Close away: its stop note takes focus, as
+    // after the panel's own Stop.
+    const focusFrom = watchStopFocus(document);
     return runCommand(
       "close",
       // The run the operator reviewed: the backend closes no other one.
@@ -3070,7 +3082,8 @@ function ClientStatusPanel({
         // A close holds new buys; the follow-up status read reconciles it.
         return { status: current, sentence: "Entries paused" as EntriesSentence };
       },
-    );
+      focusFrom,
+    ).finally(() => focusFrom.release());
   };
 
   const release = useReleasePolicy();

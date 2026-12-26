@@ -3,10 +3,13 @@
 The workstation shows the paper run's arm number (``X-Krellbot-Paper-Arm``)
 and sends it with ``positions.close``. The engine refuses a close whose arm
 number is not the run armed now, and binds every close to the run it first
-read: a run stopped or armed again before the close cancels the stop and
-saves its marker is refused with ``paper_run_changed`` and keeps its stop and
-position. Once the stop is cancelled, the sale completes whatever happens to
-the run, so a refusal never leaves a stop cancelled.
+read. A run stopped before the close takes the venue's tick lock is
+answered ``not_armed``. A run armed again, or stopped once the close holds
+that lock, before the close saves its marker and cancels the stop, is
+refused with ``paper_run_changed`` and keeps its stop and position; one
+that changed while the close read candles has no snapshot read. Once the
+stop is cancelled, the sale completes whatever happens to the run, so a
+``paper_run_changed`` refusal never leaves a stop cancelled.
 
 Each test arms a real paper run through ``PaperService``, buys with the CLI's
 offline tick and closes through the loopback API with the paper venue over
@@ -163,7 +166,7 @@ def _assert_refused_as_changed(answer: dict) -> None:
     assert answer["client_order_id"] is None and answer["sold_qty"] is None, answer
     assert answer["message"] == (
         "The paper run you reviewed was stopped or armed again, so nothing was cancelled or sold. "
-        "Review the new run, then confirm the close again."
+        "If a run is armed on this venue and pair now, review it, then confirm the close again."
     )
 
 
@@ -250,6 +253,46 @@ def test_a_run_replaced_before_the_close_takes_the_venue_lock_is_left_untouched(
     assert replace == []
     assert _effects(home) == before
     assert (_armed(home).arm_id, _armed(home).closed_by_operator_at) == ("2", None)
+
+
+def test_a_run_stopped_before_the_close_takes_the_venue_lock_is_answered_not_armed(home, monkeypatch):
+    run = _Run(home, monkeypatch)
+    stopped: list = []  # what the home holds once the run is stopped
+
+    def stop() -> None:
+        run.stop()
+        stopped.append((_config_bytes(home), _effects(home)))
+
+    stop_first = [stop]
+
+    class _StoppedFirst(kb_run.TickLock):
+        def acquire(self):
+            _run_all(stop_first)
+            return super().acquire()
+
+    monkeypatch.setattr(kb_run, "TickLock", _StoppedFirst)
+
+    answer = run.close(arm_id="1")
+
+    assert stop_first == []
+    assert (answer["code"], answer["ok"], answer["effect"]) == ("not_armed", False, "refused"), answer
+    assert answer["message"] == "No strategy is armed on this venue and pair."
+    assert stopped == [(_config_bytes(home), _effects(home))]
+
+
+@pytest.mark.parametrize("change", ["stopped", "stopped and armed again"])
+def test_a_close_reads_no_snapshot_once_its_run_changed_while_it_read_candles(home, monkeypatch, change):
+    run = _Run(home, monkeypatch)
+    before = _effects(home)
+    run.on_read.append(run.stop if change == "stopped" else run.replace)
+    snapshots: list[str] = []
+    run.on_snapshot.append(lambda: snapshots.append("read"))
+
+    _assert_refused_as_changed(run.close(arm_id="1"))
+
+    assert run.on_read == []
+    assert snapshots == [], "the close read the venue's snapshot after its run changed"
+    assert _effects(home) == before
 
 
 @pytest.mark.parametrize("named", [{}, {"arm_id": "1"}], ids=["no arm number", "arm number"])
