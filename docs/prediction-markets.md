@@ -554,7 +554,11 @@ same refusal.
 A paper position reads **unresolved** with `future_settlement` when the
 provider reports a final settled more than five seconds after its own
 observation. It reads `open_with_outcome` when an open contract reports a
-result, a settlement value, even zero, or a settlement time. A position
+result, a settlement value, even zero, or a settlement time. It reads
+`settlement_unit_mismatch` when a final names a unit other than its venue's
+own: USD on Kalshi, pUSD on Polymarket. Only a final must name that unit. A
+non-final read in another unit is not a contradiction. Nothing is
+converted. See [ADR 1174](adr/1174-paper-settlement-unit.md). A position
 already unresolved for another reason keeps that reason. Cash, inventory
 and any earlier payout stay unchanged. While the position is unresolved,
 its strategy buys nothing.
@@ -564,10 +568,11 @@ again leaves the position unresolved. If the position was never settled and
 only such reads left it unresolved, the first newer non-final read without
 a contradiction gives it that read's ordinary state: open while the
 contract is open, otherwise pending. A pending position waits for the
-final. Only a final pays, once, even under an entry freeze, and only if it
-was read no more than five seconds before any settlement time it reports. A
-position settled before, even at a zero payout, or unresolved for another
-reason, stays unresolved until a final.
+final. Only a final in the venue's unit pays, once, even under an entry
+freeze, and only if it was read no more than five seconds before any
+settlement time it reports. A position settled before, even at a zero
+payout, or unresolved for another reason, stays unresolved until such a
+final.
 
 With a paper loss limit set, an unresolved position has no value, so the
 check that reads it freezes every new entry on the workstation, as for any
