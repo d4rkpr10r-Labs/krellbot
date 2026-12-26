@@ -11,9 +11,6 @@ export class RepeatedField extends Error {
 export const REPEATED_FIELD = "The same field appears twice. Keep one value for each field, then save.";
 export const REPEATED_FIELD_IN_FILE =
   "The same field appears twice in this file. Keep one value for each field, then choose the file again.";
-/** A saved revision is never changed: the owner fixes the text in the editor and saves it again. */
-export const REPEATED_FIELD_IN_REVISION =
-  "The same field appears twice in this saved revision. Keep one value for each field, then save a new revision.";
 
 /** Text holding a number JSON.parse reads as Infinity or -Infinity, such as `1e400` (ADR 1117). */
 export class NumberTooLarge extends Error {
@@ -24,8 +21,6 @@ export class NumberTooLarge extends Error {
 }
 
 export const NUMBER_TOO_LARGE = "A number is too large to read. Use a smaller number, then save.";
-export const NUMBER_TOO_LARGE_IN_REVISION =
-  "A number in this saved revision is too large to read. Use a smaller number, then save a new revision.";
 
 /**
  * {@link parsePackJson} for words that state a strategy's terms (ADR 1117): it also throws
@@ -35,8 +30,10 @@ export const NUMBER_TOO_LARGE_IN_REVISION =
  * past 2^53 is the float64 the engine runs.
  */
 export function parsePackTerms(text: string): unknown {
-  const value = parsePackJson(text);
-  if (holdsInfinity(value)) throw new NumberTooLarge();
+  const value: unknown = JSON.parse(text);
+  const found = { infinity: false };
+  if (fieldCount(value, found) !== colonCount(text)) throw new RepeatedField();
+  if (found.infinity) throw new NumberTooLarge();
   return value;
 }
 
@@ -78,30 +75,20 @@ function colonCount(text: string): number {
   return colons;
 }
 
-/** The fields of every object in `value`, walked without recursion so any depth JSON.parse reads is counted. */
-function fieldCount(value: unknown): number {
+/**
+ * The fields of every object in `value`, walked without recursion so any depth JSON.parse reads is counted.
+ * With `found`, the same walk notes a number JSON.parse read as Infinity.
+ */
+function fieldCount(value: unknown, found?: { infinity: boolean }): number {
   let fields = 0;
   const pending: unknown[] = [value];
   while (pending.length > 0) {
     const item = pending.pop();
+    if (found && typeof item === "number" && !Number.isFinite(item)) found.infinity = true;
     if (typeof item !== "object" || item === null) continue;
     const children = Array.isArray(item) ? item : Object.values(item);
     if (!Array.isArray(item)) fields += children.length;
     for (const child of children) pending.push(child);
   }
   return fields;
-}
-
-/** Whether `value` holds Infinity or -Infinity at any depth, walked as {@link fieldCount} walks. */
-function holdsInfinity(value: unknown): boolean {
-  const pending: unknown[] = [value];
-  while (pending.length > 0) {
-    const item = pending.pop();
-    if (typeof item === "number") {
-      if (!Number.isFinite(item)) return true;
-    } else if (typeof item === "object" && item !== null) {
-      for (const child of Array.isArray(item) ? item : Object.values(item)) pending.push(child);
-    }
-  }
-  return false;
 }

@@ -14,7 +14,6 @@ import type { PaperArmDraftSummary } from "../paper/client";
 import { publicPair, publicVenue } from "../paper/marketAvailability";
 import { isValidPaperBalance } from "../paper/StatusPanel";
 import { VENUES } from "../strategies/ownedStrategy";
-import { parsePackTerms } from "../strategies/packJson";
 
 export const GUIDED_STEPS = ["strategy", "market", "limits", "review"] as const;
 
@@ -188,10 +187,10 @@ export function percentOf(amount: string, pct: string): string | null {
   return fraction === "" ? whole : `${whole}.${fraction}`;
 }
 
-/** The pack's `risk.max_account_pct` (a whole percent, 1–100), or null, as for text that repeats a field (ADR 1117). */
+/** The pack's `risk.max_account_pct` (a whole percent, 1–100), or null. */
 export function riskCapFromPack(bytes: string): number | null {
   try {
-    const pack: unknown = parsePackTerms(bytes);
+    const pack: unknown = JSON.parse(bytes);
     const risk =
       pack && typeof pack === "object" ? (pack as { risk?: unknown }).risk : undefined;
     const pct =

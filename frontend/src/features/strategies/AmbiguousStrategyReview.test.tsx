@@ -1,26 +1,17 @@
 /**
- * A review states one value for each term of a strategy (ADR 1117). Text that
- * names a field twice, escaped spellings included, or holds a number that
- * JSON.parse reads as Infinity, gets no review, order size, explained rules or
- * CSV, only words saying why and what to fix. Every finite number still reads
- * as the engine runs it, so no valid strategy loses its review.
+ * A review states one value for each term of a strategy (ADR 1117). Text beside
+ * the Editor that names a field twice, escaped spellings included, or holds a
+ * number that JSON.parse reads as Infinity, gets no review, order size, explained
+ * rules or CSV, only words saying why and what to fix. Every finite number still
+ * reads as the engine runs it, so no valid strategy loses its review.
  */
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import crossover from "../../../../src/krellbot/packs/examples/starter-dual-ma-crossover.json";
 import forward from "../paper/forwardPlanExamples.json";
 import { spotSummary } from "../paper/RunSummary";
-import { riskCapFromPack } from "../run-guided/guidedSteps";
 import { explainPack } from "./explainPack";
-import {
-  NUMBER_TOO_LARGE,
-  NUMBER_TOO_LARGE_IN_REVISION,
-  NumberTooLarge,
-  parsePackTerms,
-  REPEATED_FIELD,
-  REPEATED_FIELD_IN_REVISION,
-  RepeatedField,
-} from "./packJson";
+import { NUMBER_TOO_LARGE, NumberTooLarge, parsePackTerms, REPEATED_FIELD, RepeatedField } from "./packJson";
 import { StrategyExplanation } from "./StrategyExplanation";
 
 afterEach(cleanup);
@@ -41,26 +32,22 @@ const basket = JSON.stringify(forward.plans.basket);
 const closeAbove = (number: string) =>
   JSON.stringify({ ...crossover, entry: ["close", ">", "__N__"] }).replace('"__N__"', number);
 
-const SAVED = "rev-saved";
-const START_REPEATED = `${REPEATED_FIELD_IN_REVISION} A paper run started from it uses the last value.`;
-const START_TOO_LARGE = `${NUMBER_TOO_LARGE_IN_REVISION} A paper run started from it reads that number as infinity.`;
+const UNKNOWN = spotSummary("{");
 
 describe("strategy text with two values for one term", () => {
   it.each([
-    ["an unsaved cap named twice, once escaped", null, recurring.replace('"cap_quote":', '"cap_quote":"10","cap_\\u0071uote":'), REPEATED_FIELD, START_REPEATED],
-    ["a saved basket with two execution blocks", SAVED, basket.replace('"execution":', '"execution":{},"execution":'), REPEATED_FIELD_IN_REVISION, START_REPEATED],
-    ["a saved percentage too large to read", SAVED, recurring.replace('"max_account_pct":10', '"max_account_pct":1e650'), NUMBER_TOO_LARGE_IN_REVISION, START_TOO_LARGE],
-    ["an unsaved rule against a number too large to read", null, closeAbove("1e400"), NUMBER_TOO_LARGE, START_TOO_LARGE],
-    ["an unsaved rule against a negative number too large to read", null, closeAbove("-1e400"), NUMBER_TOO_LARGE, START_TOO_LARGE],
-  ] as const)("%s gets no review, size, rules or CSV, only what to fix", (_case, revisionId, bytes, words, startWords) => {
+    ["an unsaved cap named twice, once escaped", null, recurring.replace('"cap_quote":', '"cap_quote":"10","cap_\\u0071uote":'), REPEATED_FIELD],
+    ["an unsaved basket with two execution blocks", null, basket.replace('"execution":', '"execution":{},"execution":'), REPEATED_FIELD],
+    // Save sends 1e650 as null; the Editor then passes its own text on as the saved revision's.
+    ["saved text with a percentage too large to read", "rev-saved", recurring.replace('"max_account_pct":10', '"max_account_pct":1e650'), NUMBER_TOO_LARGE],
+    ["an unsaved rule against a number too large to read", null, closeAbove("1e400"), NUMBER_TOO_LARGE],
+    ["an unsaved rule against a negative number too large to read", null, closeAbove("-1e400"), NUMBER_TOO_LARGE],
+  ] as const)("%s gets no review, size, rules or CSV, only what to fix", (_case, revisionId, bytes, words) => {
     const rules = explainPack(bytes, revisionId);
     expect(rules.parsed).toBe(false);
     expect(rules.hasUnknowns).toBe(true);
     expect(rules.metadata.label).toBeNull();
-    // Before this paper run, where Start reads the saved revision.
-    expect(spotSummary(bytes, { venue: "kraken", pair: "SUIUSD" }, "1000")).toEqual({
-      market: "Unknown", trigger: "Unknown", size: "Unknown", loss: "Unknown", blocks: startWords,
-    });
+    expect(spotSummary(bytes)).toEqual(UNKNOWN);
     render(<StrategyExplanation bytes={bytes} revisionId={revisionId} />);
     expect(screen.queryByTestId("paper-run-summary")).toBeNull();
     expect(screen.queryByTestId("strategy-explanation-entry")).toBeNull();
@@ -79,13 +66,6 @@ describe("strategy text with two values for one term", () => {
     expect(screen.getByTestId("paper-run-summary").textContent).toContain("At most 90 quote units");
     expect(screen.queryByTestId("strategy-explanation-unparsed")).toBeNull();
     expect(screen.getByTestId("strategies-explanation-csv-export").hasAttribute("disabled")).toBe(false);
-  });
-
-  it("states no risk per buy in a guided run from a saved revision that repeats a field", () => {
-    const repeated = recurring.replace('"max_account_pct":10', '"max_account_pct":5,"max_\\u0061ccount_pct":25');
-    expect(riskCapFromPack(recurring)).toBe(10);
-    expect(riskCapFromPack(repeated)).toBeNull();
-    expect(riskCapFromPack(recurring.replace('"execution":', '"execution":{},"execution":'))).toBeNull();
   });
 
   it("names the repeat first when text both repeats a field and holds a number too large to read", () => {

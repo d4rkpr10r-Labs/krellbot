@@ -96,15 +96,13 @@ inputs when you press Start.
 
 ## When the review is withheld
 
-A review states one value for each term. Text that names a field twice,
-such as two spending caps or an escaped spelling of the same name, gets
-no review, order size, explained rules or CSV export. Neither does a
-number too large to read, such as `1e400`. Strategies says which and
-what to fix: "The same field appears twice. Keep one value for each
-field, then save." Correct the text and the review comes back.
+A review states one value for each term. Strategy text beside the
+editor that names a field twice, such as two spending caps or an escaped
+spelling of the same name, gets no review, order size, explained rules
+or CSV export. Neither does a number too large to read, such as `1e400`.
+Strategies says which and what to fix: "The same field appears twice.
+Keep one value for each field, then save." Correct the text and the
+review comes back.
 
-A saved revision is never changed, so for one that holds such text the
-words end "then save a new revision". If you start a paper run from it
-anyway, the run uses the last value of a repeated field and reads such a
-number as infinity. **Before this paper run** says so. See
-[ADR 1117](adr/1117-ambiguous-review.md).
+Run reads the revision as the server parsed it, so its review states the
+value Start uses. See [ADR 1117](adr/1117-ambiguous-review.md).

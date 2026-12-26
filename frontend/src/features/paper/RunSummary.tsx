@@ -2,9 +2,8 @@ import { useEffect, useState } from "react";
 import { formatMarket } from "../../components/format/marketName";
 import { PROVIDERS, type Provider } from "../markets/client";
 import type { PredictionPack } from "../markets/PredictionPack";
-import { conditionSentence, explainPack } from "../strategies/explainPack";
+import { conditionSentence, explainPack, type ExplainResult } from "../strategies/explainPack";
 import type { OwnedRevisionBytes } from "../strategies/libraryClient";
-import { NUMBER_TOO_LARGE_IN_REVISION, REPEATED_FIELD_IN_REVISION } from "../strategies/packJson";
 import { paperCoverage } from "./marketAvailability";
 import { forwardSummary } from "./forwardSummary";
 import { scheduledSummary } from "./scheduledSummary";
@@ -16,14 +15,6 @@ const unavailable: Summary = {
   market: "Unknown", trigger: "Unknown", size: "Unknown", loss: "Unknown",
   blocks: "The rules could not be verified. Check this saved revision and its market before starting.",
 };
-// Start reads the saved revision as the engine does, where JSON's last value wins (ADR 0720), so say so (ADR 1117).
-const unstated = {
-  "repeated field": { ...unavailable, blocks: `${REPEATED_FIELD_IN_REVISION} A paper run started from it uses the last value.` },
-  "number too large": {
-    ...unavailable,
-    blocks: `${NUMBER_TOO_LARGE_IN_REVISION} A paper run started from it reads that number as infinity.`,
-  },
-} as const;
 
 // A callout inside a host panel. Not a `kbot-` section, which the shell paints
 // as a nested panel (shell.css). "Most you can lose" leaves a pack's own
@@ -44,10 +35,11 @@ function SummaryRows({ summary }: { summary: Summary }) {
 /**
  * Read only declared rules. Titles and catalogue IDs cannot supply missing values.
  * `balance` is the paper balance typed for this start; a scheduled plan's cap reads it.
+ * `rules` is `explainPack(bytes)` when the caller has already built it.
  */
-export function spotSummary(bytes: string, market?: Market, balance?: string): Summary {
-  const rules = explainPack(bytes, null);
-  if (!rules.parsed) return rules.unstated ? unstated[rules.unstated] : unavailable;
+export function spotSummary(bytes: string, market?: Market, balance?: string,
+  rules: ExplainResult = explainPack(bytes, null)): Summary {
+  if (!rules.parsed) return unavailable;
   const pack = JSON.parse(bytes);
   if (pack.schema_version !== 1 && pack.schema_version !== 1.1) return unavailable;
   const markets = rules.markets.filter(m => m.supported &&
@@ -95,8 +87,10 @@ export function spotSummary(bytes: string, market?: Market, balance?: string): S
   };
 }
 
-export function SpotSummary({ bytes, market, balance }: { bytes?: string; market?: Market; balance?: string }) {
-  return <SummaryRows summary={bytes ? spotSummary(bytes, market, balance) : unavailable} />;
+export function SpotSummary({ bytes, market, balance, rules }: {
+  bytes?: string; market?: Market; balance?: string; rules?: ExplainResult;
+}) {
+  return <SummaryRows summary={bytes ? spotSummary(bytes, market, balance, rules) : unavailable} />;
 }
 
 type ReadRevision = (id: string) => Promise<OwnedRevisionBytes>;
