@@ -98,10 +98,10 @@ for a resting buy, under **Forward paper accounts**: its kind, venue, markets, s
 (`active` reads **running**, `closing` reads **close requested**), the exact quantity of each
 asset it holds and the cash held back, in the account's currency. It shows no price, cost or
 result. The list reads every account file whole, as read, advance and close do, but it replays
-nothing, takes no lock and writes nothing. An account that fails any of those checks, even one
-that holds nothing, makes the whole summary unavailable instead of shortening the list. On
-Windows, a step or close that saves while the list is reading that file answers `forward_busy`;
-retry it.
+nothing, takes no lock and writes nothing. A file that fails the checks those commands make,
+even one that holds nothing, or a folder that cannot be listed makes the whole summary
+unavailable instead of shortening the list. On Windows, a step or close that saves while the
+list is reading that file answers `forward_busy`; retry it.
 
 ## In paper risk
 

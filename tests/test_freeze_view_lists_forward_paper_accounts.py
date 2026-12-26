@@ -81,6 +81,13 @@ def test_a_frozen_grid_and_basket_are_listed_with_their_holdings_and_the_cash_he
     assert "private" not in text and str(home) not in text and grid.id not in text and basket.id not in text
 
 
+def test_an_account_that_only_holds_cash_back_for_a_resting_buy_is_listed(home, monkeypatch):
+    grid = Session(home, monkeypatch)
+    grid.start()
+    live_gate.engage_kill(home, reason="private note", now=10)
+    assert _view(grid)["forward"] == [{**GRID, "holdings": [], "reserved": "80.00000000"}]
+
+
 def test_a_frozen_step_buys_nothing_and_leaves_the_holding_listed_until_a_close_sells_it(home, monkeypatch):
     grid, basket = _frozen_grid_and_basket(home, monkeypatch)
     # A close request is not an entry, so the freeze lets it through. Its sale waits for the next bar.

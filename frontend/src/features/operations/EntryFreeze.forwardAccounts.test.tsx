@@ -93,10 +93,15 @@ it.each([
   ["a quantity in exponent form", [{ ...GRID, holdings: [{ market: "SUIUSD", asset: "SUI", quantity: "4E+1" }] }]],
   ["held-back cash that is a number", [{ ...GRID, reserved: 40 }]],
   ["an account without a status", [{ ...GRID, status: undefined }]],
+  ["an account without a venue", [{ ...GRID, venue: undefined }]],
+  ["a holding without a market", [{ ...GRID, holdings: [{ asset: "SUI", quantity: "4" }] }]],
+  ["a quantity with a leading zero", [{ ...GRID, holdings: [{ market: "SUIUSD", asset: "SUI", quantity: "04" }] }]],
+  ["a quantity that ends in a point", [{ ...GRID, holdings: [{ market: "SUIUSD", asset: "SUI", quantity: "4." }] }]],
   ["an account without a currency", [{ ...GRID, currency: "" }]],
 ])("shows %s as unavailable, never a shorter list", async (_case, forward) => {
   answers({ generation: 4, arms: 1, markets: [{ venue: "kraken", market: "SUIUSD", buy_fills: 2 }], forward });
   const banner = await openReceipts();
   expect(within(banner).getByText(UNAVAILABLE)).toBeDefined();
+  expect(within(banner).getByText("A forward paper account file that cannot be read also causes this.")).toBeDefined();
   expect(within(banner).queryAllByRole("listitem")).toEqual([]);
 });

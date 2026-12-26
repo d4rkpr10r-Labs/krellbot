@@ -1,5 +1,5 @@
 import {
-  createContext, useCallback, useContext, useEffect, useState, type ReactNode,
+  createContext, useCallback, useContext, useEffect, useId, useState, type ReactNode,
 } from "react";
 import "./EntryFreeze.css";
 
@@ -123,6 +123,7 @@ function describe(row: ForwardAccount) {
 
 function Committed({ generation }: { generation: number }) {
   const [report, setReport] = useState<Report | null>();
+  const accounts = useId();
   useEffect(() => {
     const controller = new AbortController();
     const deadline = window.setTimeout(() => controller.abort(), 8_000);
@@ -134,7 +135,8 @@ function Committed({ generation }: { generation: number }) {
   return <>
     <strong>Committed before freeze</strong>
     {report === undefined ? <p>Reading local receipts…</p> : report === null ?
-      <p>Receipts unavailable. Review the run history before taking action.</p> :
+      <><p>Receipts unavailable. Review the run history before taking action.</p>
+        <p>A forward paper account file that cannot be read also causes this.</p></> :
       <>
         <p>{report.arms} paper {report.arms === 1 ? "arm" : "arms"} still registered. Earlier buys stand. Counts span retained history, including closed positions. Spot counts include every buy fill each paper wallet has recorded.</p>
         {report.markets.length > 0 && <ul>{report.markets.map(row =>
@@ -142,11 +144,11 @@ function Committed({ generation }: { generation: number }) {
             {row.venue} · {row.market} · {row.buy_fills} recorded buy {row.buy_fills === 1 ? "fill" : "fills"}
           </li>)}</ul>}
         {!!report.forward?.length && <>
-          <strong>Forward paper accounts</strong>
+          <strong id={accounts}>Forward paper accounts</strong>
           <p>These hold something now or hold cash back for a resting buy. A freeze stops their new buys, so a
             resting buy cannot fill while it lasts. It does not close what they hold: their sales, stops and exits
             continue on each bar you send, and a close still sells their holdings from the next bar.</p>
-          <ul aria-label="Forward paper accounts">{report.forward.map((row, index) =>
+          <ul aria-labelledby={accounts}>{report.forward.map((row, index) =>
             <li key={index}>{describe(row)}</li>)}</ul>
         </>}
       </>}
