@@ -1,0 +1,151 @@
+/*
+ * What your bot did and why (M41). KRELL-SIGNAL-20261010 tokens only.
+ * Not a surface of its own: a hairline sets it apart from the run, under it
+ * on a phone and in the right column on a desktop. Checks are rows between
+ * hairlines, like the run's facts; a check's exact record sits behind a
+ * muted Details toggle, like a one name's exact names.
+ */
+
+.kbot-guided-run__watch-run {
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+  min-width: 0;
+}
+
+.kbot-bot-activity {
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+  min-width: 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+
+.kbot-bot-activity__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.kbot-bot-activity__title {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.kbot-bot-activity__head > .kbot-guided-run__tag {
+  margin-left: 0;
+}
+
+.kbot-bot-activity__loading,
+.kbot-bot-activity__empty,
+.kbot-bot-activity__note {
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}
+
+.kbot-bot-activity__checks {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-bottom: 1px solid var(--line);
+}
+
+.kbot-bot-activity__check {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--line);
+}
+
+.kbot-bot-activity__time {
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.kbot-bot-activity__did {
+  font-size: var(--font-size-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.kbot-bot-activity__why {
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}
+
+.kbot-bot-activity__details {
+  min-width: 0;
+  font-size: var(--font-size-sm);
+}
+
+.kbot-bot-activity__toggle {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  min-height: var(--control-height-compact);
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
+  cursor: pointer;
+}
+
+.kbot-bot-activity__toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.kbot-bot-activity__toggle::before {
+  content: "";
+  width: 0.4em;
+  height: 0.4em;
+  margin-inline: 2px var(--space-2);
+  border-block-end: 2px solid currentColor;
+  border-inline-end: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.kbot-bot-activity__details[open] > .kbot-bot-activity__toggle::before {
+  transform: rotate(45deg);
+}
+
+.kbot-bot-activity__record {
+  margin: var(--space-1) 0 0;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Desktop: the run on the left, what it did in the right column. The run's
+   facts take one column there, each term beside its value. */
+@media (min-width: 1024px) {
+  .kbot-guided-run__watch--with-activity {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    column-gap: var(--space-5);
+    align-items: start;
+  }
+
+  .kbot-guided-run__watch--with-activity > .kbot-bot-activity {
+    padding-top: 0;
+    padding-left: var(--space-5);
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+
+  .kbot-guided-run__watch--with-activity .kbot-guided-run__facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kbot-guided-run__watch--with-activity .kbot-guided-run__facts .kbot-guided-run__review-row {
+    grid-template-columns: minmax(120px, 32%) minmax(0, 1fr);
+  }
+}
