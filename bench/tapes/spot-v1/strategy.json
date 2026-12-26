@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "public-spot-v1",
+  "version": "1.0.0",
+  "label": "Synthetic next-open cross",
+  "author": "Krellbot",
+  "timeframe": "1h",
+  "indicators": {"sma2": {"fn": "sma", "src": "close", "len": 2}},
+  "entry": ["close", "crosses_above", "sma2"],
+  "exit": ["close", "crosses_below", "sma2"],
+  "risk": {"max_account_pct": 100, "stop": {"type": "pct", "pct": 10}},
+  "markets": [{"venue": "kraken", "pair": "SUIUSD"}]
+}

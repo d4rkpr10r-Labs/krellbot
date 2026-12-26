@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import secrets
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -299,6 +301,14 @@ class FakePaymentTransport:
         self.calls: list[dict[str, Any]] = []
         self.refund_calls: list[dict[str, Any]] = []
 
+    def post(self, path: str, payload: dict[str, str]) -> dict[str, str]:
+        """Simulate opening a test session. Payment completion is a separate event."""
+        self.calls.append({"path": path, "payload": dict(payload)})
+        if path != "/api/checkout" or self.outcome != "paid":
+            return {}
+        session = "cs_test_" + secrets.token_hex(16)
+        return {"session_id": session, "url": "https://checkout.stripe.com/c/pay/" + session}
+
     def create_session(self, sku: str, *, metadata: dict[str, Any]) -> dict[str, Any]:
         self.calls.append({"sku": sku, "metadata": dict(metadata)})
         if self.outcome == "paid":
@@ -320,6 +330,49 @@ class FakePaymentTransport:
         if self.refund_outcome == "failed":
             return {"status": "failed", "refund_id": None}
         return {"status": "unreachable", "refund_id": None}
+
+
+class SubscriptionStore(Protocol):
+    def post(self, path: str, payload: dict[str, str]) -> object: ...
+
+
+def _install_nonce(home: Path) -> str:
+    """A checkout-specific opaque binding, independent of telemetry and device IDs."""
+    from krellbot.config import home_file_lock
+
+    path = home / "checkout-nonce"
+    with home_file_lock(home, "checkout-nonce.lock") as acquired:
+        if not acquired:
+            raise OSError("checkout busy")
+        try:
+            nonce = path.read_text(encoding="ascii")
+        except FileNotFoundError:
+            nonce = secrets.token_hex(32)
+            kb_paths.atomic_write(path, nonce.encode("ascii"))
+        if not re.fullmatch(r"[0-9a-f]{64}", nonce):
+            raise ValueError("invalid install nonce")
+        return nonce
+
+
+def start_subscription(home: Path, store: SubscriptionStore | None) -> dict[str, str] | None:
+    """Only an injected test store may start checkout until billing is enabled."""
+    if store is None:
+        return None
+    try:
+        reply = store.post("/api/checkout", {"install_nonce": _install_nonce(home)})
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(reply, dict):
+        return None
+    session = reply.get("session_id")
+    url = reply.get("url")
+    if not isinstance(session, str) or not re.fullmatch(r"cs_test_[a-zA-Z0-9]{1,200}", session):
+        return None
+    if not isinstance(url, str) or len(url) > 8192 or not url.isascii() or not url.isprintable():
+        return None
+    if " " in url or "\\" in url or url.partition("#")[0] != "https://checkout.stripe.com/c/pay/" + session:
+        return None
+    return {"status": "pending", "url": url, "session_id": session}
 
 
 class UrllibCheckoutTransport:

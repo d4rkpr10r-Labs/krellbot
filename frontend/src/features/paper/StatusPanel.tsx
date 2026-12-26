@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
+import { SpotStartContract } from "./PaperContract";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket, formatVenueName } from "../../components/format/marketName";
+import { SavedRunSummary } from "./RunSummary";
 import { formatStrategyName } from "../../components/format/strategyName";
 import {
   exactTitle,
@@ -11,7 +13,7 @@ import {
 } from "../../components/format/decimalFormat";
 import { DiagnosticReport } from "../diagnostics/DiagnosticReport";
 import { getCsrf } from "../../session";
-import { paperMarketAvailability } from "./marketAvailability";
+import { EXTRA_VENUES, paperMarketAvailability, publicVenue } from "./marketAvailability";
 import type {
   PaperArmDraftSummary,
   PaperClient,
@@ -21,6 +23,7 @@ import type {
   PaperStatus,
   PaperStatusSelect,
 } from "./client";
+import { StrategyReviewCard } from "./StrategyReviewCard";
 import { ReplayComparePanel } from "./ReplayComparePanel";
 import { PaperStatusCsvExport } from "./PaperStatusCsvExport";
 import { PaperPnlPositionChart } from "./PaperPnlPositionChart";
@@ -35,9 +38,12 @@ import { leftInPlaceSentence, leftInPlaceTitle } from "./leftInPlace";
 import { refusalSentence } from "./refusalWords";
 import {
   CLOSE_POSITION_DISCLOSURE,
+  LIVE_CLOSE_POSITION_DISCLOSURE,
   PAUSE_NEW_BUYS_DISCLOSURE,
   STOP_RUN_DISCLOSURE,
 } from "./stopRunDisclosure";
+import { liveSectionPosture } from "../operations/LiveSection";
+import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import "./StatusPanel.position.css";
 import "./StatusPanel.signal.css";
 // M30.5: next-entry size preview.
@@ -118,7 +124,7 @@ export type StatusPanelProps = {
 
 type EntriesSentence = "Entries active" | "Entries paused";
 
-type CommandName = "pause" | "resume" | "disarm" | "raise_stop" | "close";
+type CommandName = "pause" | "resume" | "disarm" | "raise_stop" | "close" | "stop_live";
 
 /** Arm venues offered by the paper surface (paper mode only). */
 const ARM_VENUES: readonly string[] = ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom", "binanceus", "phemex", "bingx", "coinex", "bitmart", "weex"];
@@ -196,14 +202,24 @@ type PanelState = {
   unknownOutcome: string | null;
   /** Backend-confirmed raise-stop echo, mirrored verbatim from `message`. */
   raiseStopEcho: string | null;
-  /** Backend-confirmed close echo, mirrored verbatim from `message`. */
-  closeEcho: string | null;
+  /**
+   * Backend-confirmed close echo, mirrored verbatim from `message`, with the
+   * confirmed market, pack and paper arm it belongs to.
+   */
+  closeEcho: CloseEcho | null;
   /** Owned position read from `GET /api/v1/paper/position`; null = none read. */
   position: PaperPosition | null;
   /** Honest failure surface for a position read that did not decode. */
   positionError: string | null;
   /** Resting stop read for the confirmed market; null = none read yet. */
   restingStop: RestingStopRead | null;
+};
+
+type CloseEcho = {
+  message: string;
+  market: string | null;
+  pack: string | undefined;
+  arm: string | undefined;
 };
 
 const INITIAL_STATE: PanelState = {
@@ -224,6 +240,7 @@ type PanelAction =
   | { type: "status"; status: PaperStatus }
   | { type: "unavailable" }
   | { type: "command-start"; command: CommandName }
+  | { type: "live-stop-superseded" }
   | { type: "command-refused"; message: string }
   | { type: "unknown-outcome"; message: string }
   | { type: "position"; position: PaperPosition }
@@ -282,6 +299,7 @@ function commandLabel(command: CommandName | "arm"): string {
   if (command === "arm") return "Start paper run";
   if (command === "raise_stop") return "Raise stop";
   if (command === "close") return "Close position";
+  if (command === "stop_live") return "Stop live run";
   return "Stop paper run";
 }
 
@@ -509,6 +527,205 @@ async function postClosePosition(
     throw new Error(`positions.close failed: ${response.status}`);
   }
   return (await response.json()) as PaperCommandResult;
+}
+
+const LIVE_CLOSE_UNKNOWN =
+  "The workstation got no answer, so it is not known whether the close was sent, and this run's stop may already be cancelled. A close that was sent is never sent again: Krellbot settles it from the exchange's own record and refuses another Close on this exchange until then. More → Operations → Unresolved orders lists it.";
+
+function liveCloseMessage(code: string, message: string): string {
+  switch (code) {
+    case "live_disabled":
+      return "Live orders are turned off where this Krellbot runs, so nothing was cancelled or sent. The live trading guide, linked from Deploy, explains this setting.";
+    case "live_not_authorized":
+      return "This run's exchange and pair have no current live authorization, so nothing was cancelled or sent. Live authorization is in More → Operations.";
+    case "venue_rejected":
+    case "close_held":
+      return message + " Until then this position has no stop at the exchange. Check that a replacement stop is in place.";
+    case "outcome_unknown":
+      return message + " Its stop was cancelled first, so if the sell did not go through, the position has no stop until the close is settled.";
+    case "stop_cancel_failed":
+    case "stop_cancel_unreconciled":
+      return message + " Stop coverage is unknown. Check the exchange.";
+    default:
+      return message;
+  }
+}
+
+// Navigation can unmount even StatusPanel. Keep only the last operation per
+// market in this tab. A typed confirmation never leaves its session and run.
+type CloseState = { pending: true } | { pending: false; text: string; ok: boolean };
+const liveCloses = new Map<string, CloseState>();
+const closeListeners = new Set<() => void>();
+
+function subscribeClose(listener: () => void) {
+  closeListeners.add(listener);
+  return () => { closeListeners.delete(listener); };
+}
+
+function publishClose(market: string, state: CloseState) {
+  liveCloses.set(market, state);
+  closeListeners.forEach((notify) => notify());
+}
+
+function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopInFlight, renderStop }: {
+  venue: string;
+  pair: string;
+  pack: string;
+  paused: boolean;
+  onChanged: () => void;
+  stopping: boolean;
+  stopInFlight: () => boolean;
+  renderStop: (venue: string, closing: boolean) => JSX.Element;
+}) {
+  const disclosure = useId();
+  const [typed, setTyped] = useState("");
+  const market = JSON.stringify([venue, pair]);
+  const operation = useSyncExternalStore(subscribeClose, () => liveCloses.get(market));
+  const pending = operation?.pending === true;
+  const answer = operation && !operation.pending ? operation : null;
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  async function close() {
+    if (stopInFlight() || liveCloses.get(market)?.pending || typed !== pair) return;
+    publishClose(market, { pending: true });
+    let result: PaperCommandResult | null;
+    try {
+      result = await postClosePosition(venue, pair, typed);
+    } catch {
+      result = null;
+    }
+
+    if (
+      typeof result?.ok !== "boolean" ||
+      typeof result.code !== "string" || !result.code ||
+      typeof result.message !== "string" || !result.message.trim() ||
+      (result.effect !== "changed" && result.effect !== "refused") ||
+      (result.ok && result.effect !== "changed")
+    ) {
+      if (mounted.current) setTyped("");
+      publishClose(market, { pending: false, text: LIVE_CLOSE_UNKNOWN, ok: false });
+      return;
+    }
+    publishClose(market, { pending: false, text: liveCloseMessage(result.code, result.message), ok: result.ok });
+    if (mounted.current && result.effect === "changed") {
+      setTyped("");
+      onChanged();
+    }
+  }
+
+  return (
+    <>
+      <section className="kbot-paper-status" aria-label="Live controls">
+        <header className="kbot-paper-status__head">
+          <h2 className="kbot-paper-status__title">Live status</h2>
+          <p className="kbot-paper-status__next">Next: close the position, or engage the kill switch in Operations</p>
+        </header>
+        <div className="kbot-paper-status__body">
+          <p className="kbot-paper-status__identity">{pack} · {venue} · {pair}</p>
+          {paused && <p>New buys on this run are off.</p>}
+          <p>Krellbot cannot pause or resume a live run yet. The kill switch in Operations stops new buys on every live run.</p>
+          <div className="kbot-paper-status__close">
+            <label>
+              Type {pair} to close the position
+              <input
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={pending || stopping}
+                value={typed}
+                onChange={(event) => setTyped(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="kbot-paper-status__action kbot-paper-status__action--caution"
+              disabled={pending || stopping || typed !== pair}
+              aria-describedby={disclosure}
+              onClick={() => void close()}
+            >
+              {pending ? "Closing…" : "Close position"}
+            </button>
+            <p id={disclosure}>{LIVE_CLOSE_POSITION_DISCLOSURE}</p>
+          </div>
+          {answer && <p role={answer.ok ? "status" : "alert"}>{answer.text}</p>}
+        </div>
+      </section>
+      {renderStop(venue, pending)}
+    </>
+  );
+}
+
+/**
+ * POST ``live.disarm``, Run's Stop on a live arm, the same way as
+ * ``postClosePosition`` (not a PaperClient method). The engine reads the
+ * stored record, so only a live run is stopped; refusals arrive as HTTP 200
+ * ``ok: false`` bodies. A non-2xx response is a transport failure and maps to
+ * the unknown-outcome path. Never retried.
+ */
+async function postLiveDisarm(venue: string, pair: string): Promise<PaperCommandResult> {
+  const response = await fetch("/api/v1/commands", {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+    body: JSON.stringify({
+      schema_version: "1",
+      command: "live.disarm",
+      payload: { venue, pair },
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(`live.disarm failed: ${response.status}`);
+  }
+  return (await response.json()) as PaperCommandResult;
+}
+
+/*
+ * What Stop live run does, said beside the control, and what a live stop
+ * left, said after it.
+ *
+ * Engine evidence: ``live.disarm`` is ``application.paper.stop_live_run``. It
+ * removes the stored live record through ``run.remove_armed``, as
+ * ``run.disarm_pack`` does, and sends nothing to the exchange: no order is
+ * sent, cancelled or placed. ``run.tick`` evaluates armed records only, so
+ * afterwards Krellbot no longer manages the position: nothing raises or
+ * re-places a stop for it or acts on an exit signal for it, and Close
+ * position has no arm to close. A stop resting at the exchange still sells
+ * if the price reaches it. Neither this panel nor the engine reads whether
+ * one rests (a Close cancels the stop before it sells, so a Close the
+ * exchange refused or that was held leaves none, and a stop may have
+ * executed or been cancelled by hand), so the words say "any stop".
+ */
+
+/** "trend-follow on Kraken · SUI/USD", or as much of it as the status names. */
+function liveRunLabel(row: Pick<PaperStatus, "pack_id" | "venue" | "pair"> | null | undefined): string {
+  const market = row?.venue && row.pair ? formatMarket({ venue: row.venue, pair: row.pair }) : "";
+  return [row?.pack_id ?? "the live run", market].filter((part) => part !== "").join(" on ");
+}
+
+function liveStopDisclosure(venue: string): string {
+  const where = formatVenueName(venue);
+  return (
+    `Stop live run removes the arm only and sends nothing to ${where}. Any position this run holds on ${where} ` +
+    "stays open, and any stop resting there for it stays and can still sell. After the stop, Krellbot no longer " +
+    "manages that position: it raises or re-places no stop for it and acts on no exit signal. To end it, close " +
+    `the position and cancel any stop left for it on ${where}.`
+  );
+}
+
+function liveStoppedNote(stopped: PaperStatus | null): string {
+  const where = stopped?.venue ? formatVenueName(stopped.venue) : "the exchange";
+  return (
+    `Stopped ${liveRunLabel(stopped)}. Nothing was sent to ${where}: any position the run held there stays ` +
+    "open, and any stop resting there for it stays and can still sell. Krellbot no longer manages that position " +
+    `or re-places a stop for it. To end it, close the position and cancel any stop left for it on ${where}.`
+  );
 }
 
 /**
@@ -926,7 +1143,10 @@ async function leftInPlaceNote(
         row.venue === venue && row.pair === pair && (pack_id === undefined || row.pack_id === pack_id),
     );
     return run !== undefined
-      ? { text: leftInPlaceSentence(run.left_in_place), exact: leftInPlaceTitle(run.left_in_place) }
+      ? {
+          text: leftInPlaceSentence(run.left_in_place, false, "confirmed-stop"),
+          exact: leftInPlaceTitle(run.left_in_place, "confirmed-stop"),
+        }
       : null;
   } catch {
     return null;
@@ -952,11 +1172,26 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       return {
         ...state,
         status: next,
+        // A Close receipt, and what its loss check found, stays only with
+        // the same armed market, pack and paper arm.
+        closeEcho:
+          next.armed === true &&
+          state.closeEcho !== null &&
+          state.closeEcho.market !== null &&
+          state.closeEcho.market === marketIdentity(next) &&
+          state.closeEcho.pack === next.pack_id &&
+          state.closeEcho.arm === next.paperArmId
+            ? state.closeEcho
+            : null,
         unavailable: false,
         unknownOutcome: null,
         sentence: next.armed ? sentenceFor(next.entries_paused) : state.sentence,
         position: keepPosition ? state.position : null,
         positionError: keepError ? state.positionError : null,
+        errorMessage:
+          state.status?.mode === "live" && marketIdentity(state.status) !== marketIdentity(next)
+            ? null
+            : state.errorMessage,
         restingStop: keptRestingStop(next, state.restingStop),
       };
     }
@@ -981,6 +1216,8 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       }
       return { ...state, restingStop: action.read };
     }
+    case "live-stop-superseded":
+      return state.pending === "stop_live" ? { ...state, pending: null } : state;
     case "command-start": {
       return {
         ...state,
@@ -1038,7 +1275,14 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
         status: nextStatus,
         sentence: action.sentence ?? state.sentence,
         raiseStopEcho: action.raiseStopEcho ?? state.raiseStopEcho,
-        closeEcho: action.closeEcho ?? state.closeEcho,
+        closeEcho: action.closeEcho
+          ? {
+              message: action.closeEcho,
+              market: marketIdentity(nextStatus),
+              pack: nextStatus?.pack_id,
+              arm: nextStatus?.paperArmId,
+            }
+          : state.closeEcho,
         position: keepPosition ? state.position : null,
         positionError: keepError ? state.positionError : null,
         restingStop: keptRestingStop(nextStatus, state.restingStop),
@@ -1111,6 +1355,8 @@ export function sizePreviewSentence(preview: PaperSizePreview, exact = false, ar
       }
       return `${SIZE_PREVIEW_LABEL}: ${size} at the last saved close.`;
     }
+    case "scheduled":
+      return "Scheduled paper buys can add to an open position. Check Operations for each installment, skip and remaining budget.";
     case "holding":
       return armForm
         ? "This strategy's stopped run left a position on this market. Armed again, it holds that and buys nothing until it sells."
@@ -1521,6 +1767,18 @@ function formatRevisionOptionLabel(row: PaperArmDraftSummary): string {
   return `${shortId}${pairSuffix}`;
 }
 
+type InitialDrafts = {
+  request: Promise<PaperArmDraftSummary[]>;
+  status: PaperStatus;
+  rows?: PaperArmDraftSummary[];
+};
+
+function firstChoice(rows: PaperArmDraftSummary[], preferred: string | null) {
+  const draft = rows.find(row => row.revision_id === preferred) ?? rows[0];
+  const venue = draft?.markets?.[0]?.venue;
+  return { revisionId: draft?.revision_id ?? "", venue: venue && (ARM_VENUES.includes(venue) || publicVenue(venue)) ? venue : undefined };
+}
+
 /**
  * The paper arm form: pick an existing owned, runnable revision, enter a
  * paper balance and arm it through the authenticated ``paper.arm``
@@ -1529,6 +1787,7 @@ function formatRevisionOptionLabel(row: PaperArmDraftSummary): string {
  */
 function ArmForm({
   client,
+  initialDrafts,
   onOpenStrategies,
   onArmConfirmed,
   onPendingChange,
@@ -1538,6 +1797,7 @@ function ArmForm({
   onReplaceNotStarted,
 }: {
   client: PaperClient;
+  initialDrafts?: InitialDrafts;
   onOpenStrategies?: () => void;
   /**
    * Fired exactly once per backend-confirmed arm (never on a refusal or an
@@ -1566,11 +1826,12 @@ function ArmForm({
     typeof client.arm === "function" &&
     typeof client.listOwnedDrafts === "function";
 
-  const [drafts, setDrafts] = useState<PaperArmDraftSummary[] | null>(null);
+  const initial = useRef(initialDrafts && { ...initialDrafts, preferredRevisionId });
+  const [drafts, setDrafts] = useState<PaperArmDraftSummary[] | null>(() => initialDrafts?.rows ?? null);
   const [draftRetry, setDraftRetry] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [revisionId, setRevisionId] = useState("");
-  const [venue, setVenue] = useState(ARM_VENUES[0]);
+  const [revisionId, setRevisionId] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).revisionId);
+  const [chosenVenue, setVenue] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).venue ?? ARM_VENUES[0]);
   const [balance, setBalance] = useState(initialArmBalance);
   const [pending, setPending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -1597,8 +1858,11 @@ function ArmForm({
     if (list === undefined) {
       return;
     }
-    list
-      .call(client)
+    if (initial.current?.preferredRevisionId !== preferredRevisionId || draftRetry) {
+      initial.current = undefined;
+    }
+    if (initial.current?.rows) return;
+    (initial.current?.request ?? list.call(client))
       .then((rows) => {
         if (cancelled) {
           return;
@@ -1608,11 +1872,8 @@ function ArmForm({
         const armable = rows.filter((row) => row.runnable === true);
         setDrafts(armable);
         setLoadError(null);
-        const initialDraft = armable.find((row) => row.revision_id === preferredRevisionId) ?? armable[0];
-        const firstVenue = initialDraft?.markets?.[0]?.venue;
-        if (firstVenue && ARM_VENUES.includes(firstVenue)) {
-          setVenue(firstVenue);
-        }
+        const first = firstChoice(armable, preferredRevisionId);
+        if (first.venue) setVenue(first.venue);
         setRevisionId((current) => {
           if (
             preferredRevisionId &&
@@ -1642,6 +1903,14 @@ function ArmForm({
   // balance, read without arming once the form names a strategy, a market
   // on the venue and a balance above zero.
   const previewDraft = drafts?.find((row) => row.revision_id === revisionId) ?? null;
+  // Hyperliquid and HollaEx (registry v2) are offered only beside a draft
+  // that names them. A choice the selector no longer offers shows and sends
+  // the first original venue instead.
+  const armVenues = [
+    ...ARM_VENUES,
+    ...EXTRA_VENUES.filter((name) => previewDraft?.markets?.some((market) => market.venue === name)),
+  ];
+  const venue = armVenues.includes(chosenVenue) ? chosenVenue : ARM_VENUES[0];
   const previewHasMarket =
     previewDraft !== null &&
     (previewDraft.markets === undefined || previewDraft.markets.some((market) => market.venue === venue));
@@ -1880,7 +2149,7 @@ function ArmForm({
                 const nextRevision = event.target.value;
                 setRevisionId(nextRevision);
                 const firstMarket = drafts.find((row) => row.revision_id === nextRevision)?.markets?.[0];
-                if (firstMarket && ARM_VENUES.includes(firstMarket.venue)) {
+                if (firstMarket && (ARM_VENUES.includes(firstMarket.venue) || publicVenue(firstMarket.venue))) {
                   setVenue(firstMarket.venue);
                 }
               }}
@@ -1915,7 +2184,7 @@ function ArmForm({
                 }}
                 disabled={pending}
               >
-                {ARM_VENUES.map((name) => {
+                {armVenues.map((name) => {
                   const market = selectedDraft?.markets?.find((entry) => entry.venue === name);
                   return (
                     <option key={name} value={name} disabled={selectedDraft?.markets !== undefined && !market?.pair}>
@@ -1964,6 +2233,9 @@ function ArmForm({
               ) : null}
             </p>
           ) : null}
+          {selectedDraft && selectedPair && (
+            <SpotStartContract venue={venue} pair={selectedPair} timeframe={selectedDraft.timeframe ?? ""} />
+          )}
           <SizePreviewNote read={sizePreview} testId="paper-arm-size-preview" armForm />
           {!balanceValid ? (
             <p
@@ -1974,6 +2246,10 @@ function ArmForm({
               Enter the paper balance as a plain decimal, e.g. 1000 or 250.50
             </p>
           ) : null}
+          {revisionId && client.readRunSummary && (
+            <SavedRunSummary revisionId={revisionId} read={client.readRunSummary}
+              market={{ venue, pair: selectedPair ?? "" }} balance={balanceValid ? balance : undefined} />
+          )}
           <button
             ref={submitRef}
             type="button"
@@ -2021,7 +2297,17 @@ function ArmForm({
   );
 }
 
-export function StatusPanel({
+export function StatusPanel(props: StatusPanelProps): JSX.Element {
+  // Client replacement starts a new session. Drop the old status, selection
+  // and outstanding reads together, even when a refresh accompanies the switch.
+  const [session, setSession] = useState({ client: props.client, visit: 0 });
+  if (session.client !== props.client) {
+    setSession({ client: props.client, visit: session.visit + 1 });
+  }
+  return <ClientStatusPanel key={session.visit} {...props} />;
+}
+
+function ClientStatusPanel({
   client,
   openRehearsal = false,
   onOpenStrategies,
@@ -2038,6 +2324,7 @@ export function StatusPanel({
   armCapitalReader,
 }: StatusPanelProps): JSX.Element {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
+  const [initialDrafts, setInitialDrafts] = useState<InitialDrafts>();
   // A direct handoff only affects this visit. The saved disclosure choice
   // for ordinary Advanced visits stays intact, even when it was closed.
   const [rehearsalFirst] = useState(openRehearsal);
@@ -2119,6 +2406,21 @@ export function StatusPanel({
       .then((next) => {
         if (epoch !== epochRef.current) {
           return;
+        }
+        // Start the initial revision read as soon as status confirms no run.
+        // A ready list can join the same paint. A slower one stays visible as
+        // pending and the form adopts that request instead of issuing another.
+        if (state.status === null && next.armed === false && client.arm && client.listOwnedDrafts) {
+          const list = client.listOwnedDrafts;
+          const request = Promise.resolve().then(() => list.call(client));
+          const first = { status: next, request };
+          setInitialDrafts(first);
+          void request.then((rows) => {
+            if (epoch === epochRef.current) {
+              const ready = rows.filter(row => row.runnable === true);
+              setInitialDrafts(prior => prior === first ? { ...first, rows: ready } : prior);
+            }
+          }).catch(() => { /* The form reports a failed listing and offers retry. */ });
         }
         dispatch({ type: "status", status: next });
       })
@@ -2360,6 +2662,8 @@ export function StatusPanel({
     epoch: number,
     focusFrom: StopFocus | null,
   ): Promise<"followed" | "none" | "stale"> => {
+    // A live run left nothing in a paper wallet: its note says what stays at the exchange instead.
+    const live = stopped?.mode === "live";
     const [next, left] = await Promise.all([
       (async (): Promise<PaperStatus | null> => {
         try {
@@ -2369,12 +2673,16 @@ export function StatusPanel({
           return null;
         }
       })(),
-      leftInPlaceNote(client, stopped),
+      live ? Promise.resolve(null) : leftInPlaceNote(client, stopped),
     ]);
     if (epoch !== epochRef.current) {
       return "stale";
     }
-    const note = left === null ? `Stopped ${marketLabel(stopped)}.` : `Stopped ${marketLabel(stopped)}. ${left.text}`;
+    const note = live
+      ? liveStoppedNote(stopped)
+      : left === null
+        ? `Stopped ${marketLabel(stopped)}.`
+        : `Stopped ${marketLabel(stopped)}. ${left.text}`;
     const exactNote = left?.exact !== undefined ? `Stopped ${marketLabel(stopped)}. ${left.exact}` : undefined;
     if (
       !next ||
@@ -2488,6 +2796,7 @@ export function StatusPanel({
     void refreshStatus("auto");
   }, [refreshKey]);
 
+  const liveStopInFlight = useRef(false);
   const runCommand = async (
     command: CommandName,
     action: () => Promise<PaperCommandResult>,
@@ -2562,7 +2871,7 @@ export function StatusPanel({
             : undefined,
       });
       onStatusMutated?.();
-      if (command !== "disarm") {
+      if (command !== "disarm" && command !== "stop_live") {
         // Reconcile the sentence with the server after a confirmed command:
         // a single follow-up read, not polling.
         try {
@@ -2585,6 +2894,9 @@ export function StatusPanel({
       }
     } finally {
       inFlightRef.current = false;
+      if (command === "stop_live" && epoch !== epochRef.current) {
+        dispatch({ type: "live-stop-superseded" });
+      }
     }
   };
 
@@ -2633,6 +2945,40 @@ export function StatusPanel({
     }
   };
 
+  // Stop live run: the same flow as Stop paper run, through ``live.disarm``.
+  const handleStopLive = async (): Promise<void> => {
+    const current = state.status;
+    if (
+      !current?.armed || current.mode !== "live" || !current.venue || !current.pair ||
+      (statusSelect && (current.venue !== statusSelect.venue || current.pair !== statusSelect.pair)) ||
+      liveCloses.get(JSON.stringify([current.venue, current.pair]))?.pending
+    ) return;
+    if (inFlightRef.current || liveStopInFlight.current) return;
+    const focusFrom = watchStopFocus(document);
+    liveStopInFlight.current = true;
+    try {
+      let confirmed = false;
+      await runCommand(
+        "stop_live",
+        () => postLiveDisarm(current?.venue ?? "", current?.pair ?? ""),
+        () => {
+          confirmed = true;
+          // The backend confirmed the stop of this live run.
+          return { status: { schema_version: "1", armed: false } };
+        },
+      );
+      if (!confirmed) {
+        return;
+      }
+      await followAfterStop(current, ++epochRef.current, focusFrom);
+    } finally {
+      liveStopInFlight.current = false;
+      focusFrom.release();
+    }
+  };
+  const liveStopTitleId = useId();
+  const liveStopDisclosureId = useId();
+
   const [raiseStopValue, setRaiseStopValue] = useState("");
   // M41: the field's validation shows only once the person has typed in it.
   const [raiseStopTyped, setRaiseStopTyped] = useState(false);
@@ -2662,9 +3008,18 @@ export function StatusPanel({
   // Close position: the operator types the pair back before the control
   // enables; the backend checks it again and refuses a mismatch.
   const [closeConfirmValue, setCloseConfirmValue] = useState("");
+  const [closeFirst, setCloseFirst] = useState(false);
+  const stopChoiceId = useId();
+  const closeInput = useRef<HTMLInputElement>(null);
+  // Clear old confirmations before controls for another strategy can be used.
+  useLayoutEffect(() => {
+    setCloseFirst(false);
+    setCloseConfirmValue("");
+  }, [state.status?.venue, state.status?.pair, state.status?.pack_id, state.status?.armed]);
   const closeConfirmId = useId();
   const closeDisclosureId = useId();
   const closeConfirmed =
+    closeFirst &&
     typeof state.status?.pair === "string" &&
     state.status.pair !== "" &&
     closeConfirmValue === state.status.pair;
@@ -2677,17 +3032,28 @@ export function StatusPanel({
       () => postClosePosition(current?.venue ?? "", current?.pair ?? "", confirmation),
       () => {
         setCloseConfirmValue("");
+        setCloseFirst(false);
         // A close holds new buys; the follow-up status read reconciles it.
         return { status: current, sentence: "Entries paused" as EntriesSentence };
       },
     );
   };
 
+  const release = useReleasePolicy();
+  const live = state.status;
+
+
   const paperControls =
     state.status?.armed === true &&
     state.status.venue &&
     state.status.pair &&
     state.status.mode === "paper";
+  // Close depends on release posture. Stop always checks the stored run.
+  const liveStopMarket =
+    live?.armed === true && live.mode === "live" && live.venue && live.pair &&
+    (!statusSelect || (live.venue === statusSelect.venue && live.pair === statusSelect.pair))
+      ? { venue: live.venue, pair: live.pair }
+      : null;
   // The strategy this status shows, so its charts are its own.
   const chartMarket =
     state.status?.venue && state.status.pair
@@ -2705,6 +3071,79 @@ export function StatusPanel({
         {state.unknownOutcome}
       </p>
     ) : null;
+
+  const liveStopControl = (venue: string, closing: boolean) => (
+    <div
+      className="kbot-paper-status__control"
+      role="group"
+      aria-labelledby={liveStopTitleId}
+      data-testid="live-run-controls"
+    >
+      <h3 id={liveStopTitleId} className="kbot-paper-status__control-title">
+        Control the run
+      </h3>
+      <div className="kbot-paper-status__control-buttons">
+        <button
+          type="button"
+          className="kbot-paper-status__action kbot-paper-status__action--danger"
+          disabled={busy || closing}
+          aria-describedby={liveStopDisclosureId}
+          onClick={() => {
+            void handleStopLive();
+          }}
+        >
+          {state.pending === "stop_live" ? "Stopping…" : "Stop live run"}
+        </button>
+      </div>
+      <p
+        className="kbot-paper-status__empty"
+        id={liveStopDisclosureId}
+        data-testid="live-stop-run-disclosure"
+      >
+        {liveStopDisclosure(venue)}
+      </p>
+    </div>
+  );
+  const liveStopError = state.errorMessage !== null ? (
+    <div>
+      <p className="kbot-paper-status__error" role="alert" data-testid="paper-status-error">
+        {state.errorMessage}
+      </p>
+      <DiagnosticReport />
+    </div>
+  ) : null;
+
+  const liveControls = (
+    live?.armed && live.mode === "live" && live.venue && live.pair && live.pack_id &&
+    (!statusSelect || (live.venue === statusSelect.venue && live.pair === statusSelect.pair)) &&
+    liveSectionPosture(null, release) === "live_allowed"
+  ) ? (
+      <LiveClosePanel
+        key={JSON.stringify([release.session, live.venue, live.pair, live.pack_id])}
+        venue={live.venue}
+        pair={live.pair}
+        pack={live.pack_id}
+        paused={live.entries_paused === true}
+        stopping={busy}
+        stopInFlight={() => liveStopInFlight.current}
+        renderStop={(venue, closing) => (
+          <>
+            {liveStopControl(venue, closing)}
+            {unknownAlert}
+            {state.unknownOutcome !== null && (
+              <button type="button" disabled={busy} onClick={() => void refreshStatus()}>
+                Refresh status
+              </button>
+            )}
+            {liveStopError}
+          </>
+        )}
+        onChanged={() => {
+          onStatusMutated?.();
+          void refreshStatus("auto");
+        }}
+      />
+  ) : null;
 
   const nextActionLabel = paperControls
     ? "Next: pause new buys, resume, or stop"
@@ -2737,11 +3176,12 @@ export function StatusPanel({
     <section
       className="kbot-paper-status"
       role="region"
-      aria-label="Paper controls"
+      aria-label={liveControls ? "Run controls" : "Paper controls"}
       data-testid="paper-status-panel"
       data-pending={state.pending ?? ""}
     >
       {rehearsalFirst ? rehearsal : null}
+      {!liveControls && (
       <header className="kbot-paper-status__head">
         <h2 ref={titleRef} tabIndex={-1} className="kbot-paper-status__title">
           Paper status
@@ -2753,6 +3193,7 @@ export function StatusPanel({
           {nextActionLabel}
         </p>
       </header>
+      )}
       {stoppedNote !== null ? (
         <StoppedNote text={stoppedNote.text} title={stoppedNote.title} focusFrom={stoppedNote.focusFrom} />
       ) : null}
@@ -2765,7 +3206,7 @@ export function StatusPanel({
           className="kbot-paper-status__first-viewport"
           data-testid="paper-workstation-first-viewport"
         >
-        {paperControls ? (
+        {liveControls ?? (paperControls ? (
           <>
             <div className="kbot-paper-status__identity" data-testid="paper-status-identity">
               <details>
@@ -2886,11 +3327,20 @@ export function StatusPanel({
                 pack={state.status.pack_id}
               />
             )}
+            {/* M35.5: the strategy review, beside Why different?. It reads
+                nothing until asked. A new run, pair or venue remounts it,
+                which drops a late answer; a refresh keeps a typed reason. */}
+            {paperControls && chartMarket && state.status?.pack_id && (
+              <StrategyReviewCard
+                key={JSON.stringify([chartMarket.venue, chartMarket.pair, state.status.pack_id, armEpoch])}
+                venue={chartMarket.venue}
+                pair={chartMarket.pair}
+              />
+            )}
             {/* M41: the run's controls are one "Control the run" group, Stop
                 in the destructive style, with what Pause and Stop do inside
                 it. The panel's own tools (Export, Refresh status) sit apart,
-                under a hairline. Labels, requests and disclosures are as
-                before; only their placement changes. */}
+                under a hairline. A sale always requires the typed pair. */}
             <div className="kbot-paper-status__actions kbot-paper-status__run-actions">
               <div
                 className="kbot-paper-status__control"
@@ -2928,10 +3378,41 @@ export function StatusPanel({
                   >
                     {state.pending === "resume" ? "Resuming…" : "Resume new buys"}
                   </button>
+                </div>
+                <fieldset className="kbot-paper-status__stop-choice" disabled={busy}>
+                  <legend>When stopping this run</legend>
+                  <label>
+                    <input
+                      type="radio"
+                      name={stopChoiceId}
+                      checked={!closeFirst}
+                      onChange={() => {
+                        setCloseFirst(false);
+                        setCloseConfirmValue("");
+                      }}
+                    />
+                    Keep managed exits (default)
+                  </label>
+                  <label>
+                    <input
+                      type="radio"
+                      name={stopChoiceId}
+                      checked={closeFirst}
+                      aria-controls={closeConfirmId}
+                      onChange={() => {
+                        setCloseFirst(true);
+                        setCloseConfirmValue("");
+                        closeInput.current?.focus();
+                      }}
+                    />
+                    Close position now
+                  </label>
+                </fieldset>
+                <div className="kbot-paper-status__control-buttons">
                   <button
                     type="button"
                     className="kbot-paper-status__action kbot-paper-status__action--danger"
-                    disabled={busy}
+                    disabled={busy || closeFirst}
                     aria-describedby={runControlsDisclosureId}
                     onClick={() => {
                       void handleDisarm();
@@ -2948,6 +3429,59 @@ export function StatusPanel({
                   {PAUSE_NEW_BUYS_DISCLOSURE} {STOP_RUN_DISCLOSURE}
                 </p>
               </div>
+              {/* Close position: sells only this strategy's own quantity after
+                  the operator types the pair back. The input is never
+                  prefilled; the backend's own check is the validator. */}
+              <div
+                className="kbot-paper-status__close"
+                data-testid="paper-close-position"
+              >
+                <label
+                  className="kbot-paper-status__field"
+                  htmlFor={closeConfirmId}
+                >
+                  Type {state.status?.pair} to close the position
+                  <input
+                    id={closeConfirmId}
+                    ref={closeInput}
+                    className="kbot-paper-status__input"
+                    data-testid="paper-close-position-confirm"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={closeConfirmValue}
+                    onChange={(event) => {
+                      if (event.target.value !== "") setCloseFirst(true);
+                      setCloseConfirmValue(event.target.value);
+                    }}
+                    disabled={busy}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="kbot-paper-status__action kbot-paper-status__action--caution"
+                  data-testid="paper-close-position-apply"
+                  aria-describedby={closeDisclosureId}
+                  disabled={busy || !closeConfirmed}
+                  onClick={() => {
+                    void handleClose();
+                  }}
+                >
+                  {state.pending === "close" ? "Closing…" : "Close position"}
+                </button>
+                <p
+                  className="kbot-paper-status__empty"
+                  id={closeDisclosureId}
+                  data-testid="paper-close-position-disclosure"
+                >
+                  {CLOSE_POSITION_DISCLOSURE}
+                </p>
+              </div>
+              {state.closeEcho !== null ? (
+                <p role="status" data-testid="paper-close-position-ok">
+                  {state.closeEcho.message}
+                </p>
+              ) : null}
               <div
                 className="kbot-paper-status__tools"
                 data-testid="paper-status-tools"
@@ -3052,57 +3586,6 @@ export function StatusPanel({
               client={client}
               onChanged={handleLossLimitChanged}
             />
-            {/* Close position: sells only this strategy's own quantity after
-                the operator types the pair back. The input is never
-                prefilled; the backend's own check is the validator. */}
-            <div
-              className="kbot-paper-status__close"
-              data-testid="paper-close-position"
-            >
-              <label
-                className="kbot-paper-status__field"
-                htmlFor={closeConfirmId}
-              >
-                Type {state.status?.pair} to close the position
-                <input
-                  id={closeConfirmId}
-                  className="kbot-paper-status__input"
-                  data-testid="paper-close-position-confirm"
-                  type="text"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={closeConfirmValue}
-                  onChange={(event) => {
-                    setCloseConfirmValue(event.target.value);
-                  }}
-                  disabled={busy}
-                />
-              </label>
-              <button
-                type="button"
-                className="kbot-paper-status__action kbot-paper-status__action--caution"
-                data-testid="paper-close-position-apply"
-                aria-describedby={closeDisclosureId}
-                disabled={busy || !closeConfirmed}
-                onClick={() => {
-                  void handleClose();
-                }}
-              >
-                {state.pending === "close" ? "Closing…" : "Close position"}
-              </button>
-              <p
-                className="kbot-paper-status__empty"
-                id={closeDisclosureId}
-                data-testid="paper-close-position-disclosure"
-              >
-                {CLOSE_POSITION_DISCLOSURE}
-              </p>
-            </div>
-            {state.closeEcho !== null ? (
-              <p role="status" data-testid="paper-close-position-ok">
-                {state.closeEcho}
-              </p>
-            ) : null}
             {unknownAlert}
             {state.errorMessage !== null ? (
               <div>
@@ -3142,6 +3625,34 @@ export function StatusPanel({
                 onReplaceNotStarted={handleReplaceNotStarted}
               />
             </DisclosureSection>
+          </>
+        ) : liveStopMarket !== null ? (
+          <>
+            <p className="kbot-paper-status__pack" data-testid="live-run-market">
+              Live run: {liveRunLabel(state.status)}
+            </p>
+            <p className="kbot-paper-status__empty" data-testid="paper-status-empty">
+              Controls unavailable for a live run, except Stop live run.
+            </p>
+            {/* Stop live run removes the arm only; what stays at the exchange
+                is said beside it, before it is pressed. */}
+            <div className="kbot-paper-status__actions kbot-paper-status__run-actions">
+              {liveStopControl(liveStopMarket.venue, false)}
+              <div className="kbot-paper-status__tools">
+                <button
+                  type="button"
+                  className="kbot-paper-status__action"
+                  disabled={busy}
+                  onClick={() => {
+                    void refreshStatus();
+                  }}
+                >
+                  Refresh status
+                </button>
+              </div>
+            </div>
+            {unknownAlert}
+            {liveStopError}
           </>
         ) : state.status?.armed ? (
           <p className="kbot-paper-status__empty" data-testid="paper-status-empty">
@@ -3190,6 +3701,7 @@ export function StatusPanel({
             </p>
             <ArmForm
               client={client}
+              initialDrafts={initialDrafts?.status === state.status ? initialDrafts : undefined}
               onOpenStrategies={onOpenStrategies}
               onArmConfirmed={handleArmConfirmed}
               onPendingChange={handleArmPending}
@@ -3220,13 +3732,13 @@ export function StatusPanel({
               </div>
             </DisclosureSection>
           </div>
-        )}
+        ))}
         </div>
         {rehearsalFirst ? null : rehearsal}
         <DisclosureSection
           bare
           title="TradingView alert"
-          summary="Validate an alert without placing an order"
+          summary="Preview only · No orders"
           badge="Advanced"
           badgeTone="advanced"
           defaultOpen={false}

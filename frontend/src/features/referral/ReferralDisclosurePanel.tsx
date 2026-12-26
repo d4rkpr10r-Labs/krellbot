@@ -128,8 +128,11 @@ export function ReferralDisclosurePanel({
       </p>
       <p className="kbot-referral__note">
         Recording attribution leaves a local receipt on this machine and may
-        notify the disclosed fee-share path. Exchange credentials never leave
-        the OS keychain.
+        notify the disclosed fee-share path. Exchange keys go only to their exchange.
+        Krellbot uses the OS keychain by default.
+        Developer environment variables take precedence.
+        A configured plaintext key file is used only if the keychain
+        has no entry.
       </p>
 
       <label className="kbot-referral__label" htmlFor="referral-venue">

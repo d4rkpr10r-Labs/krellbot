@@ -29,11 +29,12 @@
   display: grid;
   gap: var(--space-2);
 }
+/* Grouped by a hairline, never a box inside the panel (docs/design-system.md, Surfaces). */
 .kbot-risk fieldset {
   margin: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: var(--space-3);
+  padding: var(--space-3) 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--line);
 }
 .kbot-risk__line {
   display: flex;
@@ -42,18 +43,33 @@
   align-items: end;
 }
 .kbot-risk__line > * { flex: 1 1 145px; }
+/* Buttons and fields keep the shell's ghost pills and field chrome; only their size is set here. */
 .kbot-risk :is(input, textarea, button) {
   min-width: 0;
-  min-height: 44px;
+  min-height: var(--control-height);
   box-sizing: border-box;
-  padding: var(--space-2);
-  font: inherit;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 6px;
 }
 .kbot-risk :is(input, textarea) { width: 100%; }
-.kbot-risk button { cursor: pointer; }
-.kbot-risk button[type="submit"] { border-color: var(--accent); font-weight: 700; }
-.kbot-risk button:disabled { cursor: default; opacity: .6; }
+.kbot-risk :is(form, fieldset) > button { justify-self: start; }
+/* Unavailable while a save runs, yet focusable, like the shell's disabled buttons. */
+.kbot-risk button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+/* A note that needs attention, and a caution callout: a coloured rule on the left, never a box. */
+.kbot-risk__alert { color: var(--caution-text); }
+.kbot-risk__callout {
+  border-inline-start: 2px solid var(--caution-text);
+  padding-inline-start: var(--space-3);
+}
+.kbot-risk__callout ul {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+}
+/* Each section's live region stays mounted, so it takes no room while it has nothing to say. */
+.kbot-risk [role="status"]:empty { margin: 0; }
+.kbot-risk summary {
+  min-height: var(--control-height);
+  padding-block: var(--space-2);
+  box-sizing: border-box;
+}

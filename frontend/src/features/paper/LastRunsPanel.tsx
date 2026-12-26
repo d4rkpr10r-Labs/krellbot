@@ -26,6 +26,7 @@ import {
   type PaperLeftInPlace,
 } from "./leftInPlace";
 import { refusalHistory, summaryWithPlainRefusal } from "./refusalWords";
+import { SpotBooks } from "./SpotBooks";
 import { SpotStopVariant } from "./SpotStopVariant";
 
 export type { PaperClient, PaperRunsClient } from "./client";
@@ -148,8 +149,9 @@ type AmountKind = "quantity" | "price" | "money";
 
 /**
  * One engine amount with its asset, as the screen shows it: a quantity or a
- * price exactly as sent up to 8 places (rounded only past 8), a fee in the
- * quote's cents. A rounded value keeps its exact text in a `title`. The
+ * price exactly as sent up to 8 places (rounded only past 8), a fee in its
+ * asset's cents (a coin fee, such as a HollaEx buy's BTC, to 8 trimmed
+ * places). A rounded value keeps its exact text in a `title`. The
  * number ("under 0.01" included) never wraps inside itself; on a phone the
  * line may break only before the asset.
  */
@@ -899,7 +901,7 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
                                 ) : priced.fee === null ? (
                                   "Unavailable"
                                 ) : (
-                                  <Amount value={priced.fee} asset={quote} kind="money" />
+                                  <Amount value={priced.fee} asset={priced.fee_asset ?? quote} kind="money" />
                                 )}
                               </td>
                               <td className="kbot-paper-runs__num">
@@ -929,6 +931,7 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
           </section>
         ) : null}
       </div>
+      <SpotBooks />
       {exportPaperFills !== undefined ? <PaperFillsCsvExport exportFills={exportPaperFills} /> : null}
     </section>
   );

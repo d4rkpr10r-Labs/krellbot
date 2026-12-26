@@ -1,0 +1,269 @@
+/* KRELL-SIGNAL-20261010: per-bar equity, drawdown and monthly returns (ADR 0808).
+   The box, plot, grid, ticks and strategy line are the research charts' own
+   (.kbot-research__equity-curve-*), and the inspector is the price chart's
+   slider row. Nothing here animates. */
+
+.kbot-timed-equity {
+  gap: var(--space-3);
+}
+
+/* Sized to its words in the card; the research phone rule makes it full width. */
+.kbot-timed-equity > .kbot-research__action {
+  justify-self: start;
+}
+
+/* The charts are drawn at this box's width (TimedEquity.tsx), so their 12 px
+   axis text stays 12 px on a phone and on a wide screen. */
+.kbot-timed-equity__charts {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+/* The month table scrolls sideways when its digits do not fit: by touch, or
+   by keyboard once focused, with a visible scrollbar and the navigation
+   strip's edge fade on a side with more past it (data-fade, TimedEquity.tsx). */
+.kbot-timed-equity__table-scroll {
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+/* At phone width the shell turns every table into its own sideways scroller
+   (.kbot-shell table, shell.css), which would scroll the table inside this
+   region and leave the region, its fade and its arrow keys idle. As with the
+   trade and batch tables, the table keeps table layout and grows to its
+   digits, so this region does the scrolling; two classes outrank the shell's
+   rule at every width. */
+.kbot-timed-equity__table-scroll .kbot-research__per-year-table {
+  display: table;
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  overflow: visible;
+}
+
+/* The fade masks everything the region paints, its own outline included, so
+   the focus ring goes on the frame around it and is never faded. */
+.kbot-timed-equity__table-frame {
+  min-width: 0;
+  border-radius: var(--radius-field);
+}
+
+.kbot-timed-equity .kbot-timed-equity__table-scroll:focus-visible {
+  outline: none;
+}
+
+/* The design system's ring: 2px --focus-ring, 2px out. */
+.kbot-timed-equity__table-frame:has(> .kbot-timed-equity__table-scroll:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.kbot-timed-equity__table-scroll[data-fade="end"] {
+  mask-image: linear-gradient(to right, currentColor calc(100% - 32px), transparent);
+}
+
+.kbot-timed-equity__table-scroll[data-fade="start"] {
+  mask-image: linear-gradient(to right, transparent, currentColor 32px);
+}
+
+.kbot-timed-equity__table-scroll[data-fade="both"] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    currentColor 32px,
+    currentColor calc(100% - 32px),
+    transparent
+  );
+}
+
+.kbot-timed-equity__title {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-title);
+  color: var(--text);
+}
+
+.kbot-timed-equity__note {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.kbot-timed-equity__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-size-sm);
+  color: var(--text);
+}
+
+.kbot-timed-equity__legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.kbot-timed-equity__swatch {
+  flex: none;
+  width: 28px;
+  height: 10px;
+}
+
+/* Buy and hold: dashed, so it never reads by colour alone. */
+.kbot-timed-equity__benchmark {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+  stroke-linejoin: round;
+}
+
+.kbot-timed-equity__drawdown {
+  fill: none;
+  stroke: var(--coral);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.kbot-timed-equity__dot--held {
+  fill: var(--muted);
+}
+
+.kbot-timed-equity__dot--strategy {
+  fill: var(--seafoam);
+}
+
+.kbot-timed-equity__dot--drawdown {
+  fill: var(--coral);
+}
+
+.kbot-timed-equity__cursor {
+  stroke: var(--text);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.kbot-timed-equity__readout {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  font-size: var(--font-size-sm);
+}
+
+.kbot-timed-equity__readout > div {
+  min-width: 0;
+}
+
+.kbot-timed-equity__readout dt {
+  font-size: var(--font-size-xs);
+  color: var(--muted);
+}
+
+.kbot-timed-equity__readout dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-timed-equity__months-section {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* The tiles reflow by their own width: 12, 6, 3 or 2 months a row, so a
+   month keeps its column from year to year. Each step starts where a tile
+   holds a value as wide as "+1234.56%" on one line (96 px with its padding
+   and border, 4 px apart). */
+.kbot-timed-equity__heatmap {
+  container-type: inline-size;
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.kbot-timed-equity__year {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.kbot-timed-equity__year-label {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  color: var(--muted);
+}
+
+.kbot-timed-equity__months {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1);
+}
+
+@container (min-width: 18.75rem) {
+  .kbot-timed-equity__months {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 37.5rem) {
+  .kbot-timed-equity__months {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 75rem) {
+  .kbot-timed-equity__months {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+}
+
+.kbot-timed-equity__month {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-field);
+  font-size: var(--font-size-xs);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* A value never breaks inside its number. */
+.kbot-timed-equity__month-value {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+/* No return: an outline, never a tint that could read as zero. */
+.kbot-timed-equity__month--none {
+  border-color: var(--line);
+  border-style: dashed;
+}
+
+.kbot-timed-equity__month--empty {
+  border-color: var(--line);
+  border-style: dotted;
+  color: var(--muted);
+}
+
+.kbot-timed-equity__month--outside {
+  min-height: 0;
+  padding: 0;
+}

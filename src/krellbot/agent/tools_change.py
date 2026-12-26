@@ -179,7 +179,7 @@ def change_specs() -> tuple[ToolSpec, ...]:
         ),
         spec(
             TOOL_DISARM,
-            "Disarm a paper strategy so it stops trading. Nothing is sold: its paper holdings stay as they are.",
+            "Stop new paper trades. The remaining position keeps managed exits and stop protection on ticks.",
             lambda service, venue, pair: service.disarm(venue=venue, pair=pair),
         ),
     )

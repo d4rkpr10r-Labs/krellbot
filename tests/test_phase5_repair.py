@@ -89,6 +89,8 @@ def test_tick_does_not_sell_coins_the_pack_did_not_buy(home):
     )
 
     class _Venue:
+        mode = "paper"
+
         def __init__(self):
             self.exit_qty = None
             self.balances = {"USD": Decimal(1000), "SUI": Decimal(50)}
@@ -201,6 +203,8 @@ def test_pending_version_stays_while_the_venue_still_holds_the_pack(home):
     )
 
     class _Hold:
+        mode = "paper"
+
         def rules(self, _pair):
             from krellbot.venues.base import PairRules
 
