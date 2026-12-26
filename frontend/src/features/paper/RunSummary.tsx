@@ -5,6 +5,7 @@ import type { PredictionPack } from "../markets/PredictionPack";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import type { OwnedRevisionBytes } from "../strategies/libraryClient";
 import { paperCoverage } from "./marketAvailability";
+import { forwardSummary } from "./forwardSummary";
 import { scheduledSummary } from "./scheduledSummary";
 import "./RunSummary.css";
 
@@ -63,6 +64,13 @@ export function spotSummary(bytes: string, market?: Market, balance?: string): S
       source,
       pct: pack.risk.max_account_pct,
       balance,
+    }) ?? forwardSummary(pack, {
+      // A basket trades every market it names together; a grid trades the one chosen at its start.
+      markets: rules.markets,
+      chosen: market,
+      timeframe: rules.timeframe.text,
+      entryRule: words(rules.entry),
+      exitRule: words(rules.exit),
     }) ?? unavailable;
   }
   const stop = rules.stop.supported

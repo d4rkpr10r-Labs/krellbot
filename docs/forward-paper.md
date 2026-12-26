@@ -6,6 +6,16 @@ paper engine's forward paper ledger. A basket's markets all share that one cash 
 no timer, venue, key, order or real money: the account moves only when you send the next bar. See
 [ADR 1011](adr/1011-forward-paper.md) for the design.
 
+## Review the plan first
+
+Open the saved revision in **Strategies** and read **Before this paper run**. For a grid it
+lists each level's buy, target and share of the grid's cash (its `max_account_pct` of the
+starting cash), how a level fills and its stop.
+For a basket it lists the targets, the drift band and the stops. Both say when an account bar
+may buy and what can be lost. A plan it cannot state exactly shows **Unknown**. The review
+starts nothing: the account still checks the revision and every bar. See
+[ADR 1116](adr/1116-forward-plan-review.md).
+
 ## Commands
 
 Send each command as a JSON `POST` of at most 1 MiB to
