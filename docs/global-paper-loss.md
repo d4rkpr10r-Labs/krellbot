@@ -14,24 +14,6 @@ Each amount is a positive fixed-point string. The age limit is 1–604800 second
 
 Krellbot combines each strategy's realized result and open value, subtracting remaining cost and fees. The budget covers the retained local paper history. USD results across Kalshi and USD spot wallets contribute to one threshold. Polymarket pUSD and spot USDT stay separate. Positive results in one unit cannot offset losses in another.
 
-The first configured limit reached freezes every new entry. A missing mark, unreliable holdings or stale evidence also blocks admission. A fresh closed spot candle supplies the spot mark. For prediction contracts the mark is the observed bid for the held side. Neither price guarantees available size. A missing bid cannot be replaced with a simulated fill price.
+The first configured limit reached freezes every new entry. A missing mark, unreliable holdings or stale evidence also blocks admission. A fresh closed spot candle supplies the spot mark. For prediction contracts the mark is the observed bid for the held side, read during the contract's trading hours. On Polymarket those last while the market accepts orders, also after its `endDate` (see [ADR 1173](adr/1173-held-bid-clock.md)). Neither price guarantees available size. A missing bid cannot be replaced with a simulated fill price.
 
-The status read returns loss and state per unit. Stale and unknown states have no numeric loss. Reads have no side effects. Settings changes, ticks and entry attempts enforce the policy. When idle, a stale clock takes effect at the next check. Recheck the affected paper runs for new observations. Protective exits, manual closes and settlement continue. To clear all limits, save an empty `limits` object. Changing a limit or recovering a price never releases an existing freeze. Use **Operations → Release entry freeze** once the issue is resolved.
-
-## When a result expires
-
-The oldest open observation contributing to each currency sets its deadline. A
-mark is stale as soon as it reaches the configured age. This applies to spot
-candles, held event bids, recorded maker bids and submitted forward prices.
-A forward loss counts against that currency. Positive forward results cannot
-offset losses elsewhere.
-
-The dashboard withdraws an expired amount even if left open. Use **Refresh
-risk checks** for a new reading. The displayed freeze state remains the state
-at the last check. Reading a report cannot engage or release the freeze.
-
-The status field `fresh_for_ms` contains the remaining milliseconds by currency.
-Zero means no active observation can support the result. A null value means
-that the calculation needs no open-position mark. Use `usage` for the status
-and exact fixed-point loss. Forward positions expose their price only inside
-the checked valuation returned by the exposure view.
+The status read returns loss and state per unit. Stale and unknown states have no numeric loss. Its `fresh_for_ms` gives each unit's time left in milliseconds, counted from when the server made the reading: the time until the oldest observation that unit's loss rests on reaches the age limit. It is `null` for a unit with no open holding, whose loss rests on no price, and `0` once no time is left, which includes every stale or unknown state. Count the time from when the request was sent, not from when the answer arrived. The **Paper risk dashboard** withdraws each currency's loss and state when its time runs out, even if left open, and says the prices are out of date and to refresh (see [ADR 0630](adr/0630-loss-figure-deadline.md)). Reads have no side effects. Settings changes, ticks, entry attempts and a paper **Close position** enforce the policy. When idle, a stale clock takes effect at the next check. Recheck the affected paper runs for new observations. Protective exits, manual closes and settlement continue. To clear all limits, save an empty `limits` object. Changing a limit or recovering a price never releases an existing freeze. Use **Operations → Release entry freeze** once the issue is resolved.

@@ -131,7 +131,8 @@ test("keys onboarding: Kraken probe-store, show holdings, then remove with fakes
   await expect(panel).toBeVisible();
   await expect(page.getByTestId("keys-form-kraken")).toBeVisible();
   await expect(page.getByTestId("keys-status-kraken")).toContainText(/no key stored/i);
-  await expect(page.getByTestId("keys-paper-only-kraken")).toContainText(/paper-only/i);
+  // Settings → Exchange keys says the release's key note once, for both panels.
+  await expect(page.getByTestId("settings-keys-paper-only")).toContainText(/paper-only/i);
 
   await page.getByTestId("keys-public-kraken").fill(FAKE_KRAKEN_PUBLIC);
   await page.getByTestId("keys-private-kraken").fill(FAKE_KRAKEN_PRIVATE);

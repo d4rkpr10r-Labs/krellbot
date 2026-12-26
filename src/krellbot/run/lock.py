@@ -12,15 +12,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from krellbot.paths import ensure_directory
-
 
 class TickLock:
     """Acquire `<home>/run/<venue>.lock`. Released on close()."""
 
     def __init__(self, home: Path, venue: str) -> None:
         self._lock_path = Path(home) / "run" / f"{venue}.lock"
-        ensure_directory(self._lock_path.parent)
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
         self._fd: int | None = None
         self._is_windows = os.name == "nt"
 

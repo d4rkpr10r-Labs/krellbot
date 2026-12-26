@@ -153,7 +153,7 @@ async function expectFreezeControls(page: Page): Promise<void> {
   await expect(engage).toBeDisabled();
   await expect(freeze.getByRole("textbox", { name: "Reason", exact: true })).toHaveValue("");
   await expect(freeze.locator(".kbot-ops__kill-helper")).toHaveText(
-    "Blocks arms, resumes and new exposure across spot, Kalshi and Polymarket. Strategy and protective exits, short covers, manual close, settlement, reconciliation, recording and research continue. Earlier fills stand.",
+    "Blocks arms, resumes and buys across spot, Kalshi and Polymarket. Protective exits, manual close, settlement, reconciliation, recording and research continue. Earlier fills stand.",
   );
 }
 

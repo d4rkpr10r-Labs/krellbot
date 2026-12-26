@@ -10,7 +10,7 @@ from decimal import Decimal, Inexact, localcontext
 
 from krellbot.config import home_file_lock
 from krellbot.domain.event_prices import parse_fixed_point
-from krellbot.paths import atomic_write, ensure_directory
+from krellbot.paths import atomic_write
 
 
 def _policy_path(home):
@@ -70,22 +70,50 @@ def _mark_path(home, key):
     return home / "run" / "observed-marks-v1" / (digest + ".json")
 
 
-def record_mark(home, venue, market, side, price, stamp):
-    """Only validated book bids or closed spot candles enter this cache."""
+def record_mark(home, venue, market, side, price, stamp, *, hours=None):
+    """Only validated book bids or closed spot candles enter this cache.
+
+    An event bid comes with its market's trading hours, ``(opened, closed)`` with the close exclusive or ``math.inf``,
+    and was read within them (ADR 1173). In the same lock hold, a cached bid read outside them loses its price and
+    keeps its time, unless this read replaces it. With ``stamp`` None the call only withdraws, and takes the lock only
+    to do so.
+    """
     key = [venue, market, side]
     path = _mark_path(home, key)
+    if stamp is None and not _cached_outside(path, key, hours):
+        return
     with home_file_lock(home, ".observed-marks.lock") as acquired:
         if not acquired:
             raise ValueError("mark_lock_busy")
-        ensure_directory(path.parent)
+        path.parent.mkdir(parents=True, exist_ok=True)
         try:
             old = json.loads(path.read_bytes())
-            if old["key"] == key and stamp < old["at_ms"] <= time.time_ns() // 1_000_000:
-                return
+            if stamp is None or (old["key"] == key and stamp < old["at_ms"] <= time.time_ns() // 1_000_000):
+                # The cached mark stays, unless it is a bid read outside the hours.
+                if not _outside(old, key, hours):
+                    return
+                price, stamp = None, old["at_ms"]
         except (FileNotFoundError, KeyError, ValueError, TypeError, RecursionError):
-            pass
+            if stamp is None:
+                return
         row = {"key": key, "price": None if price is None else format(price, "f"), "at_ms": stamp}
         atomic_write(path, json.dumps(row, sort_keys=True).encode(), mode=0o600)
+
+
+def _outside(row, key, hours):
+    """Whether a cached mark is a bid for ``key`` read outside the trading hours ``(opened, closed)``."""
+    if hours is None or row["key"] != key or row["price"] is None:
+        return False
+    stamp = row["at_ms"]
+    return type(stamp) is int and not hours[0] <= stamp < hours[1]
+
+
+def _cached_outside(path, key, hours):
+    # Without the lock, as every reader: a mark that cannot be read already reads unknown, so none is withdrawn.
+    try:
+        return _outside(json.loads(path.read_bytes()), key, hours)
+    except (OSError, KeyError, ValueError, TypeError, RecursionError):
+        return False
 
 
 def read_mark(home, venue, market, side, *, now_ms, age):
@@ -106,7 +134,7 @@ def read_mark(home, venue, market, side, *, now_ms, age):
             or (side != "spot" and price > 1)
         ):
             raise ValueError
-        if now_ms - stamp >= age * 1000:
+        if now_ms - stamp > age * 1000:
             return "stale", None, stamp
         return "fresh", price, stamp
     except (KeyError, ValueError, ArithmeticError, TypeError, OSError, RecursionError):
@@ -118,7 +146,7 @@ def _valuation(home, pool, now_ms, age):
     if pool["pool_id"].startswith("forward:"):
         from krellbot.application.forward import valuation
 
-        return valuation(pool, now_ms, age)
+        return valuation(pool, now_ms, age)  # Its own submitted closes. They never enter or read this cache.
     spot = pool["pool_id"].startswith("spot:")
     complete = (
         age is not None
@@ -131,7 +159,8 @@ def _valuation(home, pool, now_ms, age):
     for position in pool["positions"]:
         price = stamp = None
         mark = "unknown"
-        if complete and position["quantity"] is not None and position["status"] == "open":
+        # A paused, closed or determined market stays pending until it settles. Its last mark ages out.
+        if complete and position["quantity"] is not None and position["status"] in ("open", "pending"):
             mark, price, stamp = read_mark(
                 home, pool["venue"], position["market"], "spot" if spot else position["side"], now_ms=now_ms, age=age
             )
@@ -173,51 +202,54 @@ def value_pools(home, pools):
 def _usage(home, pools, unit, limit, now_ms, age):
     pnl = Decimal(0)
     status = "clear"
-    remaining = None
     for pool in pools:
         if pool["currency"] != unit:
             continue
         valuation = _valuation(home, pool, now_ms, age)
         if valuation["state"] == "unknown":
-            return {"state": "unknown", "loss": None}, 0
+            return {"state": "unknown", "loss": None}
         if valuation["state"] == "stale":
             status = "stale"
         else:
-            for position in pool["positions"]:
-                lifetime = position["valuation"]["fresh_for_ms"]
-                remaining = lifetime if remaining is None else min(remaining, lifetime)
-            delta = Decimal(valuation["net_after_fees"])
-            # User-supplied observations cannot offset another account's loss.
-            pnl += min(delta, Decimal(0)) if pool["pool_id"].startswith("forward:") else delta
+            net = Decimal(valuation["net_after_fees"])
+            # A forward account's submitted closes can add a loss but never offset another pool's.
+            pnl += min(net, Decimal(0)) if pool["pool_id"].startswith("forward:") else net
     if status != "clear":
-        return {"state": status, "loss": None}, 0
+        return {"state": status, "loss": None}
     loss = max(Decimal(0), -pnl)
-    return {"state": "breach" if loss >= Decimal(limit) else "clear", "loss": format(loss, "f")}, remaining
+    return {"state": "breach" if loss >= Decimal(limit) else "clear", "loss": format(loss, "f")}
 
 
-def report(home, *, candidate=None):
+def _fresh_for(pools, unit):
+    """The figure's time left: its oldest mark's, from the pass that valued them. None without an open holding."""
+    left = [
+        position["valuation"]["fresh_for_ms"]
+        for pool in pools
+        if pool["currency"] == unit
+        for position in pool["positions"]
+    ]
+    return min(left, default=None)
+
+
+def report(home):
     from krellbot.application.exposure import paper_exposure
 
     policy = _policy(home)
     usage = {}
+    # How long each loss figure holds, in milliseconds from now_ms. A stale or unknown loss has no figure: none.
     fresh_for_ms = {}
     if policy["limits"]:
         with localcontext() as ctx:
             ctx.prec = 128
             ctx.traps[Inexact] = True
             snapshot = paper_exposure(home, observed=False)
-            if candidate is not None:
-                # Evaluate an observed reduction before allowing new entries in the same frame.
-                snapshot["pools"] = [p for p in snapshot["pools"] if p["pool_id"] != candidate["pool_id"]] + [candidate]
             now_ms = time.time_ns() // 1_000_000
             for unit, limit in policy["limits"].items():
                 if "unavailable" in snapshot["sources"].values():
                     usage[unit] = {"state": "unknown", "loss": None}
-                    fresh_for_ms[unit] = 0
                 else:
-                    usage[unit], fresh_for_ms[unit] = _usage(
-                        home, snapshot["pools"], unit, limit, now_ms, policy["max_age_seconds"]
-                    )
+                    usage[unit] = _usage(home, snapshot["pools"], unit, limit, now_ms, policy["max_age_seconds"])
+                fresh_for_ms[unit] = 0 if usage[unit]["loss"] is None else _fresh_for(snapshot["pools"], unit)
     return {"schema_version": 1, **policy, "usage": usage, "fresh_for_ms": fresh_for_ms}
 
 

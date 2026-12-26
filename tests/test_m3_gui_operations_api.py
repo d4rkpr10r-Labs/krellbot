@@ -566,13 +566,8 @@ def test_operations_kill_writes_file_and_release_removes_it(home: Path, monkeypa
     assert kill_file.exists(), kill_file
     assert _config_bytes(home) == cfg_before, "config must not change on kill"
 
-    # Now release the generation recorded by operations.kill.
-    generation = json.loads(kill_file.with_name("entry-freeze.json").read_bytes())["generation"]
-    body = {
-        "schema_version": "1",
-        "command": "operations.release_kill",
-        "payload": {"reviewed_generation": generation},
-    }
+    # Now release.
+    body = {"schema_version": "1", "command": "operations.release_kill", "payload": {}}
     s, _h, payload, _c = _post_command(app, csrf, session, body)
     assert s == 200, (s, payload)
     decoded = json.loads(payload)

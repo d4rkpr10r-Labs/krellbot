@@ -186,7 +186,7 @@ def test_missing_dimensions_and_read_errors_keep_existing_conservative_behavior(
         raise OSError("synthetic read refusal")
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "read_text", unreadable)
+        patch.setattr(Path, "open", unreadable)
         assert not _seen(home)
     assert path.read_bytes() == before
 

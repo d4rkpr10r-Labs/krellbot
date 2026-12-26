@@ -33,6 +33,7 @@ import { adoptLegacyFirstRunDismissal } from "./features/onboarding/legacyFirstR
 import {
   createHttpClient as createPaperHttpClient,
   type PaperClient,
+  type FleetArmedClient,
 } from "./features/paper/client";
 import {
   createHttpClient as createStrategyHttpClient,
@@ -49,7 +50,7 @@ export function App(): JSX.Element {
     return isFirstRunWizardDismissed();
   });
   const strategyClientRef = useRef<StrategyClient | null>(null);
-  const paperClientRef = useRef<PaperClient | null>(null);
+  const paperClientRef = useRef<(PaperClient & FleetArmedClient) | null>(null);
   const sessionReadyRef = useRef<Promise<boolean> | null>(null);
   if (sessionReadyRef.current === null) {
     sessionReadyRef.current = ensureLoopbackSession();
@@ -89,6 +90,10 @@ export function App(): JSX.Element {
           }}
           onMeetKrell={() => {
             syncViewToHistory("krell", "replace");
+            setWizardDismissed(true);
+          }}
+          onOpenPaperRuns={() => {
+            syncViewToHistory("workstation", "replace");
             setWizardDismissed(true);
           }}
           onBrowseMarkets={() => {

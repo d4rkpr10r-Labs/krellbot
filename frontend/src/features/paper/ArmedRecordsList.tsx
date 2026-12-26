@@ -1,5 +1,4 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
-
 import { useEntryFreeze } from "../operations/EntryFreeze";
 import "./ArmedRecordsList.signal.css";
 import type { PaperArmedClient, PaperArmedRecord, PaperClient, PaperDailyLossLimitClient } from "./client";
@@ -998,8 +997,8 @@ export function useArmDiffBeforeArm(
   );
   const canCompare = typeof client.exportPaperPack === "function";
 
-  // A newly enabled start control may be used as soon as it is committed
-  // (the Workspace tour does this). Retire the previous form before that.
+  // A layout effect, so the reset lands with the form's change. A passive effect runs later: a press of the newly
+  // enabled button in between was dropped as an old form's, with no message.
   useLayoutEffect(() => {
     generation.current += 1;
     planRef.current = null;
