@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, ty
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { PROVIDERS, type Provider } from "./client";
+import { estimateProbability, inputVersion, MAX_CASES, MAX_SOURCE, plainSource, validCounts, validSource } from "./forecastEstimate";
 
 const BASE = "/api/v1/prediction-forecasts";
 /** The workstation resamples event groups with this seed (ADR 1203). Any other seed is not its answer. */
@@ -49,11 +50,28 @@ type Outcome = keyof typeof OUTCOMES;
 type Row = {
   provider: Provider; market_id: string; horizon: Horizon; probability_yes: string | null;
   declared_ms: number; outcome: Outcome; target_yes: "0" | "1" | null;
+  // Checked row by row when shown (see `DeclaredWith`), so one damaged value hides only its own line.
+  source?: unknown; input_version?: unknown; as_of_ms?: unknown; expires_at_ms?: unknown;
 };
 type Evidence = { split: Split; rows: Row[] };
 type Plan = { cutoff_ms: number; embargo_ms: number };
-type Step = "read" | "check" | "lock" | "reveal";
-type Review = { kind: "lock"; plan: Plan } | { kind: "reveal"; sha256: string };
+/** What the person typed for an estimate from past outcomes. */
+type Counts = {
+  provider: Provider; market_id: string; cases: number; yes: number; source: string; as_of_ms: number; expires_at_ms: number;
+};
+/** The forecast the workstation worked out from those counts, as it would be declared. */
+type Worked = {
+  provider: Provider; market_id: string; horizon: "resolution"; probability_yes: string; source: string;
+  input_version: string; as_of_ms: number; expires_at_ms: number;
+};
+type Estimate = { inputs: Counts; forecast: Worked; sha256: string };
+type Step = "read" | "check" | "lock" | "reveal" | "estimate" | "register";
+type Review = { kind: "lock"; plan: Plan } | { kind: "reveal"; sha256: string } | { kind: "estimate"; estimate: Estimate };
+/** The declaration fields a registered estimate must show, exactly as reviewed. */
+const DECLARED = ["provider", "market_id", "horizon", "probability_yes", "source", "input_version", "as_of_ms",
+  "expires_at_ms"] as const;
+/** Thirty days: the longest a forecast may stay valid after its data time. */
+const WINDOW_MS = 30 * 86_400_000;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 /** Exactly these fields, so an answer carrying anything more, such as a held-back result, is refused. */
@@ -61,6 +79,8 @@ const exactly = (v: Record<string, unknown>, fields: string[]) =>
   Object.keys(v).length === fields.length && fields.every(field => Object.hasOwn(v, field));
 const count = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const time = (v: unknown): v is number => count(v) && v > 0 && v <= MAX_MS;
+/** A data time, which may be the epoch itself, within the range a browser can show. */
+const moment = (v: unknown): v is number => count(v) && v <= MAX_MS;
 const hash = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
 const decimal = (v: unknown, min: number, max: number): v is string =>
   typeof v === "string" && /^-?\d+(\.\d+)?$/.test(v) && Number(v) >= min && Number(v) <= max;
@@ -142,6 +162,34 @@ function validReveal(v: unknown, sha256: string, split: Locked) {
     && [v.train, v.test, v.purged].every(Array.isArray);
 }
 
+/** The forecast these counts give by the stated method, as the workstation must answer it. */
+function worked(inputs: Counts): Worked {
+  const { provider, market_id, cases, yes, source, as_of_ms, expires_at_ms } = inputs;
+  return { provider, market_id, horizon: "resolution", probability_yes: estimateProbability(yes, cases), source,
+    input_version: inputVersion(yes, cases), as_of_ms, expires_at_ms };
+}
+
+/** Exactly the forecast these counts give, and its digest. Anything else is never shown for review. */
+function validEstimate(v: unknown, inputs: Counts): v is { forecast: Worked; sha256: string } {
+  if (!isObject(v) || !exactly(v, ["forecast", "sha256"]) || !hash(v.sha256) || !isObject(v.forecast)) return false;
+  const answer = v.forecast;
+  const expected = worked(inputs);
+  return exactly(answer, [...DECLARED]) && DECLARED.every(key => answer[key] === expected[key]);
+}
+
+/** Why these counts cannot be sent, in the page's words, or "" when they can. The workstation checks them again. */
+function countsProblem(inputs: Counts) {
+  const { provider, market_id, cases, yes, source, as_of_ms, expires_at_ms } = inputs;
+  if (!MARKET_IDS[provider].test(market_id))
+    return provider === "kalshi" ? "Enter the Kalshi contract ticker." : "Enter the Polymarket market ID, in digits only.";
+  if (!validCounts(yes, cases))
+    return `Enter whole numbers: from 1 to ${MAX_CASES.toLocaleString("en")} comparable cases, and no more YES cases than that.`;
+  if (!validSource(source)) return `Name where these counts come from, in up to ${MAX_SOURCE} plain characters.`;
+  if (!moment(as_of_ms) || !time(expires_at_ms) || expires_at_ms <= as_of_ms || expires_at_ms - as_of_ms > WINDOW_MS)
+    return "Enter both times in UTC, with the expiry after the counts' time and no more than 30 days after it.";
+  return "";
+}
+
 /** The workstation refused. `code` is its own reason. The session checks send none. */
 class Refusal extends Error {
   constructor(readonly status: number, readonly code: string, readonly retry: number | null) { super(code); }
@@ -164,12 +212,16 @@ const UNCHANGED: Record<Step, string[]> = {
   lock: ["holdout_busy", "capture_busy", "capture_interrupted", "capture_unavailable", "family_risk_unknown",
     "holdout_unavailable"],
   reveal: ["holdout_busy", "holdout_unavailable"],
+  // A preview never writes, so it changes nothing whatever its answer. See `unchanged`.
+  estimate: [],
+  register: ["invalid_estimate", "estimate_changed", "forecasts_busy"],
 };
 
 /** The loopback session checks run before every route, so their refusal changed nothing. They send no code. */
 const session = (error: Refusal) => error.status === 401 || (error.status === 403 && !error.code);
 
 function unchanged(error: unknown, step: Step) {
+  if (step === "estimate") return true;
   return error instanceof Refusal && (session(error) || UNCHANGED[step].includes(error.code));
 }
 
@@ -196,7 +248,8 @@ async function request(path: string, signal: AbortSignal, body?: object): Promis
 
 /** The page's own words for each refusal. Text from the workstation is never shown. */
 function failure(error: unknown, step: Step): string {
-  const nothing = { read: "", check: " Nothing was recorded.", lock: " Nothing was locked.", reveal: " Nothing was revealed." }[step];
+  const nothing = { read: "", check: " Nothing was recorded.", lock: " Nothing was locked.", reveal: " Nothing was revealed.",
+    estimate: " Nothing was registered.", register: " Nothing was registered." }[step];
   if (error instanceof Refusal) {
     const wait = error.retry ? ` Try again in ${plural(error.retry, "second")}.` : " Try again shortly.";
     if (session(error)) return "Reconnect to the workstation and try again.";
@@ -229,12 +282,29 @@ function failure(error: unknown, step: Step): string {
       case "prediction_bad_response": return "The provider's answer could not be used." + nothing + " Try again later.";
       case "invalid_observation":
         return "The workstation refused this reading, so nothing was recorded. Refresh the list, then check again.";
+      case "invalid_estimate":
+        return step === "register"
+          ? "The workstation no longer accepts this estimate, so nothing was registered. Its expiry may have passed or the"
+            + " clock may have changed since the review. Review the estimate again."
+          // The workstation's own character tables decide which source characters it stores, so name the source too.
+          : "The workstation refused these values, so nothing was registered. Check that Source of these counts has no"
+            + " character it cannot store, that the counts' time is not in the future, and that the estimate expires later"
+            + " than now and within 30 days of that time.";
+      case "estimate_changed":
+        return "These values no longer give the forecast you reviewed, so nothing was registered. Review the estimate again.";
+      case "forecasts_busy": return "The local store is busy." + nothing + wait;
     }
   }
   if (step === "read") {
     if (error instanceof NoAnswer) return "The workstation did not answer. Refresh to try again.";
     if (error instanceof Mismatch) return "The answer did not match what was asked, so nothing is shown. Refresh to try again.";
     return "Forecast evaluation is unavailable. Refresh to try again.";
+  }
+  // A preview writes nothing, so whatever went wrong, nothing was registered.
+  if (step === "estimate") {
+    if (error instanceof NoAnswer) return "The workstation did not answer, so there is nothing to review. Nothing was registered.";
+    if (error instanceof Mismatch) return "The answer did not match these values, so there is nothing to review. Nothing was registered.";
+    return "The estimate could not be worked out, so there is nothing to review. Nothing was registered.";
   }
   if (error instanceof NoAnswer) return "The workstation did not answer, so it is unknown whether anything changed. Refresh to check.";
   if (error instanceof Mismatch) return "The answer did not match this request. Refresh to check what changed.";
@@ -259,6 +329,24 @@ async function readEvidence(signal: AbortSignal): Promise<Evidence> {
 const number = new Intl.NumberFormat("en", { maximumSignificantDigits: 4 });
 function shown(x: Value, percent = false) {
   return x === null ? "Unknown" : number.format(Number(x) * (percent ? 100 : 1)).replace("-", "−") + (percent ? "%" : "");
+}
+/** More significant digits, made once each, for probabilities near 0 or 1. */
+const digits: Intl.NumberFormat[] = [];
+/**
+ * A declared YES probability as a percentage. It reads 0% or 100% only when it is exactly 0 or 1: near either end it
+ * shows as many digits as it takes, so an estimate, which is never 0 or 1, never looks like a certainty.
+ */
+function percent(p: string) {
+  if (/^[01](\.0+)?$/.test(p)) return shown(p, true);
+  for (let n = 4; n <= 21; n++) {
+    digits[n] ??= new Intl.NumberFormat("en", { maximumSignificantDigits: n });
+    const text = digits[n].format(Number(p) * 100);
+    if (text !== "0" && text !== "100") return text + "%";
+  }
+  // Closer to 1 than a float can tell apart: move the exact decimal point two places instead.
+  const fraction = p.slice(2).padEnd(2, "0");
+  const rest = fraction.slice(2).replace(/0+$/, "");
+  return String(Number(fraction.slice(0, 2))) + (rest ? "." + rest : "") + "%";
 }
 function signed(x: Value) {
   return x !== null && Number(x) > 0 ? "+" + shown(x) : shown(x);
@@ -332,7 +420,7 @@ function Report({ title, scores: s, sample }: { title: string; scores: Scores; s
 }
 
 function probability(row: Row) {
-  return row.probability_yes === null ? "Skipped" : "YES " + shown(row.probability_yes, true);
+  return row.probability_yes === null ? "Skipped" : "YES " + percent(row.probability_yes);
 }
 
 function status(row: Row, locked: boolean) {
@@ -356,15 +444,63 @@ function Declarations({ rows, split, busy, check }: {
     return <li className="market-watch-row" key={identity({ provider: first.provider, market_id: first.market_id })}>
       <div>
         <div>{PROVIDERS[first.provider]} · {first.market_id}</div>
-        {group.map(row => <div className="market-note" key={row.horizon}>
-          {HORIZONS[row.horizon]} · {probability(row)} · declared <time dateTime={new Date(row.declared_ms).toISOString()}>
-            {utc(row.declared_ms)}</time> · {status(row, split.state === "locked")}
+        {/* Each horizon keeps its status beside the evidence it was declared with, at any width. */}
+        {group.map(row => <div className="forecast-declared" key={row.horizon}>
+          <div className="market-note">
+            {HORIZONS[row.horizon]} · {probability(row)} · declared <time dateTime={new Date(row.declared_ms).toISOString()}>
+              {utc(row.declared_ms)}</time> · {status(row, split.state === "locked")}
+          </div>
+          <DeclaredWith row={row} />
         </div>)}
       </div>
       {split.state === "unlocked" && group.some(row => row.outcome === "pending") &&
         <button type="button" disabled={busy} onClick={() => check(first)}>Check outcome for {first.market_id}</button>}
     </li>;
   })}</ul>;
+}
+
+/** The source, input version and times a declaration carries, or why they cannot be shown. */
+function DeclaredWith({ row }: { row: Row }) {
+  const { source, input_version, as_of_ms, expires_at_ms } = row;
+  // Stored values the browser cannot show, such as a time past its last date, hide this line only.
+  if (typeof source !== "string" || typeof input_version !== "string" || !moment(as_of_ms) || !time(expires_at_ms))
+    return <div className="market-note">Its source, input version or times could not be read.</div>;
+  return <div className="market-note">
+    Source: <bdi>{source}</bdi> · <bdi>{input_version}</bdi> · as of <time dateTime={new Date(as_of_ms).toISOString()}>
+      {utc(as_of_ms)}</time> · expires <time dateTime={new Date(expires_at_ms).toISOString()}>{utc(expires_at_ms)}</time>
+  </div>;
+}
+
+/** Every value the registry will hold, shown before anything is registered. */
+function EstimateReview({ estimate: { forecast: f }, busy, labelId, prompt, cancel, register }: {
+  estimate: Estimate; busy: boolean; labelId: string; prompt: RefObject<HTMLParagraphElement | null>;
+  cancel: () => void; register: () => void;
+}) {
+  const local = { as_of: plainTime(f.as_of_ms), expires: plainTime(f.expires_at_ms) };
+  return <div className="forecast-confirm" role="group" aria-labelledby={labelId}>
+    <p className="market-caution" id={labelId} tabIndex={-1} ref={prompt}>Register this forecast for
+      {" "}{PROVIDERS[f.provider]} · {f.market_id} at resolution? The first forecast for a contract and horizon is kept and
+      cannot be revised.</p>
+    <dl className="market-facts">
+      <div><dt>Contract</dt><dd>{PROVIDERS[f.provider]} · {f.market_id}</dd></div>
+      <div><dt>Horizon</dt><dd>{HORIZONS[f.horizon]}</dd></div>
+      <div><dt>YES probability</dt><dd>{percent(f.probability_yes)}, registered as <code>{f.probability_yes}</code></dd></div>
+      <div><dt>Method</dt><dd>(YES cases + 1) ÷ (all cases + 2), rounded half to even at 12 decimal places</dd></div>
+      <div><dt>Input version</dt><dd><code>{f.input_version}</code></dd></div>
+      <div><dt>Source, in your words</dt><dd><bdi>{f.source}</bdi></dd></div>
+      <div><dt>Counts as of</dt><dd>{utc(f.as_of_ms)}</dd></div>
+      <div><dt>Expires</dt><dd>{utc(f.expires_at_ms)}</dd></div>
+    </dl>
+    {/* In the browser's own zone too, as the lock review shows its cutoff, so a local time typed as UTC shows here. */}
+    {local.as_of.iso && local.expires.iso && <p className="market-note">In this browser's time zone the counts are as of
+      {" "}{local.as_of.text} and the estimate expires {local.expires.text}.</p>}
+    <p className="market-note">Registering saves this forecast and nothing else. The same rules as for any other forecast
+      decide whether it is ever scored.</p>
+    <div className="market-controls">
+      <button type="button" disabled={busy} onClick={cancel}>Cancel</button>
+      <button type="button" disabled={busy} onClick={register}>Register forecast</button>
+    </div>
+  </div>;
 }
 
 function Evaluation() {
@@ -379,6 +515,9 @@ function Evaluation() {
   const confirmRef = useRef<HTMLParagraphElement>(null);
   const lockButton = useRef<HTMLButtonElement>(null);
   const revealButton = useRef<HTMLButtonElement>(null);
+  const estimateButton = useRef<HTMLButtonElement>(null);
+  // Counts every edit of the estimate form, so an answer for values that changed while it was read is never shown.
+  const edits = useRef(0);
   const focusNext = useRef<RefObject<HTMLElement | null> | null>(null);
   const controller = useRef<AbortController | null>(null);
   // Each read or change starts a new generation. An answer from an earlier one is dropped.
@@ -410,7 +549,8 @@ function Evaluation() {
     setReview(null);
     try {
       const done = await work(ctl.signal, text => { changed = text; });
-      if (live()) { setNotice(done); focusNext.current = done && step !== "read" ? noticeRef : null; }
+      // A step that shows something else, such as an estimate to review, chose its own focus and has no notice.
+      if (live()) { setNotice(done); if (done && step !== "read") focusNext.current = noticeRef; }
     } catch (error) {
       if (!live()) return;
       if (changed) {
@@ -504,6 +644,62 @@ function Evaluation() {
     focusNext.current = trigger;
   }
 
+  function editEstimate() {
+    edits.current++;
+    setReview(null);
+  }
+
+  function reviewEstimate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const text = (name: string) => String(fields.get(name) ?? "");
+    const provider = text("provider");
+    const whole = (name: string) => /^\d+$/.test(text(name)) ? Number(text(name)) : NaN;
+    // The time fields have no zone, so each is read as UTC, as its label says.
+    const inputs = known(PROVIDERS, provider) && {
+      provider, market_id: text("contract").trim(), cases: whole("cases"), yes: whole("yes"),
+      source: plainSource(text("source")), as_of_ms: Date.parse(text("asOf") + "Z"), expires_at_ms: Date.parse(text("expires") + "Z"),
+    };
+    setNotice("");
+    const problem = inputs ? countsProblem(inputs) : "Choose Kalshi or Polymarket.";
+    if (!inputs || problem) {
+      setReview(null);
+      setProblem(problem);
+      focusNext.current = problemRef;
+      return;
+    }
+    const seen = edits.current;
+    void act("estimate", async signal => {
+      const answer = await request("/estimate", signal, { inputs });
+      if (!validEstimate(answer, inputs)) throw new Mismatch();
+      // These are no longer the values on the form, so they are not offered for review.
+      if (edits.current !== seen) return "The values changed while the estimate was worked out. Review the estimate again.";
+      setReview({ kind: "estimate", estimate: { inputs, forecast: answer.forecast, sha256: answer.sha256 } });
+      focusNext.current = confirmRef;
+      return "";
+    });
+  }
+
+  /** Sends only what was reviewed. The workstation works the forecast out again and declares it only if it is the same. */
+  function register({ inputs, forecast, sha256 }: Estimate) {
+    const name = `${PROVIDERS[forecast.provider]} ${forecast.market_id}`;
+    const mine = (row: Row) => row.provider === forecast.provider && row.market_id === forecast.market_id;
+    void act("register", async (signal, accepted) => {
+      const answer = await request("/estimate", signal, { inputs, confirm: sha256 });
+      if (!isObject(answer) || !exactly(answer, ["registered"]) || typeof answer.registered !== "boolean") throw new Mismatch();
+      if (answer.registered) {
+        accepted(`Registered the estimate for ${name} at resolution.`);
+        await reload(signal, next => next.rows.some(row => mine(row) && DECLARED.every(key => row[key] === forecast[key])));
+        return `Registered the estimate for ${name} at resolution. It is listed under Declared forecasts.`;
+      }
+      const kept = `Nothing new was registered for ${name}. It already has a forecast at resolution, or an outcome is`
+        + " already recorded for it, so the earlier record stays.";
+      accepted(kept);
+      await reload(signal, next => next.rows.some(mine));
+      return kept + " It is listed under Declared forecasts.";
+    });
+  }
+
   const busy = running !== null;
   const split = evidence?.split;
   const rows = evidence?.rows ?? [];
@@ -516,7 +712,8 @@ function Evaluation() {
       })}>Refresh forecasts</button>
     </div>
     {busy && <p role="status">{{ read: "Reading local forecasts…", check: "Checking the public outcome…",
-      lock: "Locking the split…", reveal: "Revealing the test set…" }[running]}</p>}
+      lock: "Locking the split…", reveal: "Revealing the test set…", estimate: "Working out the estimate…",
+      register: "Registering the forecast…" }[running]}</p>}
     {!busy && notice && <p role="status" tabIndex={-1} ref={noticeRef}>{notice}</p>}
     {problem && <p role="alert" tabIndex={-1} ref={problemRef}>{problem}</p>}
     {split && <>
@@ -528,6 +725,43 @@ function Evaluation() {
         <p>{plural(rows.length, "forecast")} declared{split.state === "unlocked" && pending ? `, ${pending} with an outcome pending` : ""}.
           Arming a paper run declares its forecast. The first forecast for each contract and horizon is kept and cannot
           be revised.</p>
+        {split.state === "unlocked" && <details>
+          <summary>Estimate a forecast from past outcomes</summary>
+          <div className="forecast-estimate">
+            <p>For one contract, type how many comparable cases have resolved and how many of them resolved YES.
+              Krellbot works out (YES cases + 1) ÷ (all cases + 2) on this computer. That starts from even odds, as if one
+              YES and one NO had already been seen, so the estimate is never 0% or 100%. Nothing is sent to another
+              service, and no order or paper run is prepared.</p>
+            <p className="market-caution">The counts and their source are your own claim. Krellbot does not check them.</p>
+            {/* The page checks every value itself and says what to fix in its own words. */}
+            <form className="forecast-estimate-form" noValidate onSubmit={reviewEstimate} onChange={editEstimate}>
+              <label className="market-field">Contract provider
+                <select name="provider" defaultValue="kalshi" disabled={busy}>
+                  {Object.entries(PROVIDERS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select></label>
+              <label className="market-field">Contract ID
+                <input name="contract" required maxLength={128} autoComplete="off" spellCheck={false} disabled={busy} /></label>
+              <label className="market-field">Comparable resolved cases
+                <input name="cases" type="number" inputMode="numeric" min="1" max={MAX_CASES} step="1" required disabled={busy} /></label>
+              <label className="market-field">Of those, resolved YES
+                <input name="yes" type="number" inputMode="numeric" min="0" max={MAX_CASES} step="1" required disabled={busy} /></label>
+              <label className="market-field">Source of these counts
+                <input name="source" required maxLength={MAX_SOURCE} autoComplete="off" disabled={busy}
+                  placeholder="e.g. My list of past rulings" /></label>
+              <label className="market-field">Counts as of (UTC)
+                <input name="asOf" type="datetime-local" required disabled={busy} aria-describedby={id + "-times"} /></label>
+              <label className="market-field">Estimate expires (UTC)
+                <input name="expires" type="datetime-local" required disabled={busy} aria-describedby={id + "-times"} /></label>
+              <p className="market-note" id={id + "-times"}>Count only cases resolved by the counts' time, and leave out
+                this contract. That time must not be in the future. The estimate is kept at resolution only and must expire
+                later than now and within 30 days of the counts' time.</p>
+              <button type="submit" ref={estimateButton} disabled={busy} aria-expanded={review?.kind === "estimate"}>
+                Review estimate</button>
+            </form>
+            {review?.kind === "estimate" && <EstimateReview estimate={review.estimate} busy={busy} labelId={id + "-confirm"}
+              prompt={confirmRef} cancel={() => cancel(estimateButton)} register={() => register(review.estimate)} />}
+          </div>
+        </details>}
         <details open={split.state === "unlocked" || undefined}>
           {/* In UTC, like the cutoff, so a declaration can be compared with the boundary as it is sent. */}
           <summary>Declared forecasts ({rows.length}) · times in UTC</summary>
@@ -539,7 +773,9 @@ function Evaluation() {
         <h3 id={id + "-check"}>2 · Check outcomes</h3>
         {split.state === "unlocked"
           ? <p>Check outcome reads the named contract from its provider. It never takes a typed result. A forecast scores
-            only if a reading showed its market still open after you declared it. Check pending outcomes before you lock.</p>
+            only if a reading showed its market still open after you declared it. A check reads every horizon of the
+            contract. A reading that contradicts a settled result marks it Disputed, and it is never scored. Check
+            pending outcomes before you lock.</p>
           : <p>The split is frozen. Later outcome checks do not change it.</p>}
       </section>
 

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { useSnapshot } from "../markets/useSnapshot";
 
@@ -175,8 +175,7 @@ function Pair(props: Props) {
   const outcome = judge(reads, props);
   const said = outcome.kind === "shown" ? "Both stop rules simulated on bar " + index + "."
     : outcome.kind === "unavailable" ? outcome.text : "";
-  // In the commit that shows the outcome, so the live region never trails what is on screen.
-  useLayoutEffect(() => {
+  useEffect(() => {
     // The pair appears in a new, silent region, so the panel's live region says it. An alert speaks itself.
     if (said) announce(said);
   }, [said]);

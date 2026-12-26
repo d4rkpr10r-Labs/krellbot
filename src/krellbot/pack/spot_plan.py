@@ -78,6 +78,8 @@ def check_execution(pack: dict) -> list[dict]:
         reject(f"execution.{timed[0]}", "grid replay has its own fill model: remove limit_model and time_exit_bars")
     elif timed and "basket" in plan:
         reject(f"execution.{timed[0]}", "basket replay has its own fill model: remove limit_model and time_exit_bars")
+    elif timed and "margin" in plan:
+        reject(f"execution.{timed[0]}", "margin replay has its own fill model: remove limit_model and time_exit_bars")
     elif timed and "budget_schedule" not in plan:
         reject(f"execution.{timed[0]}", "limit_model and time_exit_bars need a budget_schedule")
     if "grid" in plan:
@@ -101,6 +103,8 @@ def check_execution(pack: dict) -> list[dict]:
             reject("execution.grid", "each sell must be above its own buy price")
     if "basket" in plan:
         _check_basket(pack, plan, reject)
+    if "margin" in plan:
+        _check_margin(pack, plan, reject)
 
     schedule = plan.get("budget_schedule")
     if schedule:
@@ -147,6 +151,32 @@ def _check_basket(pack: dict, plan: dict, reject) -> None:
         and sum(Fraction(str(weight)) for weight in weights) != 100
     ):
         reject("mode.targets", "basket weights must total exactly 100")
+
+
+def _check_margin(pack: dict, plan: dict, reject) -> None:
+    """One isolated position (ADR 1006). Its replay checks the contract terms, marks and rates of each recording."""
+    risk, markets = pack.get("risk"), pack.get("markets")
+    stop = risk.get("stop") if isinstance(risk, dict) else None
+    if isinstance(risk, dict) and (
+        set(risk) - {"stop", "max_account_pct"}
+        or not isinstance(stop, dict)
+        or stop.get("type") != "pct"
+        or type(stop.get("pct")) not in (int, float)
+        or not 0 < stop["pct"] <= 100
+    ):
+        reject(
+            "execution.margin",
+            "margin replay requires the account cap and a percentage stop without additional protection rules",
+        )
+    if "mode" in pack:
+        reject("mode", "margin replay trades one market without a mode")
+    if not isinstance(markets, list) or len(markets) != 1:
+        reject("markets", "margin replay trades exactly one market")
+    # The same single market order as a basket: it opens or closes the whole position at the next open.
+    if set(plan) - set(TIMING_KEYS) != {"entries", "margin"} or plan["entries"] != [BASKET_ENTRY]:
+        reject("execution.margin", "use one immediate-or-cancel market entry without other order rules")
+    if plan["margin"]["product"] == "spot_margin_short" and plan["margin"]["side"] != "short":
+        reject("execution.margin.side", "a spot margin position can only be short")
 
 
 def recurring_plan(pack: dict) -> bool:

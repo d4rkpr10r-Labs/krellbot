@@ -20,7 +20,10 @@ The caps:
     (``sweep_size_refusal``), and again before its first trial if the pack
     grew in between.
   * One trial at a time, inside the one running job: a sweep is one job, so
-    the job queue's limits are unchanged.
+    the job queue's limits are unchanged. With research workers the job
+    layer scores a grid's trials in a few processes, ahead of the one it
+    records (``krellbot.api.trial_workers``, ADR 1159), and still records
+    them here one at a time, in order, as one worker does.
   * ``SWEEP_WALL_TIME_LIMIT_S`` (15 minutes) of wall time, checked before
     each trial starts. A trial that has started runs to its end, because a
     backtest is never cut short, and the holdout run follows a sweep that
@@ -265,6 +268,11 @@ _SWEEP_MESSAGES: dict[str, str] = {
     "invalid_pack": "The strategy's pack or its declared parameters did not pass validation, so no trial ran.",
     "legacy_pack_not_runnable": "Legacy packs cannot run in research, so no trial ran.",
     "not_found": "The strategy revision was not found, so no trial ran.",
+    "revision_changed": (
+        "The saved revision's file has changed since it was saved, so no trial ran. Move <revision SHA-256>.json out "
+        "of the drafts folder in the Krellbot home (keep it if you want to look at it), then save it again as a new "
+        "draft and run that."
+    ),
     "pack_has_no_market": "The strategy has no market for this venue and pair, so no trial ran.",
     "pack_has_several_markets": "The strategy trades on several markets; name one. No trial ran.",
     "invalid_dataset": "The dataset could not be found or read, so no trial ran.",

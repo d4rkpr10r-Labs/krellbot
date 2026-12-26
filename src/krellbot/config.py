@@ -268,13 +268,38 @@ class ArmCountUntrusted(OSError):
 _MISSING = object()
 
 
+# On Windows a read handle open on config.json denies its atomic replacement
+# (Python opens files without delete sharing), so a status read could fail a
+# Stop. In this process, reads and the one replacement of a save take turns
+# under this lock (ADR 0629). A status read takes no writer or entry lock, and
+# nothing is decoded, projected or hashed under it. POSIX needs no lock.
+_CONFIG_IO = threading.RLock() if os.name == "nt" else nullcontext()
+
+
+def read_config_bytes(home: Path) -> bytes:
+    """config.json's bytes, read through one handle that is closed again before this returns."""
+    with _CONFIG_IO:
+        return config_path(home).read_bytes()
+
+
+def _publish_config(path: Path, data: bytes) -> None:
+    """Replace config.json once (``paths.atomic_write``), under the save lock the caller holds."""
+    with _CONFIG_IO:
+        paths.atomic_write(path, data)
+
+
 def load_config(home: Path) -> Config:
     """Load the armed-pack config. Returns an empty Config if the file is missing."""
     path = config_path(home)
     if not path.exists():
         return Config(loaded=LoadedFile(raw={}, keys=frozenset()))
+    return read_existing_config(home)
+
+
+def read_existing_config(home: Path) -> Config:
+    """``load_config`` from one read of a file the caller saw: it raises ``FileNotFoundError`` once that file is gone."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(read_config_bytes(home).decode("utf-8"))
     except json.JSONDecodeError:
         return Config()
     if not isinstance(raw, dict):
@@ -390,7 +415,7 @@ def save_config(home: Path, config: Config) -> None:
                 exact = False
             if config.retiring is not None or numbered:
                 _transfer_paper_exits(home, payload, config.retiring, numbered)
-            paths.atomic_write(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+            _publish_config(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
         except BaseException:
             for record in numbered:
                 record.arm_id = NEW_ARM_ID  # the numbers stay used: a gap, never a repeat
@@ -398,6 +423,37 @@ def save_config(home: Path, config: Config) -> None:
         config.retiring = None
         config.holding_entries = False
         _now_loaded(config, payload, exact=exact)
+
+
+def save_paid_provenance(home: Path, arms: list[ArmedPack]) -> set[tuple[str, str]]:
+    """Promote only still-present, exact armed revisions under the config save lock."""
+    by_market = {_record_key(arm): arm for arm in arms if arm.stored is not None}
+    saved: set[tuple[str, str]] = set()
+    with _save_lock(home):
+        path = config_path(home)
+        current = _read_file(path)
+        entries = current.get("armed") if current else None
+        if not isinstance(entries, list):
+            return saved
+        changed = False
+        for entry in entries:
+            market = _entry_key(entry)
+            arm = by_market.pop(market, None) if market is not None else None
+            if (
+                market is None
+                or arm is None
+                or not isinstance(entry, dict)
+                or _run(entry) != _run(arm.stored.raw)
+                or entry.get("pack_sha256") != arm.pack_sha256
+            ):
+                continue
+            if entry.get("requires_license") is not True:
+                entry["requires_license"] = True
+                changed = True
+            saved.add(market)
+        if changed:
+            _publish_config(path, (json.dumps(current, sort_keys=True) + "\n").encode("utf-8"))
+    return saved
 
 
 _EXIT_KEY = "paper_exits_v1"
@@ -411,8 +467,12 @@ def _still_held(home: Path, record: ArmedPack) -> bool:
     return held.ambiguous or held.attributable_qty > 0
 
 
-def _pin_pack(home: Path, record: ArmedPack) -> Path | None:
-    """Keep the exact declarative exit rules available if the operator removes the original."""
+def _pin_pack(home: Path, record: ArmedPack, data: bytes | None = None) -> Path | None:
+    """Keep the exact declarative exit rules available if the operator removes the original.
+
+    ``data`` is the bytes the arm checked, when the caller holds them
+    (``run.arm_pack``); otherwise the armed file is read.
+    """
     import hashlib
 
     digest = record.pack_sha256
@@ -421,10 +481,11 @@ def _pin_pack(home: Path, record: ArmedPack) -> Path | None:
     target = home / "run" / "managed-exits" / (digest + ".json")
     if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
         return target
-    try:
-        data = Path(record.pack_path).read_bytes()
-    except OSError:
-        return None
+    if data is None:
+        try:
+            data = Path(record.pack_path).read_bytes()
+        except OSError:
+            return None
     if hashlib.sha256(data).hexdigest() != digest:
         return None
     target.parent.mkdir(parents=True, exist_ok=True)

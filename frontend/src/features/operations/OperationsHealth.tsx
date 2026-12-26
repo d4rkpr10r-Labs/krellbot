@@ -10,11 +10,18 @@
  *
  * Only a lost connection is announced. Routine pushes, every two seconds,
  * change the table without a word.
+ *
+ * Each reading also carries the last capture pass's record, shown in a panel
+ * of its own after this one (CaptureStatus): it never changes what this
+ * panel says, and a record that cannot be shown never hides this reading.
+ * Nor does this panel change that one: a reading whose paper part cannot be
+ * read still hands on its capture part.
  */
 import { useEffect, useRef, useState, type JSX } from "react";
 import { formatMarket } from "../../components/format/marketName";
 import { plainTime } from "../../components/format/timeFormat";
 import { PROVIDERS } from "../markets/client";
+import { CaptureStatus, captureOf, type CaptureReading } from "./CaptureStatus";
 import { useEntryFreeze } from "./EntryFreeze";
 
 const ENDPOINT = "/api/v1/operations/status";
@@ -183,6 +190,8 @@ export function OperationsHealth(): JSX.Element {
   const [attempt, setAttempt] = useState(0);
   const [mode, setMode] = useState<Mode>("connecting");
   const [status, setStatus] = useState<Status | null>(null);
+  // The latest reading's capture part, or null when there is no current reading.
+  const [capture, setCapture] = useState<CaptureReading | null>(null);
   const [once, setOnce] = useState(false);
   const [reading, setReading] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
@@ -191,6 +200,7 @@ export function OperationsHealth(): JSX.Element {
 
   useEffect(() => {
     setStatus(null);
+    setCapture(null);
     setOnce(false);
     if (typeof EventSource === "undefined") {
       setMode("stopped");
@@ -204,6 +214,7 @@ export function OperationsHealth(): JSX.Element {
       source.close();
       setMode("stopped");
       setStatus(null);
+      setCapture(null);
     };
     const wait = (): void => {
       window.clearTimeout(silence);
@@ -217,9 +228,14 @@ export function OperationsHealth(): JSX.Element {
       } catch {
         // Not readable: handled below.
       }
-      if (!readable(data)) return stop();
+      if (!readable(data)) {
+        stop();
+        setCapture(captureOf(data));
+        return;
+      }
       wait();
       setStatus(data);
+      setCapture(captureOf(data));
       setOnce(false);
       setMode("live");
     });
@@ -284,6 +300,7 @@ export function OperationsHealth(): JSX.Element {
       setStatus(null);
       setReadFailed(true);
     }
+    setCapture(captureOf(data));
   }
 
   function retry(): void {
@@ -302,6 +319,7 @@ export function OperationsHealth(): JSX.Element {
     : readFailed ? "Health could not be read."
     : reading || once ? "" : "Live updates stopped.";
   return (
+    <>
     <section
       className="kbot-ops__panel kbot-ops__health"
       aria-labelledby="ops-health-title"
@@ -335,5 +353,7 @@ export function OperationsHealth(): JSX.Element {
         <p className="kbot-ops__empty">Health unknown.</p>
       ) : null}
     </section>
+    <CaptureStatus pending={capture === null && !(stopped && !reading)} reading={capture} />
+    </>
   );
 }

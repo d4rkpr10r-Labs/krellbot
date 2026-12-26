@@ -2,15 +2,16 @@
 
 A 1.1 spot plan can describe a target-weight basket of up to four markets
 that share one cash balance. The basket replay engine simulates it on
-recordings you supply. The engine is the library function
-`krellbot.application.basket.replay_basket(plan, recording)`. No screen,
-route or command runs it yet.
+recordings you supply. Run it from **Strategies** (see
+[Replay in the workstation](#replay-in-the-workstation)). The engine is the
+library function `krellbot.application.basket.replay_basket(plan, recording)`.
 
 Start from a copy of a rebalance pack, such as the built-in
 `mode-rebalance.json`. Change `schema_version` to `1.1`. Keep your
 timeframe, indicators, entry and exit. Use the account cap and a percentage
 stop as the only risk rules. Replace the markets and mode, and add the
-execution object.
+execution object. **Strategies → Plan examples** also opens a two-coin basket
+as a draft ([plan examples](trading-modes.md#start-from-a-plan-example)).
 
 ```json
 "markets": [
@@ -139,4 +140,64 @@ size is unknown. Its results describe your recordings under these rules.
 They are not market performance.
 
 The simulation starts from the recording's cash. It saves nothing, never
-arms a run and never reads or writes a paper wallet.
+arms a run and never reads or writes a paper wallet. To carry a validated
+basket forward on paper one closed bar at a time, see
+[Forward paper accounts](forward-paper.md).
+
+## Replay in the workstation
+
+In **Strategies**, paste the 1.1 basket into **Raw JSON** under **Technical
+JSON, import and export**, then save and validate it. **Basket replay**
+appears under **Run this strategy** once the saved revision is validated
+and has no unsaved edits. Choose a local JSON recording of at most 1 MiB or
+paste it, then select **Replay basket**. A larger recording is refused. A
+mebibyte holds at most about 13,000 frames across all series, such as
+3,000 bars for each of four markets, and fewer with longer numbers. The
+largest answers measured stayed under 8 MB. Most replays take about a
+second. Each indicator adds work for every bar, so a plan with many long
+indicators can take several seconds or more.
+
+The result says how many fills were simulated and whether every weight is
+inside the drift band at the last close, with the largest gap. **Weights at
+the last close** lists each asset's weight, target, quantity and stop, then
+the quote currency as cash, with the starting cash, remaining cash and
+equity. A stop at zero reads **Stop never triggers**. Every number is the
+engine's exact decimal text. Each bar from bar 1 shows its signal and
+outcome: **Warm-up**, **Flat signal**, **Exit signal**, or an **Entry
+signal** that stayed **Within the band**, **Rebalanced**, was **Frozen: a
+purchase was refused**, or met a **Stop at the open, so no rebalance** or a
+**Stop during the bar**. A warm-up or flat bar that a stop sold reads
+**Stop**. Each bar also shows the drift at the open when the band was
+checked, the drift at the close, and the cash and equity. Bars and fills
+are listed 25 at a time, with bars counted from zero as in the downloaded
+result. A sale an exit signal made is listed as **exit signal**. Expand
+**SHA-256 digests** to check which plan and recording produced the result,
+and download it to keep a copy. The digests are computed as the
+[grid replay's](grid-replay.md#replay-in-the-workstation) are.
+
+A result is shown only once its revision and plan digest are the saved
+revision's, its recording digest matches the recording sent, and its
+decision and cash digests match the bars, fills, weights and cash shown. No
+digest covers the rest, so the screen checks it against the saved plan: the
+model must be `basket_next_open` with the engine's words and the plan's
+timeframe, and inside or outside the band must follow from the last drift
+and the plan's `threshold_pct`. A browser without SHA-256 shows none.
+Editing the plan or the recording clears the result, and an answer for an
+earlier recording or revision is never shown.
+
+The replay reads the saved revision only while the SHA-256 of its canonical
+JSON still equals its id, and it checks the plan again as validation does.
+
+The local route is
+`POST /api/v1/strategies/drafts/{revision_id}/basket-replay` with the
+recording as its `application/json` body. A revision that does not exist
+answers 404 `draft_not_found`. One that is not a validated basket, fails
+validation now or whose canonical JSON changed answers 409
+`basket_not_validated`. A saved revision that cannot be read answers 500
+`basket_revision_unreadable`. Query parameters or another content type
+answer 400 `invalid_request`, and a body over 1 MiB answers 413
+`recording_too_large`. A recording or plan the replay refuses, a body that
+repeats a key or one that is not JSON answers 400 `invalid_basket_inputs`
+with one fixed message. That includes the market and target checks above
+that validation leaves to the replay. No refusal repeats the recording or a
+file path.

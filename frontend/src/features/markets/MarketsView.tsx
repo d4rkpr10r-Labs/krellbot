@@ -11,6 +11,7 @@ import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
 import { ForecastPanel } from "./ForecastPanel";
 import { HistoricalForecastPanel } from "./HistoricalForecastPanel";
+import { StudyPanel } from "./StudyPanel";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
 import { PairStudy } from "./PairStudy";
@@ -113,7 +114,9 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery }: {
   const submitted = applied && search === applied.search && group === applied.group && closes === applied.closes;
   const hasFilter = Boolean(needle || group || closes);
   const matches = submitted ? loaded : loaded.filter(
-    market => [market.title, market.yes_label, market.market_id, market.category, market.series_ticker, market.event_ticker]
+    // The same fields the server searches across pages, so typing previews what Enter finds.
+    market => [market.title, market.yes_label, market.market_id, market.condition_id,
+      market.category, market.series_ticker, market.event_ticker]
       .some(text => text?.toLowerCase().includes(needle)) && (!group || groupNames(market).includes(group)),
   );
   return <section className="market-panel" aria-label="Market browser">
@@ -372,6 +375,7 @@ export function MarketsView() {
     <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     <ForecastPanel />
     <HistoricalForecastPanel />
+    <StudyPanel />
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
     <PairStudy />
     <JointPaper />

@@ -16,7 +16,8 @@ from krellbot.domain.event_contract import (
     EventContractId,
     strategy_owner,
 )
-from krellbot.execution.event_contracts import PredictionPaperLedger
+from krellbot.execution import family_risk
+from krellbot.execution.event_contracts import PredictionPaperLedger, workstation_states
 from krellbot.pack.venue_registry import paper_venues
 from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
@@ -206,8 +207,31 @@ def paper_exposure(home: Path, *, observed: bool = True) -> dict:
             sources[source] = "available"
         except (KeyError, OSError, ValueError, ArithmeticError, TypeError, AttributeError, sqlite3.Error, StoreError):
             sources[source] = "unavailable"
+    from krellbot.application.forward import pools as forward_pools
+
+    try:
+        accounts = forward_pools(Path(home))
+    except OSError:
+        accounts = [None]
+    # A home without forward paper accounts reads as before. One that cannot be read is unknown, never empty.
+    if accounts:
+        pools.extend(pool for pool in accounts if pool is not None)
+        sources["forward"] = "unavailable" if None in accounts else "available"
     if observed:
         from krellbot.application.global_loss import value_pools
 
         value_pools(home, pools)
     return {"schema_version": "1", "mode": "paper", "sources": sources, "pools": pools}
+
+
+def family_report(store: OperationalStore) -> dict:
+    """The event family limits and their usage, read at a committed snapshot outside the writer lock.
+
+    A home without an operational store reads as no limits and no usage. Nothing is written or migrated.
+    """
+
+    def read(conn):
+        return family_risk.report(conn, workstation_states(store, conn))
+
+    result = read_sqlite_snapshot(store.path, read, missing=None)
+    return family_risk.report(None, ()) if result is None else result

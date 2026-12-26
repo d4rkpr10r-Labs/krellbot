@@ -10,10 +10,89 @@ Spot packs use numeric schema version 1 or 1.1. Event contracts use their
 binds one BTC/USD spot input to one event contract and replays only in isolated
 paper. Nothing can arm it, and pack discovery skips it.
 
+## Using and sharing a saved pack
+
+Strategies offers a validated pack only what its kind supports. Spot packs and
+plans follow [where each behaviour runs](trading-modes.md#where-each-behaviour-runs).
+An event contract pack 2 or a joint pack 3 never opens in Run and is never
+backtested. Export an event pack, open its contract in **Prediction markets**,
+choose **Paper trade this market**, then **Strategy setup** → **Import a
+strategy pack**, and choose the file. Inspect a joint pack under **Joint BTC
+paper experiment** in Prediction markets. Until a revision is validated, none
+of these is offered, and the Prediction markets hint shows only while the
+editor holds the validated revision unchanged.
+
+Give each field one value in each object. Strategies refuses to save JSON that
+names a field twice in one object, such as two `max_account_pct` values or an
+escaped spelling of the same name, and keeps the text as typed. It does not
+open a pack file that does so, and **Import a strategy pack** in Prediction
+markets refuses one before any preview. Separate objects, such as two markets,
+may use the same names. See [ADR 0720](adr/0720-unambiguous-pack-input.md).
+
+**Export pack** in Strategies downloads the saved revision on screen as its
+exact stored bytes, through a read-only route that needs the workstation
+session. The browser checks that their SHA-256 is the revision id before it
+saves `pack.json`. While the editor has unsaved edits, it downloads the text as
+typed instead, and that text is not checked. A saved file that is too large or
+cannot be read, one that no longer hashes to its id, and one that holds a local
+path, a credential or a private note are refused and not sent. To share such a
+revision, remove the text in the editor, save, and export again.
+
+**Export** in the library writes a whole strategy as one strategy file. It is
+refused when the strategy is too large for one file, and when any revision
+saved under that id, its saved date or a research result holds a local path, a
+credential or a private note. The refusal names the newest revision that does,
+and the field, when it is one of the pack's own, such as `label` or `origin`.
+To share the strategy, copy its newest spot revision as new, remove any path,
+credential or note from the copy, save it and export the copy. Importing a
+strategy file creates drafts of its spot revisions only, leaves event and joint
+revisions out, and changes nothing already on this computer.
+
+This check looks for known shapes; it is not a guarantee. Read a file before
+you share it. It refuses:
+
+- local paths: `C:\…` or `C:/…`, `\\server\…`, `//server/share`, `smb://…`,
+  `/home/you/…`, `~/…`, `$HOME/…`, `%USERPROFILE%\…` and `file:/…`;
+- credentials: a password in an address (`https://user:password@…`), Slack,
+  Discord and Telegram webhook addresses, a label named for a credential such
+  as `client_secret=`, `api key:`, `Password:` or `seed phrase:`, and a long
+  key-like value after `Bearer`, a name ending in `token` or `key`, or a name
+  holding `secret` or `credential`;
+- private notes: a label such as `private notes:`.
+
+An ordinary word after `token`, `secret` or `Bearer` ("Token = SOL", "My
+secret: patience"), a slash between words or numbers ("SMA 10 / 30") and a
+Reddit name such as `/r/algotrading/` still export. It still lets through, for
+example, an ordinary-looking password after a bare label (`secret: hunter2`), a
+relative path (`../data/x.csv`), a key far from its label and a label of more
+than two words (`API key (read only): …`), and it refuses by mistake, for
+example, "Password: none needed" and words between slashes ("Plan B: /buy/
+dips"). [ADR 1010](adr/1010-pack-export-and-routing.md) gives the full rule and
+more examples of both; neither list is complete.
+
+A saved revision is used only as the bytes it was saved with: its id is their
+SHA-256. If its file in the Krellbot home is later replaced or damaged,
+opening, validating, researching, exporting and starting it are refused with
+`revision_changed`, and an import does not count it as already here.
+Krellbot never saves over that file. Move `<id>.json` out of the drafts
+folder (keep it if you want to look at it), then save the revision again:
+it is stored as a new draft. Any other rules save as a new revision, even
+from the changed one. The library still lists such a revision until it is
+used. Krell may still show its confirmation card for one, but confirming it
+starts nothing. A paper start runs a copy of the checked bytes, so a later
+change to the draft file does not reach that run. Apply revision instead
+moves a run to the revision's draft file, which the run then reads on each
+check. A paper run reads at most 1 MiB of its strategy, so a larger
+revision can be opened, validated and researched but not run on paper. A
+change to the details file beside a revision alone (`<id>.meta.json`) is
+not checked. See [ADR 0719](adr/0719-draft-identity-on-use.md).
+
 ## Spot execution plans (1.1)
 
 In **Strategies → Technical JSON**, start with a v1 document, change
-`schema_version` to `1.1` and add this top-level `execution` object.
+`schema_version` to `1.1` and add this top-level `execution` object. Or open a
+complete plan from **Strategies → Plan examples**
+([trading modes](trading-modes.md#start-from-a-plan-example)).
 
 ```json
 {
@@ -41,14 +120,24 @@ the run holds a position bought before it.
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
+- For [isolated margin replay](margin-replay.md), add `execution.margin`
+  to a single-market pack without a mode, with one immediate-or-cancel
+  market entry. Choose `linear_perpetual`, long or short, or
+  `spot_margin_short`, an integer leverage from 1 to 100,
+  `"collateral": "isolated"` and `"model": "isolated_mark"`. Its only risk
+  rules are the account cap and a percentage stop. It cannot combine with
+  a schedule, the limit model, time exits, take profits, a trailing stop, a
+  grid or a basket. Only its own replay runs it, from Strategies, on
+  recorded contract terms, marks and funding or borrow rates. It cannot be
+  armed or backtested, so it stays inspection-only.
 - For [basket replay](basket-replay.md), add `execution.basket` to a
   rebalance pack with one immediate-or-cancel market entry, choose the
   market that drives its signals and set `model` to `basket_next_open`.
   Its targets total exactly 100. Its only risk rules are the account cap
   and a percentage stop: no ATR stop and no protections. A basket cannot
   combine with a schedule, the limit model, time exits, take profits, a
-  trailing stop or a grid. Only the library replay runs it. It cannot be
-  armed or backtested, so it stays inspection-only.
+  trailing stop or a grid. Only its own replay runs it, from Strategies. It
+  cannot be armed or backtested, so it stays inspection-only.
 - For [grid replay](grid-replay.md), pair two or more GTC limit entries with
   `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
   cannot combine with a schedule or independent profit and trailing rules.

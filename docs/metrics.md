@@ -426,7 +426,8 @@ performance (`src/krellbot/application/research_sweep.py`).
   that read other bytes keeps no result (`dataset_changed`).
 - **Caps.** At most 64 trials (the pack format's 64-variant cap), refused
   with `sweep_too_large` before any job exists. Trials run one at a time
-  inside the one job, so the job queue's limits are unchanged. A sweep may
+  inside the one job, or a few at a time in its trial workers (below), so
+  the job queue's limits are unchanged. A sweep may
   start trials for 15 minutes of wall time: the limit is checked before
   each trial, and a trial already running finishes, because a backtest is
   never cut short. The holdout run follows a sweep that ran every trial,
@@ -434,6 +435,30 @@ performance (`src/krellbot/application/research_sweep.py`).
   sweep that reaches the limit records the trials it did not reach as
   cancelled (`sweep_time_limit`), chooses no best trial and scores no
   holdout.
+- **Trial workers.** With `KRELLBOT_RESEARCH_WORKERS` at 2 to 4 (see
+  [Parallel research jobs](#parallel-research-jobs)), a grid of more than
+  one trial is scored in that many separate processes, never more than the
+  computer's processors or the grid's trials. The sweep still runs alone,
+  so no other job starts processes beside it. Each process scores one
+  trial at a time, writes nothing, and hands back the trial's result and
+  the bars it scored. The job records the trials in the planned order, and
+  only once every process has ended does it choose the best trial and
+  score the holdout. So when the sweep completes, its trials, ledger,
+  receipts, best trial (ties included) and holdout are the same as with one
+  worker. A Bayesian search, a request that declares holdout bounds and a
+  grid of one trial run in the job itself, one trial at a time. A cancel,
+  the time limit, a process that fails to return a trial and processes
+  that cannot start are handled as for an expanded walk-forward (see
+  **Trial workers** under
+  [Walk-forward evaluation](#walk-forward-evaluation)). Trials sent ahead
+  read the dataset and the lock file sooner than one worker would, so a
+  dataset that changes, or a lock another Krellbot sets, while the sweep
+  runs can refuse fewer of them; the holdout check still reads the bars
+  every trial scored. Each process holds its
+  own copy of the code and the bars it reads, so memory use grows with the
+  workers. Starting the processes takes time, and no speed-up has been
+  measured, so a small grid may not finish sooner. Without the setting,
+  with one worker or in a frozen build, trials run one at a time as before.
 - **Selection.** The request names one receipt metric before the run:
   `total_return_pct`, `cagr_pct` or `return_to_dd` (higher is better), or
   `max_drawdown_pct` (lower is better; it is the drop, as a positive
@@ -710,7 +735,8 @@ frees its worker only when its run stops. A job whose own record cannot be
 written still frees its worker. Workers are local threads that share one
 processor core. Overlapping backtests each run slower, the whole set ends
 later than on one worker, and they use more memory. An expanded
-walk-forward is the one exception: it runs alone and uses the workers as
-processes (see **Trial workers** above). More workers help when
+walk-forward and a sweep's grid are the exceptions: each runs alone and
+uses the workers as processes (see **Trial workers** under each above).
+More workers help when
 more jobs must wait, or when a short backtest should start beside a long
 one. Results are the same as a run on one worker.

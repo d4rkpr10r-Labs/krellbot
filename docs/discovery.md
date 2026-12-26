@@ -11,6 +11,8 @@ bookmark is not evidence of a new market.
 
 - `bid` and `ask` are the best YES bid and ask in the latest capture.
   `midpoint` is halfway between them. `at_ms` is the time of that capture.
+- `market_observed_ms` is when that capture's market record was read. It
+  can be older than the book (`book_ms`) and is null exactly when `at_ms` is.
 - `from_ms` is the time of the oldest capture in the window. `from_bid` and
   `from_ask` are the best YES bid and ask in that capture. All three stay null
   until the window holds two comparable captures.
@@ -36,11 +38,23 @@ unreadable watchlist answers 409 `watchlist_unreadable`. An unreadable
 archive answers 503 `discovery_unavailable`.
 
 The latest book and market must be no older than 60 seconds. Older
-evidence, or a capture dated after the local clock, reads as `stale`. A
-missing, crossed, repeated or off-grid book, changed rules or fee model, an
-invalid native token mapping or a gap breaks the comparison. The feed uses up
-to twelve consecutive captures and records the actual start and end. Check
-the timestamps before comparing two different windows.
+evidence, or a capture dated after the local clock, reads as `stale`.
+Each feed and scan answer states this limit in milliseconds as `max_age_ms`.
+A missing, crossed, repeated or off-grid book, a book read before the market
+opened, changed rules or fee model, an invalid native token mapping or a gap
+breaks the comparison. The feed uses up to twelve consecutive captures and
+records the actual start and end. Check the timestamps before comparing two
+different windows.
+
+A watchlist unusual-activity alert uses this same comparison. After each saved
+capture of a watched market, Krellbot compares the newest two comparable
+public captures taken since the market was saved, and records a move of ten
+points or more in the YES midpoint. A market that reads `forecast_withheld` or
+`forecasts_unavailable` records no move, and Operations neither lists nor
+sends a move it recorded earlier. A scan of a market you do not watch records
+nothing. See
+[Operations chat alerts](telemetry.md#operations-chat-alerts) and
+[ADR 0503](adr/0503-watchlist-activity-delivery.md).
 
 A capture must have exactly the fields the archive writes. A damaged latest
 capture reads as `invalid_observation` for its own market only. A damaged
@@ -57,12 +71,24 @@ Other reasons:
 - `not_open`: the latest capture shows the market is not open to new trades
   at the local time, for example before it opens or after it closes. An
   open market that reports a result, a settlement value or a settlement
-  time also reads `not_open`. An older capture like that ends the window.
-- `depth_unknown`: the latest capture has no book, no YES bid or ask, or a
-  crossed, locked or off-grid leg. The item keeps its new or closing soon
-  match but shows no prices.
+  time also reads `not_open`. So does a market record read before the
+  opening time, even if you view it after opening, or one whose payoff is
+  not in the provider's own unit: USD on Kalshi, pUSD on Polymarket. An
+  older capture like that ends the window.
+  See [ADR 1167](adr/1167-discovery-trading-hours.md).
+- `depth_unknown`: the latest capture has no book, no YES bid or ask, a
+  crossed, locked or off-grid leg, or a book read before the opening time.
+  The item keeps its new or closing soon match but shows no prices.
 - `need_comparable_book`: no earlier capture can be compared with the latest
   one. The item shows the latest prices without a change.
+- `forecast_withheld`: a locked forecast split withholds the market, or an
+  event that a capture in its window names joins a withheld forecast's group,
+  as for watch export. The item keeps its latest prices and its new or
+  closing soon match, but shows no change, mover or trial until the split is
+  revealed. See [ADR 0829](adr/0829-replay-withheld-markets.md).
+- `forecasts_unavailable`: the forecast records, the holdout or a family
+  link cannot be read while they could withhold the market, so no market
+  offers a trial. The item keeps its latest prices.
 
 ## Try the selected evidence
 
@@ -70,9 +96,10 @@ POST the item's exact `trial` object to `/api/v1/prediction-discovery/trial`
 with the workstation session and CSRF token. The object names the market, the
 `sequence` of the latest capture in the window and the digest of the window's
 evidence. Later captures do not change the window it names. It expires once
-that capture is more than 60 seconds old. A null object means more
-comparable evidence is needed. A 409 `evidence_changed` means the evidence
-cannot be used as selected. Refresh and inspect it again.
+that capture is more than 60 seconds old. A null object means no trial is
+offered, and the item's reason says why. A 409 `evidence_changed` means the
+evidence cannot be used as selected, for example because a forecast split
+locked since the read withholds the market. Refresh and inspect it again.
 
 The paper trial assumes 50% YES, 10 simulated units of capital, up to five
 contracts and at least two cents of after-fee edge per contract. This
@@ -102,7 +129,17 @@ rules.
 
 **Try on paper** runs the neutral scenario on the exact window shown. It
 starts no paper run and changes no order or balance. The button turns off
-once the latest book is over 60 seconds old or the contract has closed.
+once the latest book or market record is older than the feed's limit, 60
+seconds, or the contract has closed. The row says which and how to read
+again. A row with a match but no book ages the same way. A trial that is
+already running waits for the workstation's answer, and its row shows the
+expiry after that. The page counts from when it sent the read, by the
+computer's wall clock or its steady clock, whichever has run longer.
+Sleep, a slow answer or a clock set forward can turn the button off early.
+Nothing turns it back on without a new read. The page checks again when
+you click and when you return to a hidden tab. The workstation checks the
+evidence again when the trial starts.
+See [ADR 1161](adr/1161-discovery-evidence-age.md).
 Review the ordered decisions, fees and cash beside the decision digest.
 The result tests the engine on recorded books. It is not a forecast or
 market performance. If the evidence changed or expired, read the feed

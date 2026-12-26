@@ -26,9 +26,11 @@ below its stop, so nothing is bought straight back. During the bar, each
 holding whose low reaches its stop sells at the stop, including a stop
 that a purchase at this open set. A stop reached by the low never cancels
 the open's trades, which happened first. In a recorded frozen bar only
-sales, stops and exits run. The receipt declares these rules as their own
-model, `basket_next_open`, because the backtest's `next_open` treats stops
-differently.
+sales, stops and exits run. A forward paper account's close acts as an
+exit at the first open after the request: each holding its stop has not
+sold at the open sells there as a manual exit, and nothing buys. The
+receipt declares these rules as their own model, `basket_next_open`,
+because the backtest's `next_open` treats stops differently.
 
 **Consequences** The replay's cash, holdings, decisions and fees are
 inspectable, and cash rebuilds exactly from the fills with at least 60
@@ -36,9 +38,13 @@ significant digits. A fixed decimal context makes results independent of
 the caller. The ledger never rounds: a replay that needs more digits is
 refused. Prices, rounding, stops and freezes can leave the portfolio
 outside the band at the close, and the result says so. No executable size
-is inferred. The replay cannot arm, share a forward wallet or write to an
-account. At most 100,000 fills bound one call. It is a library function:
-no route, screen or command calls it yet. Only verified 1.1 basket fields
+is inferred. The one-shot replay cannot arm or write to an account. A
+forward paper account ([1011](1011-forward-paper.md)) replays the same
+engine over the bars sent to it with one cash balance for the basket.
+Until a close sells, its result is the one-shot replay of those bars, the
+ones that could not buy frozen. At most 100,000 fills bound one call.
+Strategies replays a saved, validated basket through the local
+basket-replay route; no command calls it. Only verified 1.1 basket fields
 enter it, and every other engine refuses a basket as it refuses any 1.1
 plan.
 

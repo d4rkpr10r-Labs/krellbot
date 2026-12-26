@@ -848,6 +848,11 @@ function applyRefusalText(code: string, run: RunningRevision): string {
       return "Krellbot can't run this revision as it is saved, so nothing was changed. Open it in the editor and validate it again.";
     case "draft_not_found":
       return "This revision is no longer saved, so nothing was changed.";
+    case "revision_too_large_for_paper":
+      return (
+        "This revision's file is larger than 1 MiB, the most a paper run reads on each check, so nothing was " +
+        "changed. To use it on paper, save a smaller version of the strategy as a new revision and apply that."
+      );
     case "remote_read_only":
       return (
         "This Tailscale session can view but can't change anything, so nothing was changed. Apply this revision " +

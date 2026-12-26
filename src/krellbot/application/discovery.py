@@ -1,4 +1,7 @@
-"""Read recent, comparable YES quotes and trial a fixed scenario in the isolated replay engine."""
+"""Read recent, comparable YES quotes and trial a fixed scenario in the isolated replay engine.
+
+While the forecast split is sealed, a market it withholds keeps its quote but offers no trial (ADR 0829).
+"""
 
 from __future__ import annotations
 
@@ -8,7 +11,8 @@ import time
 from contextlib import closing, nullcontext
 from decimal import Context, Decimal, localcontext
 
-from krellbot.application import capture, watchlist
+from krellbot.application import capture, watch_recording, watchlist
+from krellbot.application.exposure import EVENT_UNITS
 from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, settlement_evidence_error, trading_eligibility
@@ -93,10 +97,15 @@ def _prices(book, side):
     return [Decimal(level["price"]) for level in book[side]]
 
 
+def _own_unit_after_open(market):
+    """The market record names the provider's own settlement unit and was read at or after opening."""
+    return market.observed_at_ms >= market.open_ts_ms and market.payoff.currency == EVENT_UNITS[market.id.provider]
+
+
 def _quote(frame):
-    """The best YES bid and ask. No leg may be crossed, locked or off the price grid."""
+    """The best YES bid and ask of a book read at or after opening. No leg may be crossed, locked or off the grid."""
     book = frame.book
-    if not book:
+    if not book or book["observed_at_ms"] < frame.market.open_ts_ms:
         raise ValueError
     for leg in ("yes", "no"):
         bids, asks = _prices(book, leg + "_bids"), _prices(book, leg + "_asks")
@@ -119,7 +128,21 @@ def _move(start, end):
     return Decimal(0)
 
 
-def _project(db, key, now, upto=_LAST):
+def _withheld(home):
+    """Why the home's sealed forecast holdout lets a market offer no trial, or None, read once for one answer.
+
+    The rule is watch export's: the market, or an event one of its window's readings names, is withheld (ADR 0829).
+    While the records cannot be read, no market offers a trial.
+    """
+    try:
+        withholding = watch_recording._holdout(home)
+    except watch_recording.Refused as exc:
+        code = exc.code
+        return lambda key, events: code
+    return lambda key, events: "forecast_withheld" if watch_recording.withholds(withholding, key, events) else None
+
+
+def _project(db, key, now, withheld, upto=_LAST):
     """Explain one market from its newest window that ends at or before sequence upto."""
     provider, market = key
     item = {
@@ -134,6 +157,7 @@ def _project(db, key, now, upto=_LAST):
         "change_points": None,
         "trial": None,
         "at_ms": None,
+        "market_observed_ms": None,
         "book_ms": None,
         "from_ms": None,
         "from_bid": None,
@@ -157,6 +181,7 @@ def _project(db, key, now, upto=_LAST):
     item.update(
         title=contract.title[:512] if contract.title else market,
         at_ms=frame.at_ms,
+        market_observed_ms=contract.observed_at_ms,
         open_ms=contract.open_ts_ms,
         close_ms=contract.close_ts_ms,
         source=current["source"],
@@ -164,7 +189,11 @@ def _project(db, key, now, upto=_LAST):
     if not _fresh(frame, now):
         return {**item, "reason": "stale"}, None
     # A replay refuses a capture whose settlement fields contradict it, so a trial never offers one.
-    if not trading_eligibility(contract, now_ms=now).eligible or settlement_evidence_error(contract):
+    if (
+        not trading_eligibility(contract, now_ms=now).eligible
+        or settlement_evidence_error(contract)
+        or not _own_unit_after_open(contract)
+    ):
         return {**item, "reason": "not_open"}, None
     if now - contract.open_ts_ms <= DAY:
         item["matches"].append("new")
@@ -205,6 +234,7 @@ def _project(db, key, now, upto=_LAST):
                 or candidate.book["observed_at_ms"] >= older.book["observed_at_ms"]
                 or not trading_eligibility(candidate.market, now_ms=candidate.at_ms).eligible
                 or settlement_evidence_error(candidate.market)
+                or not _own_unit_after_open(candidate.market)
             ):
                 break
         except _MALFORMED:
@@ -212,6 +242,10 @@ def _project(db, key, now, upto=_LAST):
         older, start = candidate, earlier
         accepted.append(sample["observations"][0])
         frames.append(candidate)
+    # A withheld market keeps its quote, but no window, mover or trial: a trial would replay its readings.
+    reason = withheld(key, {reading.market.event_ticker for reading in frames})
+    if reason is not None:
+        return {**item, "reason": reason}, None
     if len(accepted) < 2:
         return {**item, "reason": "capture_gap" if gap else "need_comparable_book"}, None
     move = _move(start, quote)
@@ -243,9 +277,10 @@ def _archive(home):
 def feed(home, now, *, items=None):
     if items is None:
         items = watchlist.saved_markets(home)["items"]
+    withheld = _withheld(home)
     # Each market reads its own rows in one statement, so markets share no snapshot or lock.
     with _archive(home) as db, localcontext(_discovery_context()):
-        rows = [_project(db, watchlist._identity(item), now)[0] for item in items]
+        rows = [_project(db, watchlist._identity(item), now, withheld)[0] for item in items]
         rows.sort(
             key=lambda r: (
                 -abs(Decimal(r["change_points"] or 0)),
@@ -254,7 +289,8 @@ def feed(home, now, *, items=None):
                 r["market_id"],
             )
         )
-    return {"version": 1, "now_ms": now, "items": rows}
+    # The screen ages each row against the same limit _fresh applies here and at the trial.
+    return {"version": 1, "now_ms": now, "max_age_ms": MAX_AGE_MS, "items": rows}
 
 
 def trial_key(body):
@@ -275,9 +311,11 @@ def trial_key(body):
 
 def trial(home, now, body):
     key, sequence = trial_key(body)
+    withheld = _withheld(home)
     with _archive(home) as db, localcontext(_discovery_context()):
-        # Later captures cannot change the pinned window. Its freshness is still judged at now.
-        item, tape = _project(db, key, now, upto=sequence)
+        # Later captures cannot change the pinned window. Its freshness is still judged at now. A market the sealed
+        # holdout withholds names no trial, so its pin no longer matches and nothing is replayed.
+        item, tape = _project(db, key, now, withheld, upto=sequence)
         if tape is None or item["trial"] != body:
             raise ValueError("evidence_changed")
         start = item["from_ms"]

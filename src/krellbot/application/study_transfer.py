@@ -1,7 +1,7 @@
 """Share a frozen BTC study without its inputs, and check it again from local inputs (ADR 1306).
 
-Library only: no route, page, run or command calls it yet. A draft carries what the study decided and
-computed, in order, but none of its inputs: no market names, packs, contract terms, recordings, spot
+Only the Markets study routes (`api/studies.py`) call it, never a run or command. A draft carries what the study
+decided and computed, in order, but none of its inputs: no market names, packs, contract terms, recordings, spot
 rows or free text, only their digests. It reuses the experiment manifest's byte and field rules.
 
 Reading a draft never runs a strategy. Verification runs the whole study again on the caller's cases
@@ -88,8 +88,8 @@ _idle = manifest._object(
     sequence_sha256=_null,
     ledger_sha256=_null,
 )
-# Why a home blocks a decision (`cross_market_study._case`): it withholds the forecast, or a holdout lock
-# covers the spot window the decision reads.
+# Why a home blocks a decision (`cross_market_study._case`): it withholds the forecast or its event family,
+# or a holdout lock covers the spot window the decision reads.
 _BLOCKS = ("forecast_withheld", "holdout_overlap")
 
 
@@ -258,8 +258,9 @@ def _draft(report):
 def export(home, cases):
     """Run the study on ``cases`` in ``home`` and return its draft as canonical bytes.
 
-    Raises ValueError for malformed cases, or `ExperimentRefused` when the home's forecast registry or
-    holdout locks cannot be read. A study the reader would refuse is never returned.
+    Raises ValueError for malformed cases, or `ExperimentRefused` when the home's forecast registry, a
+    sealed holdout's family links or the holdout locks cannot be read. A study the reader would refuse is
+    never returned.
     """
     raw = manifest.canonical(_draft(study(home, cases)))
     _read(raw)
@@ -376,9 +377,10 @@ def verify(home, raw, cases):
 
     Returns, after the engine and every input are checked:
 
-    - ``refused`` when the home's registry or locks cannot be read;
-    - ``blocked`` naming the first decision the receiving home blocks (a withheld forecast or a holdout
-      lock) among those the draft does not mark blocked, before any decision is compared;
+    - ``refused`` when the home's registry, a sealed holdout's family links or its locks cannot be read;
+    - ``blocked`` naming the first decision the receiving home blocks (a withheld forecast or event
+      family, or a holdout lock) among those the draft does not mark blocked, before any decision is
+      compared;
     - ``mismatch`` naming the first group that differs, with its case, alternative and step where it has
       them, among the decisions the draft does not mark blocked, in order;
     - ``unverifiable`` naming the first decision the draft says the sending home blocked, only when none of

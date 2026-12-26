@@ -21,7 +21,7 @@ from krellbot.application.rule_mapping import _known
 from krellbot.data.candles import TF_MS
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.predictions.edge import MAX_AGE_MS
-from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame, _integer
+from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame, _integer, read_before_open
 
 MODEL = "btc-threshold-proxy-v1"
 READINGS = 10_000  # Most contract readings at or before the limit.
@@ -177,6 +177,9 @@ def bind(recording, mapping, *, decision_ms, as_of_ms):
         raise Skip("stale_contract_observation")
     if not contract.rules_primary.strip():
         raise Skip("missing_rules")
+    if read_before_open(contract, raw["book"]):
+        # The replay refuses such a read (ADR 1163), so `bind` skips it (ADR 1158). Every skip above keeps its place.
+        raise Skip("before_open_time")
     terms = {
         **mapping,
         "provider": venue,

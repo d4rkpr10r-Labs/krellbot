@@ -107,7 +107,8 @@ def would_over_reserve(
     """Return True if a new arm with these parameters would exceed the pool.
 
     ``PaperService.arm`` calls this before any byte change to the
-    on-disk config; a True result becomes the typed ``over_reserved``
+    on-disk config. An unread run on the same market takes precedence
+    as ``already_armed``. Otherwise True gives the typed ``over_reserved``
     refusal with ``revision_after == revision_before``.
     """
     # Value the pool and its commitments from the same snapshot. A run
@@ -124,12 +125,15 @@ def would_over_reserve(
         pool = cash
         reserved = Decimal(0)
         for arm in config.armed:
-            if arm.mode == "live":
+            if arm.mode != "paper":
                 continue
-            deposit = arm.starting_cash
-            if arm.mode != "paper" or deposit is None or not deposit.is_finite() or deposit < 0:
-                return True
             if not arm.cap.is_finite() or arm.cap < 0:
+                return True
+            deposit = arm.starting_cash
+            if deposit is None:
+                # Like reserved_cash, count no deposit for a readable legacy run.
+                continue
+            if not deposit.is_finite() or deposit < 0:
                 return True
             pool = max(pool, deposit)
             reserved += deposit * arm.cap / 100

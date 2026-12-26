@@ -104,6 +104,17 @@ METADATA_REFUSAL_KEY = "metadata_refusal"
 # refused, for cash (``insufficient_cash``) or the pair's minimums
 # (``minimum_not_met``). Its value is the code; the alert's kind is the key.
 ENTRY_SKIPPED_KEY = "entry_skipped"
+# ``run.RULES_KEPT_COPY`` and ``run.RULES_UNAVAILABLE``: a numbered paper run
+# whose strategy file can't be read follows the copy kept when it started and
+# holds new buys; with neither the file nor the copy it reads no candle, so its
+# stop goes unchecked. Both are states, not one bar's events: the tick records
+# each on every check while it lasts. An occurrence runs from the first record
+# of a (venue, pair) that carries the code until a later record of that pair
+# shows those rules read again (``_rules_read_again``), so its checks notify
+# once, an ack holds while it lasts, and losing them again raises it again.
+RULES_KEPT_CODE = "strategy_file_unreadable"
+RULES_UNAVAILABLE_CODE = "strategy_rules_unavailable"
+_RULES_LOST_CODES = (RULES_KEPT_CODE, RULES_UNAVAILABLE_CODE)
 
 KIND_TICK_FAILURE = "tick_failure"
 KIND_SCHEDULER_STALE = "scheduler_stale"
@@ -131,6 +142,8 @@ KIND_LICENSE_CACHE_BROKEN = "license_cache_broken"
 # ``run.RECONCILED_REASON``: a record that accounts a reconciled intent's
 # outcome, not a tick that maintained a stop.
 _RECONCILED_REASON = "reconciled"
+# ``run.CLOSE_REASON``: an operator's close. It sells at a bar, but no rule of the run decides it.
+_CLOSE_REASON = "close"
 
 # Unresolved orders older than this surface as operator-supervision alerts.
 UNRESOLVED_AGING_SECONDS = 3600
@@ -221,6 +234,24 @@ def _load_acks(home: Path) -> dict[str, int]:
         if isinstance(k, str) and isinstance(v, int):
             out[k] = v
     return out
+
+
+def acknowledged(home: Path, alert_id: str, occurrence_ts: int) -> bool | None:
+    """Whether the ack file, read now, acknowledges this occurrence of the alert. None when the file cannot be read.
+
+    ``_load_acks`` reads such a file as holding no ack, which suits a list. A send must not go out on that reading.
+    """
+
+    try:
+        decoded = json.loads(_ack_path(home).read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(decoded, dict):
+        return None
+    ack_ts = decoded.get(alert_id)
+    return isinstance(ack_ts, int) and ack_ts >= occurrence_ts
 
 
 def _save_acks(home: Path, acks: dict[str, int]) -> None:
@@ -366,15 +397,16 @@ def _read_journal_dicts(home: Path) -> list[dict]:
     return out
 
 
-def _iter_journal_records(home: Path) -> list[tuple[int, str, dict]]:
+def _iter_journal_records(home: Path) -> list[tuple[int, str, dict, int | float | None]]:
     """Read every tick of every ``<home>/journal/*.jsonl`` file.
 
     Unparseable lines are skipped silently; the file must not be
-    created on a missing home. Returns ``(ts, venue, detail_dict)``
-    tuples in the order the journal wrote them.
+    created on a missing home. Returns ``(ts, venue, detail_dict, bar)``
+    tuples in the order the journal wrote them, ``bar`` being the candle
+    the tick read (``_read_candle``).
     """
 
-    out: list[tuple[int, str, dict]] = []
+    out: list[tuple[int, str, dict, int | float | None]] = []
     for record in _read_journal_dicts(home):
         ts_raw = record.get("ts")
         kind = record.get("kind")
@@ -388,8 +420,26 @@ def _iter_journal_records(home: Path) -> list[tuple[int, str, dict]]:
             continue
         if not isinstance(detail, dict):
             continue
-        out.append((ts_raw, venue, detail))
+        out.append((ts_raw, venue, detail, _read_candle(record)))
     return out
+
+
+def _rules_read_again(code: str, detail: dict, bar: float | None) -> bool:
+    """Whether a record of the run's (venue, pair) shows the rules that ``code`` lost read again.
+
+    Only a check reads rules, and only one that read a bar: a record of a
+    reconciled order or an operator's close reads a bar but no rules, and a
+    check cut short reads none. Any such check read some rules, so it ends
+    ``strategy_rules_unavailable``, one that followed the copy included. Only
+    one without a refusal ends ``strategy_file_unreadable``: every bar the
+    copy decides carries one, its own hold or a hold set before or over it.
+    So a lost file stays one occurrence while the copy is lost too; lost rules
+    are raised beside it, and the copy coming back ends only those.
+    """
+
+    if bar is None or detail.get("reason") in (_RECONCILED_REASON, _CLOSE_REASON):
+        return False
+    return code == RULES_UNAVAILABLE_CODE or not detail.get(INTENT_REFUSED_KEY)
 
 
 def _bucket_journal_refusal(
@@ -426,13 +476,25 @@ def _collect_journal_refusals(home: Path) -> list[Alert]:
     the tick cannot fund, like a held ``intent_refused``: each bar adds to
     the one alert's count and ``last_ts``, its ``first_ts`` stays, so it
     notifies once per occurrence and an ack holds until a later skip.
+    Lost strategy rules are states instead (``_RULES_LOST_CODES``): each
+    such alert counts and dates only its latest occurrence.
     """
 
     buckets: dict[tuple[str, str | None, str | None, str | None], dict[str, object]] = {}
-    for ts, venue, detail in _iter_journal_records(home):
+    # The (code, venue, pair) whose lost rules were read again since that code's latest record.
+    rules_back: set[tuple[str, str, str | None]] = set()
+    for ts, venue, detail, bar in _iter_journal_records(home):
         reason = detail.get("reason")
         raw_pair = detail.get("pair")
         pair = raw_pair if isinstance(raw_pair, str) else None
+        for lost_code in _RULES_LOST_CODES:
+            lost = (INTENT_REFUSED_KEY, lost_code, venue, pair)
+            if detail.get(INTENT_REFUSED_KEY) == lost_code:
+                if (lost_code, venue, pair) in rules_back:
+                    rules_back.discard((lost_code, venue, pair))
+                    del buckets[lost]  # lost again: a new occurrence
+            elif lost in buckets and _rules_read_again(lost_code, detail, bar):
+                rules_back.add((lost_code, venue, pair))
         if reason == REASON_LIVE_REFUSED:
             raw_code = detail.get("code")
             code = raw_code if isinstance(raw_code, str) else None
@@ -564,7 +626,7 @@ def _occurrence_ts(alert: Alert) -> int:
     starts at ``first_ts`` and lasts until the condition clears.
     """
 
-    if alert.kind in _ONGOING_KINDS:
+    if alert.kind in _ONGOING_KINDS or (alert.kind == INTENT_REFUSED_KEY and alert.code in _RULES_LOST_CODES):
         return alert.first_ts
     return alert.last_ts
 
@@ -1287,7 +1349,19 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
     alerts.extend(_collect_feed_stale(Path(home)))
     if read_license_cache:
         alerts.extend(_collect_license_cache_broken(Path(home), now=now))
+    alerts.extend(_collect_watch_activity(Path(home), now=now))
+    alerts = _apply_acks(alerts, acks)
+    return _order(alerts)
+
+
+def _collect_watch_activity(home: Path, *, now: int) -> list[Alert]:
+    alerts = []
+    held = None
     for venue, market, stamp in watch_activity.recent_activity(home, now):
+        if held is None:
+            held = watch_activity.held_back(home)  # The sealed split, read only when there is a move to show.
+        if held(venue, market, stamp):
+            continue
         kind = watch_activity.KIND
         code = "yes_midpoint_moved_10pp"
         alerts.append(
@@ -1304,8 +1378,18 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
                 False,
             )
         )
-    alerts = _apply_acks(alerts, acks)
-    return _order(alerts)
+    return alerts
+
+
+def collect_watch_activity(home: Path, *, now: int) -> list[Alert]:
+    """The watchlist moves, as ``collect`` builds them: same ids, times and acknowledgements.
+
+    Reads only the move records, the ack file and, when there is a move, the sealed forecast split, so the observation
+    scheduler's delivery opens no other store or journal.
+    """
+
+    home = Path(home)
+    return _order(_apply_acks(_collect_watch_activity(home, now=now), _load_acks(home)))
 
 
 # The kinds the scheduler heartbeat (``krellbot service heartbeat``) checks.

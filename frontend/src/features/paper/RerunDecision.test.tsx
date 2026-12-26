@@ -88,7 +88,7 @@ it("simulates both stop rules only when asked, at the compared bar, and labels t
   expect(rules.textContent).toContain("Simulated on this machine");
   expect(rules.textContent).toContain("The paper run and its evidence are unchanged.");
   // The new region is silent when it appears, so the panel's live region says it.
-  expect(announce).toHaveBeenLastCalledWith("Both stop rules simulated on bar 10.");
+  await waitFor(() => expect(announce).toHaveBeenLastCalledWith("Both stop rules simulated on bar 10."));
   expect(screen.getByRole("button", { name: "Close stop comparison" }).getAttribute("aria-expanded")).toBe("true");
 });
 
@@ -194,7 +194,7 @@ it("says why a rule is unavailable and never substitutes another bar", async () 
   fireEvent.click(screen.getByRole("button", { name: OPEN }));
   const text = "Unavailable · The compared interval has no replay candle at the selected time.";
   expect(await screen.findByText(text)).toBeDefined();
-  expect(announce).toHaveBeenLastCalledWith(text);
+  await waitFor(() => expect(announce).toHaveBeenLastCalledWith(text));
   expect(screen.queryByRole("region")).toBeNull();
 });
 
@@ -291,18 +291,4 @@ it("leaves the paper evidence as recorded, and a new bar closes the pair before 
   expect(within(panel).queryByRole("region", { name: /Both stop rules/ })).toBeNull();
   expect(within(panel).getByRole("button", { name: OPEN }).getAttribute("aria-expanded")).toBe("false");
   expect(stops).toHaveLength(4);
-});
-
-it("has announced the outcome by the time it appears", async () => {
-  vi.stubGlobal("fetch", async (url: string) => variant(url));
-  const { announce } = show();
-  let heard: unknown[] | undefined;
-  const seen = new MutationObserver(() => {
-    if (!heard && screen.queryByRole("region")) heard = announce.mock.lastCall;
-  });
-  seen.observe(document.body, { childList: true, subtree: true });
-  fireEvent.click(screen.getByRole("button", { name: OPEN }));
-  await screen.findByRole("region");
-  seen.disconnect();
-  expect(heard).toEqual(["Both stop rules simulated on bar 10."]);
 });

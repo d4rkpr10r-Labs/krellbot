@@ -50,8 +50,13 @@ def recorded_leg(provider, terms, raw, at):
         return "settlement", frame
     if not frame.book:
         return "no_depth", frame
-    if at - min(frame.book["observed_at_ms"], market.observed_at_ms) > MAX_AGE_MS:
+    oldest = min(frame.book["observed_at_ms"], market.observed_at_ms)
+    if at - oldest > MAX_AGE_MS:
         return "stale", frame
+    # A recent read from before opening is not current evidence (ADR 1164). Each venue's reads face its own opening.
+    # The capture and `at` are no earlier than these reads, so they are at or after opening too.
+    if oldest < market.open_ts_ms:
+        return "ineligible", frame
     return None, frame
 
 

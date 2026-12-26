@@ -11,16 +11,20 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 from krellbot.application.markets import _MARKET_IDS
+from krellbot.application.prediction_identity import _names, _pair
 from krellbot.domain.event_contract import (
     AMENDED,
     DETERMINED,
     DISPUTED,
     FINALIZED,
+    KALSHI,
     OPEN,
+    POLYMARKET,
     PRODUCTION,
     SettlementPayout,
     settlement_payout,
 )
+from krellbot.predictions.comparison import _digest
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
@@ -72,6 +76,49 @@ def _create(db):
         provider TEXT, market TEXT, horizon TEXT, declaration TEXT NOT NULL, outcome TEXT NOT NULL,
         PRIMARY KEY(provider,market,horizon)
     ) WITHOUT ROWID""")
+
+
+def _pairs(db, *contract):
+    """The condition and token pair each Polymarket forecast keeps, by provider, market and horizon (ADR 0913).
+
+    With a provider and market, only that contract's. A stored pair that does not read as one is a damaged record.
+    """
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_pair_v1'").fetchone():
+        return {}
+    where = " WHERE provider=? AND market=?" if contract else ""
+    rows = _fetch(db, "SELECT provider,market,horizon,native_sha256 FROM forecast_pair_v1" + where, contract)
+    try:
+        return {(provider, market, horizon): _pair(digest) for provider, market, horizon, digest in rows}
+    except ValueError as exc:
+        raise _Unreadable("Unreadable forecast pair.") from exc
+
+
+def _first(pairs, key, old, declared, market, native_ids):
+    """The pair a forecast that keeps none takes from this reading, or None.
+
+    A pending forecast takes the pair of its first reading, at or after registration, that names one. A forecast
+    whose outcome was recorded without a pair never takes one, so it reads as before.
+    """
+    if key in pairs or native_ids is None or old["outcome"] != "pending" or market.observed_at_ms < declared:
+        return None
+    return _digest(native_ids)
+
+
+def _keep(db, firsts):
+    """Save first pairs in the transaction that records the readings they came from."""
+    if firsts:
+        db.execute("""CREATE TABLE IF NOT EXISTS forecast_pair_v1 (
+            provider TEXT, market TEXT, horizon TEXT, native_sha256 TEXT NOT NULL,
+            PRIMARY KEY(provider,market,horizon)
+        ) WITHOUT ROWID""")
+        db.executemany(
+            "INSERT INTO forecast_pair_v1 VALUES (?,?,?,?) ON CONFLICT(provider,market,horizon) DO NOTHING", firsts
+        )
+
+
+def _same(own, native_ids):
+    """Only a reading of the pair a forecast keeps, in either protocol version, can prove or settle it."""
+    return own is None or (native_ids is not None and own in _names(native_ids))
 
 
 def _insert(db, item, now, *, run_id=None, revision=None):
@@ -133,21 +180,22 @@ def _decided_ms(row):
     return row["decided_ms"] if "decided_ms" in row else row.get("not_open_ms")
 
 
-def _evidence(old, declared, market):
+def _evidence(old, declared, market, proves=True):
     """Fold one provider reading into a row's proof that the event was undecided.
 
     Only an open reading after registration and later than the current proof
     extends it. The first reading in any other state freezes the proof. A
     reading in another state stamped at or before the proof conflicts with it,
     so the proof is discarded. A reading stamped before registration counts only
-    if it shows an outcome. A row stored without these fields is unproven.
+    if it shows an outcome. A row stored without these fields is unproven. A
+    reading of a pair the forecast does not keep never extends the proof.
     """
     at = market.observed_at_ms
     proof, stop, decided = old.get("undecided_ms"), old.get("not_open_ms"), _decided_ms(old)
     if _shows_outcome(market):
         decided = at if decided is None else min(decided, at)
     if _undecided(market):
-        if stop is None and at > declared and (proof is None or at > proof):
+        if proves and stop is None and at > declared and (proof is None or at > proof):
             proof = at
     elif at >= declared:
         if proof is not None and at <= proof:
@@ -165,6 +213,20 @@ def _events(old, market):
     return sorted({*named, *outcome, market.event_ticker})
 
 
+def _contradicts(old, market):
+    """A reading stamped after a settled outcome's that the result cannot stand beside (ADR 1204).
+
+    It shows the market trading again or names another event. A moved close alone is not one: a close at or before
+    the proof already makes the forecast late, so another outcome. Nor is a settlement dated after the reading, which
+    ADR 0914 reads as the clocks disagreeing. Late, void and unresolved outcomes have no target to contradict. An
+    outcome stored without its time is not compared, nor one stored without its event on the event.
+    """
+    at, event = old.get("outcome_ms"), old.get("event_ticker")
+    if old.get("outcome") != "settled" or type(at) is not int or market.observed_at_ms <= at:
+        return False
+    return market.lifecycle == OPEN or (isinstance(event, str) and market.event_ticker != event)
+
+
 def _proven(declared, horizon, evidence, market):
     """The whole lead time after registration must be covered by an undecided reading.
 
@@ -180,24 +242,31 @@ def _proven(declared, horizon, evidence, market):
     return declared < proof and declared + HORIZONS[horizon] <= proof
 
 
-def _pending_updates(db, pair, market):
+def _pending_updates(db, pair, market, native_ids=None):
+    """The evidence updates one reading makes, and the first pairs it gives forecasts that keep none."""
+    pairs = _pairs(db, *pair)
     rows = db.execute("SELECT horizon,declaration,outcome FROM forecast_v1 WHERE provider=? AND market=?", pair)
-    updates = []
+    updates, firsts = [], []
     for horizon, declaration, prior in rows.fetchall():
         declared = json.loads(declaration)["declared_ms"]
         old = json.loads(prior)
+        key = (*pair, horizon)
+        first = _first(pairs, key, old, declared, market, native_ids)
+        if first is not None:
+            firsts.append((*key, first))
         new = {**old, "events": _events(old, market)}
         if old["outcome"] == "pending":
-            new.update(_evidence(old, declared, market))
+            new.update(_evidence(old, declared, market, _same(pairs.get(key, first), native_ids)))
         if new != old:
             updates.append((json.dumps(new, sort_keys=True), *pair, horizon))
-    return updates
+    return updates, firsts
 
 
-def note_market(store, market, now):
+def note_market(store, market, now, native_ids=None):
     """Record a paper tick's own fresh market reading as evidence for pending forecasts.
 
-    It also keeps the reading's event for every forecast of the market, settled or not.
+    It also keeps the reading's event for every forecast of the market, settled or not. A
+    Polymarket tick passes the condition and token IDs of the same read (ADR 0913).
 
     Best effort: it never changes the tick. A reading that is not recorded only
     leaves a forecast unproven, so it can never create a binary target. The
@@ -214,13 +283,12 @@ def note_market(store, market, now):
             return
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
             return
-        if not _pending_updates(db, pair, market):
+        if not any(_pending_updates(db, pair, market, native_ids)):
             return
         with store.transaction() as tx:
-            tx.executemany(
-                "UPDATE forecast_v1 SET outcome=? WHERE provider=? AND market=? AND horizon=?",
-                _pending_updates(tx, pair, market),
-            )
+            updates, firsts = _pending_updates(tx, pair, market, native_ids)
+            _keep(tx, firsts)
+            tx.executemany("UPDATE forecast_v1 SET outcome=? WHERE provider=? AND market=? AND horizon=?", updates)
     except (StoreError, sqlite3.Error, OSError, ValueError, KeyError, TypeError, RecursionError):
         # SQLite can keep a transaction open after a failed COMMIT. It began
         # here, so end it before the tick's next ledger transaction.
@@ -341,7 +409,11 @@ class ForecastRegistry:
             raise ValueError("Unknown forecast.")
         client = providers[provider]
         try:
-            current = client.get_paper_market(market)
+            # A Polymarket read names the condition and token pair it describes (ADR 0913).
+            if provider == "polymarket" and hasattr(client, "get_recording_market"):
+                current, native_ids = client.get_recording_market(market)
+            else:
+                current, native_ids = client.get_paper_market(market), None
             if (current.id.provider, current.id.market_ticker) != (provider, market):
                 raise ValueError("unexpected market identity")
         except (ValueError, TypeError, KeyError, OverflowError, ArithmeticError, RecursionError) as exc:
@@ -349,13 +421,16 @@ class ForecastRegistry:
                 502, "prediction_bad_response", "The provider returned invalid market data."
             ) from exc
         try:
-            self.observe(current)
+            self.observe(current, native_ids)
         except _DAMAGED as exc:
             # A stored record is damaged, so no horizon recorded this reading.
             raise _unavailable() from exc
 
-    def observe(self, market):
-        """Only a local provider adapter passes a domain market. No caller-supplied outcomes."""
+    def observe(self, market, native_ids=None):
+        """Only a local provider adapter passes a domain market. No caller-supplied outcomes.
+
+        A Polymarket adapter also passes the condition and token IDs of the same read (ADR 0913).
+        """
         now = self.clock()
         if market.id.environment != PRODUCTION or market.observed_at_ms > now:
             raise ValueError("Unverifiable outcome.")
@@ -377,15 +452,22 @@ class ForecastRegistry:
             rows = _fetch(db, "SELECT horizon,declaration,outcome FROM forecast_v1 WHERE provider=? AND market=?", pair)
             if not rows:
                 raise ValueError("No declared event.")
+            pairs = _pairs(db, *pair)
             for horizon, declaration, prior in rows:
                 declared = _stored(declaration)["declared_ms"]
                 old = _stored(prior)
+                key = (*pair, horizon)
+                first = _first(pairs, key, old, declared, market, native_ids)
+                if first is not None:
+                    _keep(db, [(*key, first)])
+                same = _same(pairs.get(key, first), native_ids)
                 # Every reading keeps its event, even after the outcome is recorded.
                 kept = {**old, "events": _events(old, market)}
-                if status == "pending" or market.observed_at_ms < declared:
+                if status == "pending" or market.observed_at_ms < declared or not same:
                     # Evidence stops accumulating once an outcome is recorded. A
-                    # reading stamped before registration never sets the outcome.
-                    new = {**kept, **_evidence(old, declared, market)} if old["outcome"] == "pending" else kept
+                    # reading stamped before registration never sets the outcome,
+                    # and one of another pair adds only what can stop scoring.
+                    new = {**kept, **_evidence(old, declared, market, same)} if old["outcome"] == "pending" else kept
                 else:
                     new = {
                         "outcome": status,
@@ -403,6 +485,13 @@ class ForecastRegistry:
                             new = kept
                         else:
                             new.update(outcome="disputed", target_yes=None)
+                # Only a reading known to be of the record's own listing can contradict it: any Kalshi reading, or one
+                # of the pair a Polymarket forecast keeps. A Polymarket outcome recorded without a pair has none.
+                own = key in pairs if market.id.provider == POLYMARKET else market.id.provider == KALSHI
+                if new["outcome"] == old["outcome"] and same and own and _contradicts(old, market):
+                    # The result stood, yet this reading contradicts it. Only the outcome and its target change: the
+                    # record keeps the first outcome's time, close, event and evidence.
+                    new = {**new, "outcome": "disputed", "target_yes": None}
                 if new == old:
                     continue
                 db.execute(

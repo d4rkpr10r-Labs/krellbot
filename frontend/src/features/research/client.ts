@@ -250,6 +250,193 @@ export type ResearchAnalytics = {
 };
 
 /**
+ * One bar of `GET /api/v1/jobs/{id}/equity` (ADR 0814), in trace order: its
+ * open time in UTC milliseconds, the strategy's equity and the buy-and-hold
+ * reference at its close as exact decimal text, and its drawdown from the
+ * running high in percent, `null` while that high is at or below 0.
+ */
+export type TimedEquityRow = [number, string, string, string | null];
+
+/**
+ * One UTC month that has a bar. `return_pct` is `null` for a gap month or a
+ * month that starts at or below 0: no return, never zero.
+ */
+export type TimedEquityMonth = {
+  month: string;
+  partial: boolean;
+  gap: boolean;
+  return_pct: string | null;
+};
+
+/** A backtest's per-bar equity as served. Backtest figures, never market performance. */
+export type TimedEquity = {
+  job_id: string;
+  run_id: string;
+  receipt_canonical_sha256: string;
+  series_sha256: string;
+  rows: TimedEquityRow[];
+  months: TimedEquityMonth[];
+};
+
+/**
+ * What a per-bar equity read found. `unavailable`: the job kept none
+ * (`equity_unavailable`, or a 404 that names no code). `unreadable`: its
+ * file is damaged or belongs to another run (`equity_unreadable`), or the
+ * body is not a series of the job asked for. `missing`: no such job
+ * (`not_found`).
+ */
+export type TimedEquityRead =
+  | { status: "loaded"; equity: TimedEquity }
+  | { status: "unavailable" | "unreadable" | "missing" };
+
+/**
+ * One field where a column's saved revision differs from the open result's
+ * (V-09). `value` (this column's) and `this_result` are exact JSON text, or
+ * `null` where that pack has no such field; both are left out when either is
+ * too long to show.
+ */
+export type RevisionComparisonDifference = { path: string; value?: string | null; this_result?: string | null };
+
+/**
+ * One saved revision's column in a revision comparison (V-09), as the server
+ * checked it against its saved revision, run record, receipt and costs
+ * record. Figures are the receipt's own digits as exact decimal text.
+ * Backtest figures, never market performance.
+ */
+export type RevisionComparisonColumn = {
+  job_id: string;
+  revision_id: string;
+  /** When the revision was saved, "2026-12-01T00:00:05Z"; `null` when its record cannot be read. */
+  saved_at: string | null;
+  run_id: string;
+  receipt_canonical_sha256: string;
+  total_return_pct: string;
+  max_drawdown_pct: string;
+  exposure_pct: string;
+  trade_count: number;
+  /** Where its pack differs from the open result's, in path order: the first few. */
+  differences: RevisionComparisonDifference[];
+  /** Differences past the listed ones. */
+  differences_unlisted: number;
+};
+
+/** The conditions every column of a revision comparison ran on. */
+export type RevisionComparisonConditions = {
+  venue: string;
+  pair: string;
+  tf: string;
+  data_manifest_sha256: string;
+  from_ms: number | null;
+  to_ms: number | null;
+  holdout_from_ms: number | null;
+  holdout_to_ms: number | null;
+  fee_bps: number;
+  slippage_bps: number;
+  slippage_mult: string;
+  engine_version: string;
+  first_bar_ms: number;
+  last_bar_ms: number;
+  bar_count: number;
+  starting_cash: string;
+};
+
+/** A saved revision with no column, and the code of why (`revision_comparison.py`). */
+export type RevisionComparisonLeftOut = { revision_id: string; job_id: string; reason: string };
+
+/**
+ * `GET /api/v1/jobs/{id}/revision-comparison`: the open result first, then
+ * the other saved revisions of its strategy run on its conditions, in the
+ * order they ran, newest first. Nothing is ranked.
+ */
+export type RevisionComparison = {
+  job_id: string;
+  strategy_id: string;
+  conditions: RevisionComparisonConditions;
+  columns: RevisionComparisonColumn[];
+  left_out: RevisionComparisonLeftOut[];
+  /** Left-out revisions past the listed ones. */
+  unlisted: number;
+};
+
+/**
+ * What a revision comparison read found. `refused`: the open result cannot
+ * be compared (409, with the reason's code). `busy`: another comparison is
+ * running (429). `missing`: no such job (404). `unreadable`: the body is not
+ * a comparison of the job asked for.
+ */
+export type RevisionComparisonRead =
+  | { status: "loaded"; comparison: RevisionComparison }
+  | { status: "refused"; reason: string }
+  | { status: "busy" | "missing" | "unreadable" };
+
+/** The newest recorded book a depth check may use was recorded at most this long before the bar's open. */
+export const RECORDED_DEPTH_MAX_AGE_MS = 15000;
+
+/** One level a recorded depth check took: the book's price, and the part of the order it filled there with its fee. */
+export type RecordedDepthLeg = { price: string; quantity: string; fee: string };
+
+/**
+ * `GET /api/v1/jobs/{id}/recorded-depth/{bar_ts}` (M-03b, ADR 0715): the
+ * first fill a backtest recorded on one bar, walked against the newest order
+ * book this workstation recorded at or before that bar's open, at most
+ * `RECORDED_DEPTH_MAX_AGE_MS` earlier, on the run's exact venue and pair. One
+ * isolated order against one recorded book: nothing is written, and it is
+ * never evidence of a real fill. Amounts are exact decimal text.
+ */
+export type RecordedDepth = {
+  job_id: string;
+  bar_ts: number;
+  venue: string;
+  pair: string;
+  /** The run's own fee rate, in basis points. */
+  fee_bps: number;
+  run_id: string;
+  receipt_canonical_sha256: string;
+  /** The fill the run recorded, as its fills record states it. */
+  order: { side: "buy" | "sell"; quantity: string; price: string };
+  /** A stop later on the same bar, which is never checked. */
+  stop_excluded: boolean;
+  /** `unknown`: `reason` says why, and nothing was walked. */
+  status: "compared" | "unknown";
+  reason: string | null;
+  /**
+   * The book used, or for `stale` the newest one, which was too old. Only a
+   * book that was used says whether the recorder cut it to its best 50
+   * levels (`truncated`) and has a digest.
+   */
+  book: {
+    sequence: number;
+    observed_ms: number;
+    age_ms: number;
+    truncated: boolean | null;
+    book_sha256: string | null;
+  } | null;
+  fill: {
+    status: "filled" | "partial" | "unfilled";
+    requested: string;
+    filled: string;
+    remaining: string;
+    unfilled_because: "end_of_recorded_depth" | null;
+    fee: string;
+    notional: string;
+    legs: RecordedDepthLeg[];
+  } | null;
+  /** The volume the order left on the side of the book it took. */
+  unused: string | null;
+};
+
+/**
+ * What a recorded depth read found. `refused`: this bar's fill cannot be
+ * checked (409, with the reason's code). `missing`: no such job (404).
+ * `unreadable`: the body is not a check of the bar asked for, or its amounts
+ * do not add up.
+ */
+export type RecordedDepthRead =
+  | { status: "loaded"; depth: RecordedDepth }
+  | { status: "refused"; reason: string }
+  | { status: "missing" | "unreadable" };
+
+/**
  * `GET /api/v1/jobs/{id}/label`: whether the run is development or a
  * recorded confirmation (M29.7), derived by the server from the run record.
  */
@@ -348,18 +535,55 @@ export class ResearchReadFailed extends Error {
   }
 }
 
+/** The server refused to export a result's exact window (ADR 0718); `message` is its fixed words, with a next step. */
+export class WindowExportRefused extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export type ResearchClient = {
   submitRun(request: RunRequest): Promise<ResearchJobSummary>;
   cancelJob(jobId: string): Promise<void>;
   getResult(jobId: string): Promise<StoredResult | null>;
   getJob(jobId: string): Promise<ResearchJobSnapshot | null>;
   getResultDownload(jobId: string): Promise<Response>;
+  /**
+   * A saved backtest's receipt with the exact window its run scored, as a
+   * download (ADR 0718); the canonical receipt is `getResultDownload`.
+   * Throws `WindowExportRefused` with the server's words when it refuses, and
+   * an `Error` for any other failure.
+   */
+  getWindowDownload?(jobId: string): Promise<Response>;
   /** Null when the run recorded no fills (404) or the body is malformed. */
   getFills?(jobId: string): Promise<ResearchFills | null>;
   /** `null` when the job has no cost side-car (404) or it is malformed. */
   getCosts?(jobId: string): Promise<ResearchCosts | null>;
   /** `null` when the job has no run record (404) or the body is malformed. */
   getRun?(jobId: string): Promise<ResearchRunIdentity | null>;
+  /**
+   * A finished backtest's per-bar equity (ADR 0814), read only on request.
+   * Says why there is none rather than `null`; `signal` drops a read that
+   * is no longer wanted. Throws for any other failed read.
+   */
+  getTimedEquity?(jobId: string, signal?: AbortSignal): Promise<TimedEquityRead>;
+  /**
+   * The saved revisions of a finished backtest's strategy side by side on its
+   * conditions (V-09), read only on request. Says why there is none rather
+   * than `null`; `signal` drops a read that is no longer wanted. Throws for
+   * any other failed read.
+   */
+  getRevisionComparison?(jobId: string, signal?: AbortSignal): Promise<RevisionComparisonRead>;
+  /**
+   * One bar's first fill beside the order book recorded at that bar's open
+   * (M-03b), read only on request. Says why there is none rather than
+   * `null`; `signal` drops a read that is no longer wanted. Throws for any
+   * other failed read.
+   */
+  getRecordedDepth?(jobId: string, barTs: number, signal?: AbortSignal): Promise<RecordedDepthRead>;
   /** `null` when the job has no analytics side-car (404) or it is malformed. */
   getAnalytics?(jobId: string): Promise<ResearchAnalytics | null>;
   /** `null` when the job has no run record to label yet (404) or the body is malformed. */
@@ -2839,6 +3063,370 @@ export function readResearchAnalytics(raw: unknown): ResearchAnalytics | null {
   return analytics;
 }
 
+const UTC_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+// A drawdown is never below 0.
+const UNSIGNED_DECIMAL_TEXT = /^\d+(\.\d+)?$/;
+// The widest time a Date can hold, so every bar time has a UTC date.
+const MAX_DATE_MS = 8.64e15;
+
+/**
+ * Validate a per-bar equity body (ADR 0814) for `jobId`. Anything missing,
+ * wrong-typed, out of order or naming another job reads `null`: nothing is
+ * drawn rather than a guessed figure. Rows are checked in place, not copied:
+ * a long run has up to 1,000,000 of them.
+ */
+export function readTimedEquity(raw: unknown, jobId: string): TimedEquity | null {
+  const obj = readObject(raw);
+  if (obj === null || obj.schema_version !== "1" || obj.basis !== "backtest" || obj.job_id !== jobId) {
+    return null;
+  }
+  const { run_id: runId, receipt_canonical_sha256: receipt, series_sha256: sealed, rows, months } = obj;
+  if (
+    typeof runId !== "string" ||
+    typeof receipt !== "string" ||
+    typeof sealed !== "string" ||
+    ![runId, receipt, sealed].every((digest) => SHA256_HEX.test(digest)) ||
+    !Array.isArray(rows) ||
+    rows.length === 0 ||
+    !Array.isArray(months) ||
+    months.length === 0
+  ) {
+    return null;
+  }
+  for (const row of rows as unknown[]) {
+    if (
+      !Array.isArray(row) ||
+      row.length !== 4 ||
+      readWhole(row[0]) === undefined ||
+      Math.abs(row[0] as number) > MAX_DATE_MS ||
+      typeof row[1] !== "string" ||
+      !DECIMAL_TEXT.test(row[1]) ||
+      typeof row[2] !== "string" ||
+      !DECIMAL_TEXT.test(row[2]) ||
+      (row[3] !== null && (typeof row[3] !== "string" || !UNSIGNED_DECIMAL_TEXT.test(row[3])))
+    ) {
+      return null;
+    }
+  }
+  let previous = "";
+  for (const item of months as unknown[]) {
+    const month = readObject(item);
+    if (
+      month === null ||
+      typeof month.month !== "string" ||
+      !UTC_MONTH.test(month.month) ||
+      month.month <= previous ||
+      typeof month.partial !== "boolean" ||
+      typeof month.gap !== "boolean" ||
+      // A gap month never has a return.
+      (month.return_pct !== null &&
+        (month.gap || typeof month.return_pct !== "string" || !DECIMAL_TEXT.test(month.return_pct)))
+    ) {
+      return null;
+    }
+    previous = month.month;
+  }
+  return {
+    job_id: jobId,
+    run_id: runId,
+    receipt_canonical_sha256: receipt,
+    series_sha256: sealed,
+    rows: rows as TimedEquityRow[],
+    months: months as TimedEquityMonth[],
+  };
+}
+
+function readComparisonConditions(raw: unknown): RevisionComparisonConditions | null {
+  const obj = readObject(raw);
+  if (obj === null) {
+    return null;
+  }
+  const texts = [obj.venue, obj.pair, obj.tf, obj.engine_version];
+  const whole = [obj.fee_bps, obj.slippage_bps, obj.first_bar_ms, obj.last_bar_ms, obj.bar_count].map(readWhole);
+  const bounds = [obj.from_ms, obj.to_ms, obj.holdout_from_ms, obj.holdout_to_ms].map(readNullableWhole);
+  if (
+    !texts.every((text) => typeof text === "string" && text !== "") ||
+    typeof obj.data_manifest_sha256 !== "string" ||
+    !SHA256_HEX.test(obj.data_manifest_sha256) ||
+    whole.some((value) => value === undefined || value < 0) ||
+    bounds.some((value) => value === undefined) ||
+    Math.abs(obj.first_bar_ms as number) > MAX_DATE_MS ||
+    Math.abs(obj.last_bar_ms as number) > MAX_DATE_MS ||
+    (obj.bar_count as number) === 0 ||
+    typeof obj.slippage_mult !== "string" ||
+    !DECIMAL_TEXT.test(obj.slippage_mult) ||
+    typeof obj.starting_cash !== "string" ||
+    !DECIMAL_TEXT.test(obj.starting_cash)
+  ) {
+    return null;
+  }
+  return obj as RevisionComparisonConditions;
+}
+
+// A revision's saved time as its record states it, to the second in UTC.
+const SAVED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+/** A listed difference: a path, and both values (text or `null`) or neither. */
+function isComparisonDifference(raw: unknown): boolean {
+  const obj = readObject(raw);
+  if (obj === null || typeof obj.path !== "string" || obj.path === "") {
+    return false;
+  }
+  return (
+    (!("value" in obj) && !("this_result" in obj)) ||
+    [obj.value, obj.this_result].every((text) => text === null || typeof text === "string")
+  );
+}
+
+function readComparisonColumn(raw: unknown): RevisionComparisonColumn | null {
+  const obj = readObject(raw);
+  if (
+    obj === null ||
+    typeof obj.job_id !== "string" ||
+    obj.job_id === "" ||
+    ![obj.revision_id, obj.run_id, obj.receipt_canonical_sha256].every(
+      (digest) => typeof digest === "string" && SHA256_HEX.test(digest),
+    ) ||
+    !(obj.saved_at === null || (typeof obj.saved_at === "string" && SAVED_AT.test(obj.saved_at))) ||
+    ![obj.total_return_pct, obj.max_drawdown_pct, obj.exposure_pct].every(
+      (figure) => typeof figure === "string" && DECIMAL_TEXT.test(figure),
+    ) ||
+    readWhole(obj.trade_count) === undefined ||
+    (obj.trade_count as number) < 0 ||
+    !Array.isArray(obj.differences) ||
+    !obj.differences.every(isComparisonDifference) ||
+    readWhole(obj.differences_unlisted) === undefined ||
+    (obj.differences_unlisted as number) < 0
+  ) {
+    return null;
+  }
+  return obj as RevisionComparisonColumn;
+}
+
+const PLAIN_AMOUNT = /^\d+(\.\d+)?$/;
+
+/** A plain decimal as a whole number of 10^-places, so sums and products stay exact. */
+function scaledAmount(text: string, places: number): bigint {
+  const [whole, fraction = ""] = text.split(".");
+  return BigInt(whole + fraction.padEnd(places, "0"));
+}
+
+function readDepthBook(raw: unknown, barTs: number, used: boolean): RecordedDepth["book"] {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const { sequence, observed_ms: observedMs, age_ms: ageMs, truncated, book_sha256: digest } = raw;
+  const whole = (value: unknown, low: number): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= low;
+  if (!whole(sequence, 1) || !whole(observedMs, 0) || !whole(ageMs, 0) || observedMs + ageMs !== barTs) {
+    return null;
+  }
+  if (!used) {
+    // Only a book too old to use is named without being used.
+    return ageMs > RECORDED_DEPTH_MAX_AGE_MS
+      ? { sequence, observed_ms: observedMs, age_ms: ageMs, truncated: null, book_sha256: null }
+      : null;
+  }
+  return ageMs <= RECORDED_DEPTH_MAX_AGE_MS &&
+    typeof truncated === "boolean" &&
+    typeof digest === "string" &&
+    SHA256_HEX.test(digest)
+    ? { sequence, observed_ms: observedMs, age_ms: ageMs, truncated, book_sha256: digest }
+    : null;
+}
+
+/**
+ * The fill a recorded depth check walked, or `null` unless its amounts follow
+ * exactly from the order at the run's fee rate: best price first, every
+ * level's fee at that rate with no rounding, and the parts adding up to the
+ * order. Nothing is rounded here; the text shown is the text served.
+ */
+function readDepthFill(
+  raw: unknown,
+  order: RecordedDepth["order"],
+  feeBps: number,
+  unused: string,
+): RecordedDepth["fill"] {
+  if (!isRecord(raw) || !Array.isArray(raw.legs)) {
+    return null;
+  }
+  const { status, requested, filled, remaining, unfilled_because: because, fee, notional } = raw;
+  const legs: RecordedDepthLeg[] = [];
+  for (const leg of raw.legs as unknown[]) {
+    if (!isRecord(leg) || ![leg.price, leg.quantity, leg.fee].every((v) => typeof v === "string" && PLAIN_AMOUNT.test(v))) {
+      return null;
+    }
+    legs.push({ price: leg.price as string, quantity: leg.quantity as string, fee: leg.fee as string });
+  }
+  const texts = [requested, filled, remaining, fee, notional, unused, order.quantity];
+  if (!texts.every((v): v is string => typeof v === "string" && PLAIN_AMOUNT.test(v))) {
+    return null;
+  }
+  const all = [...(texts as string[]), ...legs.flatMap((leg) => [leg.price, leg.quantity, leg.fee])];
+  const places = Math.max(...all.map((text) => text.split(".")[1]?.length ?? 0));
+  const exact = (text: string): bigint => scaledAmount(text, places);
+  const scale = 10n ** BigInt(places);
+  const buy = order.side === "buy";
+  let size = 0n;
+  let fees = 0n;
+  let value = 0n;
+  let previous: bigint | null = null;
+  for (const leg of legs) {
+    const [price, quantity, cost] = [exact(leg.price), exact(leg.quantity), exact(leg.fee)];
+    if (
+      price === 0n ||
+      quantity === 0n ||
+      (previous !== null && (buy ? price <= previous : price >= previous)) ||
+      cost * scale * 10000n !== price * quantity * BigInt(feeBps)
+    ) {
+      return null;
+    }
+    previous = price;
+    size += quantity;
+    fees += cost;
+    value += price * quantity;
+  }
+  const [asked, got, left] = [exact(requested as string), exact(filled as string), exact(remaining as string)];
+  const consistent =
+    asked === exact(order.quantity) &&
+    got + left === asked &&
+    size === got &&
+    fees === exact(fee as string) &&
+    value === exact(notional as string) * scale &&
+    status === (got === 0n ? "unfilled" : left === 0n ? "filled" : "partial") &&
+    because === (left === 0n ? null : "end_of_recorded_depth");
+  return consistent
+    ? {
+        status: status as "filled" | "partial" | "unfilled",
+        requested: requested as string,
+        filled: filled as string,
+        remaining: remaining as string,
+        unfilled_because: because as "end_of_recorded_depth" | null,
+        fee: fee as string,
+        notional: notional as string,
+        legs,
+      }
+    : null;
+}
+
+/**
+ * A recorded depth check of `barTs` in `jobId`, or `null`. A body for
+ * another job or bar, wrong-typed, or whose fill does not add up reads
+ * `null`: nothing is shown rather than a guessed figure.
+ */
+export function readRecordedDepth(raw: unknown, jobId: string, barTs: number): RecordedDepth | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const { job_id: job, bar_ts: at, venue, pair, fee_bps: feeBps, run_id: runId, order, stop_excluded: stopExcluded } = raw;
+  const receipt = raw.receipt_canonical_sha256;
+  if (
+    job !== jobId ||
+    at !== barTs ||
+    typeof venue !== "string" ||
+    venue === "" ||
+    typeof pair !== "string" ||
+    pair === "" ||
+    typeof feeBps !== "number" ||
+    !Number.isSafeInteger(feeBps) ||
+    feeBps < 0 ||
+    feeBps > 10000 ||
+    typeof runId !== "string" ||
+    !SHA256_HEX.test(runId) ||
+    typeof receipt !== "string" ||
+    !SHA256_HEX.test(receipt) ||
+    typeof stopExcluded !== "boolean" ||
+    !isRecord(order) ||
+    (order.side !== "buy" && order.side !== "sell") ||
+    typeof order.quantity !== "string" ||
+    !PLAIN_AMOUNT.test(order.quantity) ||
+    typeof order.price !== "string" ||
+    !PLAIN_AMOUNT.test(order.price)
+  ) {
+    return null;
+  }
+  const shown = {
+    job_id: jobId,
+    bar_ts: barTs,
+    venue,
+    pair,
+    fee_bps: feeBps,
+    run_id: runId,
+    receipt_canonical_sha256: receipt,
+    order: { side: order.side, quantity: order.quantity, price: order.price } as RecordedDepth["order"],
+    stop_excluded: stopExcluded,
+  };
+  if (raw.status === "unknown") {
+    const { reason, book } = raw;
+    if (typeof reason !== "string" || reason === "" || raw.fill !== null || raw.unused !== null) {
+      return null;
+    }
+    const named = reason === "stale" ? readDepthBook(book, barTs, false) : null;
+    if ((reason === "stale") !== (named !== null) || (named === null && book !== null)) {
+      return null;
+    }
+    return { ...shown, status: "unknown", reason, book: named, fill: null, unused: null };
+  }
+  if (raw.status !== "compared" || raw.reason !== null || typeof raw.unused !== "string") {
+    return null;
+  }
+  const book = readDepthBook(raw.book, barTs, true);
+  const fill = readDepthFill(raw.fill, shown.order, feeBps, raw.unused);
+  return book === null || fill === null
+    ? null
+    : { ...shown, status: "compared", reason: null, book, fill, unused: raw.unused };
+}
+
+/**
+ * Validate a revision comparison body (V-09) for `jobId`. Anything missing,
+ * wrong-typed, naming another job, or with the open result not first or a
+ * revision twice reads `null`: no column is shown rather than a guessed one.
+ */
+export function readRevisionComparison(raw: unknown, jobId: string): RevisionComparison | null {
+  const obj = readObject(raw);
+  if (
+    obj === null ||
+    obj.schema_version !== "1" ||
+    obj.basis !== "backtest" ||
+    obj.job_id !== jobId ||
+    typeof obj.strategy_id !== "string" ||
+    obj.strategy_id === "" ||
+    !Array.isArray(obj.columns) ||
+    !Array.isArray(obj.left_out) ||
+    readWhole(obj.unlisted) === undefined ||
+    (obj.unlisted as number) < 0
+  ) {
+    return null;
+  }
+  const conditions = readComparisonConditions(obj.conditions);
+  const columns = (obj.columns as unknown[]).map(readComparisonColumn);
+  const leftOut = (obj.left_out as unknown[]).map((item) => {
+    const entry = readObject(item);
+    return entry !== null &&
+      [entry.revision_id, entry.job_id, entry.reason].every((text) => typeof text === "string" && text !== "")
+      ? (entry as RevisionComparisonLeftOut)
+      : null;
+  });
+  if (
+    conditions === null ||
+    columns.length === 0 ||
+    columns.some((column) => column === null) ||
+    columns[0]?.job_id !== jobId ||
+    new Set(columns.map((column) => column?.revision_id)).size !== columns.length ||
+    leftOut.some((entry) => entry === null)
+  ) {
+    return null;
+  }
+  return {
+    job_id: jobId,
+    strategy_id: obj.strategy_id,
+    conditions,
+    columns: columns as RevisionComparisonColumn[],
+    left_out: leftOut as RevisionComparisonLeftOut[],
+    unlisted: obj.unlisted as number,
+  };
+}
+
 function readMeanInterval(raw: unknown): ResearchMeanInterval | null | undefined {
   if (raw === null) {
     return null;
@@ -3006,10 +3594,6 @@ async function postJson(url: string, body: unknown): Promise<unknown> {
 
 const READ_DEADLINE_MS = 10000;
 
-function readTimeoutError(): Error {
-  return new Error(`read timed out after ${READ_DEADLINE_MS}ms`);
-}
-
 /** The `code` of an error body, or `null` when it names none or is not JSON. */
 async function readErrorCode(response: Response, deadline: Promise<never>): Promise<string | null> {
   try {
@@ -3049,18 +3633,50 @@ function portfolioModels(portfolio: ResearchPortfolio | null, raw: unknown): Res
   };
 }
 
-async function getJson(url: string, models = false): Promise<unknown | null> {
+/**
+ * Runs `read` against a deadline of `ms`: when it passes, the fetch is
+ * aborted and the read rejects with "read timed out after <ms>ms". `read`
+ * races each await against `deadline`. `signal`, when given, drops the read
+ * early (its fetch is aborted).
+ */
+async function readWithin<T>(
+  ms: number,
+  signal: AbortSignal | undefined,
+  read: (fetchSignal: AbortSignal, deadline: Promise<never>) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
+  const drop = (): void => controller.abort();
+  if (signal?.aborted) {
+    drop();
+  }
+  signal?.addEventListener("abort", drop, { once: true });
+  const timedOut = (): Error => new Error(`read timed out after ${ms}ms`);
   let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       expired = true;
-      reject(readTimeoutError());
+      reject(timedOut());
       controller.abort();
-    }, READ_DEADLINE_MS);
+    }, ms);
   });
   try {
+    return await read(controller.signal, deadline);
+  } catch (err) {
+    if (expired) {
+      throw timedOut();
+    }
+    throw err;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    signal?.removeEventListener("abort", drop);
+  }
+}
+
+async function getJson(url: string, models = false): Promise<unknown | null> {
+  return readWithin(READ_DEADLINE_MS, undefined, async (signal, deadline) => {
     const response = (await Promise.race([
       fetch(url, {
         method: "GET",
@@ -3069,7 +3685,7 @@ async function getJson(url: string, models = false): Promise<unknown | null> {
           "X-Krellbot-CSRF": getCsrf(),
           ...(models ? { "X-Krellbot-Fill-Models": "1" } : {}),
         },
-        signal: controller.signal,
+        signal,
       }),
       deadline,
     ])) as Response;
@@ -3082,16 +3698,119 @@ async function getJson(url: string, models = false): Promise<unknown | null> {
       throw new ResearchReadFailed(response.status, code);
     }
     return (await Promise.race([response.json(), deadline])) as unknown;
-  } catch (err) {
-    if (expired) {
-      throw readTimeoutError();
+  });
+}
+
+// A per-bar equity read waits its turn behind any other (ADR 0814) and is
+// about 9.8 MB at 100,000 bars and 94 MB at the 1,000,000-bar cap, so it
+// gets longer than the other reads' deadline.
+const EQUITY_READ_DEADLINE_MS = 60000;
+
+/**
+ * `GET /api/v1/jobs/{id}/equity`. A 404 says why there is no series, from
+ * its body's code; `signal` drops a read that is no longer wanted. Any other
+ * error status throws `ResearchReadFailed`, as `getJson` does.
+ */
+async function getTimedEquity(jobId: string, signal?: AbortSignal): Promise<TimedEquityRead> {
+  return readWithin(EQUITY_READ_DEADLINE_MS, signal, async (fetchSignal, deadline) => {
+    const response = (await Promise.race([
+      fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/equity`, {
+        method: "GET",
+        credentials: "include",
+        headers: { "X-Krellbot-CSRF": getCsrf() },
+        signal: fetchSignal,
+      }),
+      deadline,
+    ])) as Response;
+    if (response.status === 404) {
+      const code = await readErrorCode(response, deadline);
+      if (code === "equity_unreadable") return { status: "unreadable" };
+      if (code === "not_found") return { status: "missing" };
+      return { status: "unavailable" };
     }
-    throw err;
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
+    if (!response.ok) {
+      throw new ResearchReadFailed(response.status, null);
     }
-  }
+    const equity = readTimedEquity(await Promise.race([response.json(), deadline]), jobId);
+    return equity === null ? { status: "unreadable" } : { status: "loaded", equity };
+  });
+}
+
+// A comparison checks at most eight stored runs, comparing their bar times and
+// reading each one's saved revision, saved time and costs record. Eight runs
+// of 1,000,000 bars each took 0.46 s on a shared four-processor machine
+// (docs/research-visuals.md). The server answers a second comparison at once
+// with 429 rather than queue it, so a read never waits behind another.
+const COMPARISON_READ_DEADLINE_MS = 30000;
+
+/**
+ * `GET /api/v1/jobs/{id}/revision-comparison` (V-09). A 409 says why the
+ * result cannot be compared, a 429 that another comparison is running;
+ * `signal` drops a read that is no longer wanted. Any other error status
+ * throws `ResearchReadFailed`, as `getJson` does.
+ */
+async function getRevisionComparison(jobId: string, signal?: AbortSignal): Promise<RevisionComparisonRead> {
+  return readWithin(COMPARISON_READ_DEADLINE_MS, signal, async (fetchSignal, deadline) => {
+    const response = (await Promise.race([
+      fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/revision-comparison`, {
+        method: "GET",
+        credentials: "include",
+        headers: { "X-Krellbot-CSRF": getCsrf() },
+        signal: fetchSignal,
+      }),
+      deadline,
+    ])) as Response;
+    if (response.status === 404) {
+      return { status: "missing" };
+    }
+    if (response.status === 429) {
+      return { status: "busy" };
+    }
+    if (response.status === 409) {
+      const body = readObject(await Promise.race([response.json(), deadline]).catch(() => null));
+      const reason = body?.code === "comparison_unavailable" ? body.reason : null;
+      return typeof reason === "string" && reason !== "" ? { status: "refused", reason } : { status: "unreadable" };
+    }
+    if (!response.ok) {
+      throw new ResearchReadFailed(response.status, null);
+    }
+    const comparison = readRevisionComparison(await Promise.race([response.json(), deadline]), jobId);
+    return comparison === null ? { status: "unreadable" } : { status: "loaded", comparison };
+  });
+}
+
+/**
+ * `GET /api/v1/jobs/{id}/recorded-depth/{bar_ts}` (M-03b). A 409 says why
+ * this bar's fill cannot be checked; `signal` drops a read that is no longer
+ * wanted. A check reads the job's own records and a few rows of the capture
+ * archive, so the short reads' deadline holds. Any other error status throws
+ * `ResearchReadFailed`, as `getJson` does.
+ */
+async function getRecordedDepth(jobId: string, barTs: number, signal?: AbortSignal): Promise<RecordedDepthRead> {
+  return readWithin(READ_DEADLINE_MS, signal, async (fetchSignal, deadline) => {
+    const response = (await Promise.race([
+      fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/recorded-depth/${barTs}`, {
+        method: "GET",
+        credentials: "include",
+        headers: { "X-Krellbot-CSRF": getCsrf() },
+        signal: fetchSignal,
+      }),
+      deadline,
+    ])) as Response;
+    if (response.status === 404) {
+      return { status: "missing" };
+    }
+    if (response.status === 409) {
+      const body = readObject(await Promise.race([response.json(), deadline]).catch(() => null));
+      const reason = body?.code === "depth_comparison_unavailable" ? body.reason : null;
+      return typeof reason === "string" && reason !== "" ? { status: "refused", reason } : { status: "unreadable" };
+    }
+    if (!response.ok) {
+      throw new ResearchReadFailed(response.status, null);
+    }
+    const depth = readRecordedDepth(await Promise.race([response.json(), deadline]), jobId, barTs);
+    return depth === null ? { status: "unreadable" } : { status: "loaded", depth };
+  });
 }
 
 export function createHttpClient(): ResearchClient {
@@ -3213,6 +3932,9 @@ export function createHttpClient(): ResearchClient {
       );
       return readResearchRunIdentity(raw);
     },
+    getTimedEquity,
+    getRevisionComparison,
+    getRecordedDepth,
     async getAnalytics(jobId: string): Promise<ResearchAnalytics | null> {
       const raw = await getJson(
         `/api/v1/jobs/${encodeURIComponent(jobId)}/analytics`,
@@ -3366,6 +4088,33 @@ export function createHttpClient(): ResearchClient {
         },
       );
       if (!response.ok) {
+        throw new Error(`download failed: ${response.status}`);
+      }
+      return response;
+    },
+    async getWindowDownload(jobId: string): Promise<Response> {
+      // Unbounded, like the canonical download beside it.
+      const response = await fetch(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/result/window/download`,
+        {
+          method: "GET",
+          credentials: "include",
+          headers: {
+            "X-Krellbot-CSRF": getCsrf(),
+          },
+        },
+      );
+      if (!response.ok) {
+        // The route refuses in the house error shape, in fixed words; a session gate's answer is not one.
+        let refusal: unknown = null;
+        try {
+          refusal = await response.json();
+        } catch {
+          refusal = null;
+        }
+        if (isRecord(refusal) && typeof refusal.code === "string" && typeof refusal.message === "string") {
+          throw new WindowExportRefused(refusal.code, refusal.message);
+        }
         throw new Error(`download failed: ${response.status}`);
       }
       return response;

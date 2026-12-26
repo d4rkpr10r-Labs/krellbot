@@ -1,11 +1,12 @@
 """Compare a spot-informed BTC forecast, the market midpoint and the same forecast without spot input (ADR 1302).
 
 Only `joint_paper` and `study_transfer` call it, never a run or command, and nothing it returns is a claim about
-market performance. The home is read for two things only, each once per study: the forecast registry's
-masked list, to see which contracts the frozen split withholds, and the spot holdout locks. Nothing is
-written to it. Each alternative runs main's exact prediction replay (`experiment_verifier.record`) in
-its own temporary ledger. Every Decimal step runs in the scorer's fixed context, so the caller's context
-cannot change a result.
+market performance. The home is read for three things only, each once per study: the forecast registry's
+masked list, which refuses the study when the registry cannot be read, then the sealed holdout, which alone
+decides which contracts and event families the frozen split withholds (ADR 0820), and the spot holdout
+locks. Nothing is written to it. Each alternative runs main's exact prediction replay
+(`experiment_verifier.record`) in its own temporary ledger. Every Decimal step runs in the scorer's fixed
+context, so the caller's context cannot change a result.
 
 Malformed input raises ValueError. A refusal raises `ExperimentRefused`, a kind of ValueError.
 """
@@ -19,7 +20,7 @@ from collections import Counter
 from decimal import Decimal, localcontext
 from pathlib import Path
 
-from krellbot.application import btc_events
+from krellbot.application import btc_events, watch_recording
 from krellbot.application.capture import _terms
 from krellbot.application.experiment_verifier import ExperimentRefused, record
 from krellbot.application.forecast_scores import _CONTEXT, sample_baseline, score
@@ -30,7 +31,16 @@ from krellbot.domain.event_contract import FINALIZED, OPEN, SettlementPayout, se
 from krellbot.pack.event_contract import check_event
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.recording_stream import MAX_FRAMES
-from krellbot.predictions.replay import _check_tokens, _fee_identity, _frame, _integer
+from krellbot.predictions.replay import (
+    UNIT_MISMATCH,
+    _check_identity,
+    _check_tokens,
+    _fee_identity,
+    _frame,
+    _integer,
+    own_unit,
+    read_before_open,
+)
 from krellbot.research import experiment_manifest as manifest
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 from krellbot.research.holdout_locks import HoldoutLockRefusal, read_holdout_locks, refusal_message
@@ -62,7 +72,7 @@ def study(home, cases):
     """One decision per contract, each with three isolated alternatives on identical evidence.
 
     Raises ValueError for malformed input, never a partial report. `ExperimentRefused` refuses the
-    whole study when the registry or the holdout locks cannot be read.
+    whole study when the registry, a sealed holdout's family links or the holdout locks cannot be read.
     """
     if not isinstance(cases, list) or not 1 <= len(cases) <= MAX_CASES:
         raise ValueError(f"Supply 1 to {MAX_CASES} BTC study cases.")
@@ -71,7 +81,7 @@ def study(home, cases):
             home = Path(home)
             withheld, locks = _withheld(home), _locks(home)
             seen = set()
-            rows = [_case(home, item, withheld, locks, seen) for item in cases]
+            rows = [_case(item, withheld, locks, seen) for item in cases]
             result = {
                 "format": STUDY,
                 "engine": {k: v for k, v in manifest.engine_identity().items() if k != "python"},
@@ -88,11 +98,26 @@ def study(home, cases):
 
 
 def _withheld(home):
-    """Contracts the frozen split withholds. The masked list shows a withheld forecast's declaration only."""
+    """What the sealed holdout withholds, read once as watch export reads it (ADR 0910), or None when nothing is.
+
+    The masked list is read first only so that a forecast registry that cannot be read refuses the study whatever
+    the split's state: the holdout read skips the records when nothing is sealed or the split is revealed. What is
+    withheld comes from the holdout read alone, one state of the split, even when it is sealed, revealed or added to
+    between the two reads.
+    """
     try:
-        rows = ForecastRegistry(home).rows()
-        return {(row["provider"], row["market_id"]) for row in rows if row["outcome"] == "withheld"}
-    except (ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error, OSError):
+        ForecastRegistry(home).rows()
+        return watch_recording._holdout(home)
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RecursionError,
+        sqlite3.Error,
+        OSError,
+        watch_recording.Refused,
+    ):
         raise ExperimentRefused(REGISTRY_UNAVAILABLE, _REGISTRY_MESSAGE) from None
 
 
@@ -210,7 +235,7 @@ def _closed(row, effect, reason):
     return {**row, "executions": executions, "effect": effect, "reason": reason}
 
 
-def _case(home, item, withheld, locks, seen):
+def _case(item, withheld, locks, seen):
     if not isinstance(item, dict) or set(item) != _CASE:
         raise ValueError("Specify one complete BTC study case.")
     decision, as_of = _integer(item["decision_ms"]), _integer(item["as_of_ms"])
@@ -236,16 +261,22 @@ def _case(home, item, withheld, locks, seen):
     # Every input is well formed. Blocks and skips from here on.
     prior = pack["forecast"]["probability_yes"]
     row = _row(key, item, decision, as_of)
-    if key in withheld:
+    # Every reading counts, whenever it was captured, so a contract that left a withheld event or joined one stays
+    # withheld, as in watch export.
+    events = {market.event_ticker for _, _, market in early} | {frame.market.event_ticker for _, frame in late}
+    if watch_recording.withholds(withheld, key, events):
         return _closed(row, "blocked", "forecast_withheld")
     if _holdout_overlap(locks, pack, mapping, candles, decision):
         return _closed(row, "blocked", "holdout_overlap")
+    # Every reading, the final included, names one market, as the replay checks it (ADR 0828): a late or skipped
+    # decision too, but never a blocked one, so a contract that left a withheld event or joined one stays blocked.
+    _check_identity([market for _, _, market in early] + [frame.market for _, frame in late])
     late_reason = _late(early, mapping["cutoff_ms"], decision)
     if late_reason:
         return _closed(row, "too_late", late_reason)
     if anchor is None:
         return _closed(row, "skipped", skip)
-    first = next(raw for raw, at, _ in early if at == anchor["captured_at_ms"])
+    first, contract = next((raw, market) for raw, at, market in early if at == anchor["captured_at_ms"])
     if identity.provider == "polymarket" and late:
         # The later readings name the bound reading's tokens.
         _check_tokens([first, *(raw for raw, _ in late)], key[1])
@@ -254,6 +285,9 @@ def _case(home, item, withheld, locks, seen):
         _, close, rules = _terms({"provider": key[0], "market_id": key[1], "observations": [raw]}, key)
         if (close, rules) != (anchor["close_ms"], anchor["rules_digest"]):
             raise ValueError("The recorded contract changed after the decision.")
+    if not own_unit(contract):
+        # Refused as the replay refuses it (ADR 1163), even when nothing below replays it (ADR 1158).
+        raise ValueError(UNIT_MISMATCH)
     probe = btc_events.forecast(anchor, item["spot"], decision_ms=decision, as_of_ms=as_of)
     earliest = max(anchor["close_ms"], anchor["cutoff_ms"])
     # The label reads every final after the source time. Only finals after the decision reach a replay.
@@ -295,7 +329,7 @@ def _case(home, item, withheld, locks, seen):
         elif block:
             executions[mode] = {"status": "blocked", "reason": block, **_IDLE}
         else:
-            executions[mode] = _replay(home, pack, recording, replayed, probabilities[mode], deadline)
+            executions[mode] = _replay(pack, recording, replayed, probabilities[mode], deadline)
     if known:
         effect, reason = "too_late", "outcome_known"
     else:
@@ -350,6 +384,10 @@ def _blocked(identity, timed, later, final, decision, deadline):
     except ValueError:
         # The replay reads one Kalshi fee model across the frames it is given.
         return "mixed_fee_models"
+    if read_before_open(frame.market, frame.book):
+        # The replay would refuse this fill (ADR 1163). Its book comes after the decision, so only the market record
+        # can be this early. Every reason above keeps its place.
+        return "before_open_time"
     return None
 
 
@@ -380,10 +418,12 @@ def _outcome(readings, earliest):
     return "void" if result in _VOID else "unresolved", None, finals[0]
 
 
-def _replay(home, pack, recording, rows, probability, deadline):
+def _replay(pack, recording, rows, probability, deadline):
     used = manifest.amount(Decimal(probability).quantize(_PLACES))
     forecast = {**pack["forecast"], "probability_yes": used, "expires_at_ms": deadline}
-    run = record(home, {**pack, "forecast": forecast}, {**recording, "observations": rows})
+    # No home: the study read the sealed holdout once and blocked every withheld decision before this replay, so
+    # the replay reads nothing more (ADRs 0820 and 0829).
+    run = record(None, {**pack, "forecast": forecast}, {**recording, "observations": rows})
     kept = ("pack_sha256", "costs", "sequence", "sequence_sha256", "ledger_sha256")
     return {
         "status": "ran",

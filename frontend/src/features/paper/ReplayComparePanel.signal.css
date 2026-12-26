@@ -104,3 +104,73 @@
   font-variant-numeric: tabular-nums;
 }
 .kbot-stop-pair section { display: grid; align-content: start; gap: var(--space-2); }
+
+/* Three modes: one lane per mode on the page's bar times, and one shared cursor, the selected bar. */
+.kbot-sync { display: grid; gap: var(--space-2); }
+.kbot-sync__lane { display: grid; gap: var(--space-1); min-width: 0; }
+.kbot-sync__lane p { font-variant-numeric: tabular-nums; }
+/* Marks keep their size at every width; only the spacing between bars follows the lane's width.
+   The margin holds the first and last bar's marks, so they never widen the panel. */
+.kbot-sync__track {
+  display: block;
+  width: calc(100% - 2 * var(--space-3));
+  height: var(--control-height);
+  margin-inline: var(--space-3);
+  overflow: visible;
+  cursor: pointer;
+}
+.kbot-sync__cursor { display: grid; gap: var(--space-1); }
+/* The slider is the lanes' control: a whole 44px target at every width. */
+.kbot-sync__cursor input {
+  display: block;
+  width: 100%;
+  height: var(--control-height);
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* Blocked entries and exits: filters that wrap to one column when narrow, then one caution callout per block. */
+.kbot-refusals__body { display: grid; gap: var(--space-3); min-width: 0; margin-top: var(--space-3); }
+.kbot-refusals fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.kbot-refusals legend { padding: 0; margin-bottom: var(--space-2); font-weight: var(--font-weight-label); }
+.kbot-refusals__filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: var(--space-3);
+}
+.kbot-refusals__list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kbot-refusals__list > li {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  min-width: 0;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--caution-text);
+}
+.kbot-refusals__list > li > p { justify-self: stretch; }
+.kbot-refusals__meta { color: var(--muted); font-variant-numeric: tabular-nums; }
+/* A journal that could not be read wholly is a caution, like a block, never a success colour. */
+.kbot-refusals__damage { padding-left: var(--space-3); border-left: 2px solid var(--caution-text); }
+
+/* Scheduled buys: one bar per item under a neutral rule; only a blocked buy is a caution callout. */
+.kbot-schedule__list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kbot-schedule__list > li {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--line);
+}
+.kbot-schedule__list > li[data-outcome="blocked"] { border-left-color: var(--caution-text); }

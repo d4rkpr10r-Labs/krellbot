@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ReleasePolicyScope, ReleasePolicyProvider, useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { StatusPanel } from "./StatusPanel";
@@ -32,7 +32,7 @@ async function controls() {
   return { button, input, type };
 }
 
-it("shows the run and real-sale disclosure without paper information or other actions", async () => {
+it("shows the run and real-sale disclosure with Stop and without paper information", async () => {
   render(setup(true).panel());
   const { button } = await controls();
   const region = screen.getByRole("region", { name: "Live controls" });
@@ -43,6 +43,7 @@ it("shows the run and real-sale disclosure without paper information or other ac
   expect(region.textContent).not.toMatch(/paper|daily loss|position age|size preview|profit|P&L|resting stop/i);
   expect(screen.getAllByRole("button")).toEqual([
     button,
+    screen.getByRole("button", { name: "Stop live run" }),
     screen.getByRole("button", { name: /Synthetic paper rehearsal/ }),
     screen.getByRole("button", { name: /TradingView alert/ }),
   ]);
@@ -55,10 +56,58 @@ it("shows the run and real-sale disclosure without paper information or other ac
   expect(disclosure).toContain("this run buys nothing more until it is stopped and armed again");
 });
 
-it("says Krellbot cannot pause, resume or stop a live run yet", async () => {
+it("says Krellbot cannot pause or resume a live run yet", async () => {
   render(setup().panel());
-  expect(await screen.findByText("Krellbot cannot pause, resume or stop a live run yet. The kill switch in Operations stops new buys on every live run.")).toBeDefined();
+  expect(await screen.findByText("Krellbot cannot pause or resume a live run yet. The kill switch in Operations stops new buys on every live run.")).toBeDefined();
   expect(screen.queryByText("New buys on this run are off.")).toBeNull();
+});
+
+it("sends only Stop when both live controls are visible and blocks Close while Stop is pending", async () => {
+  const { panel, post } = setup();
+  const response = deferredResponse();
+  post.mockReturnValue(response.promise);
+  render(panel());
+  const { button, type } = await controls();
+  type("SUIUSD");
+  expect(button.disabled).toBe(false);
+
+  fireEvent.click(screen.getByRole("button", { name: "Stop live run" }));
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(post.mock.calls[0][1].body)).toEqual({
+    schema_version: "1", command: "live.disarm",
+    payload: { venue: "kraken", pair: "SUIUSD" },
+  });
+  response.resolve(Response.json({ ok: false, code: "tick_running", effect: "refused", message: "Check running." }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Check running.");
+  expect(button.disabled).toBe(false);
+});
+
+it("clears a pending Stop when its answer arrives after switching markets", async () => {
+  const { client, post } = setup();
+  const response = deferredResponse();
+  post.mockReturnValue(response.promise);
+  vi.mocked(client.getStatus).mockImplementation(async (select) => ({
+    schema_version: "1", armed: true, mode: "live", venue: "kraken",
+    pair: select?.pair ?? "SUIUSD", pack_id: "trend-follow",
+  }));
+  const panel = (pair: string) => (
+    <ReleasePolicyScope paperOnly={false}>
+      <StatusPanel client={client} select={{ venue: "kraken", pair }} />
+    </ReleasePolicyScope>
+  );
+  const view = render(panel("SUIUSD"));
+  fireEvent.click(await screen.findByRole("button", { name: "Stop live run" }));
+  view.rerender(panel("ETHUSD"));
+  await screen.findByRole("textbox", { name: "Type ETHUSD to close the position" });
+
+  response.resolve(Response.json({ ok: false, code: "tick_running", effect: "refused", message: "Check running." }));
+  await waitFor(() => {
+    expect((screen.getByRole("button", { name: "Stop live run" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+  expect(screen.queryByText("Check running.")).toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
 });
 
 it.each([[true, false], [false, true]])("fails closed for paperOnly=%s unverified=%s and drops old confirmation", async (paper, unverified) => {
@@ -66,7 +115,7 @@ it.each([[true, false], [false, true]])("fails closed for paperOnly=%s unverifie
   const view = render(panel());
   (await controls()).type("SUIUSD");
   view.rerender(panel(paper, unverified));
-  expect(screen.getByText("Controls unavailable")).toBeDefined();
+  expect(screen.getByText("Controls unavailable for a live run, except Stop live run.")).toBeDefined();
   expect(screen.getByText("Next: controls unavailable")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Close position" })).toBeNull();
   view.rerender(panel());

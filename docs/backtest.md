@@ -30,6 +30,46 @@ to, so it gets no square. The status beside the button counts fills not
 drawn, and says a run has no simulated fills only when it has none. A row
 without a time is never matched to a fill or receipt row by its position.
 
+### Inspect one bar
+
+In **Jobs**, open a saved Research backtest and select a time under
+**Trace**. The selected bar names its decision. An entry or exit schedules
+an order for the next bar's open, and the line under it lists what the run
+recorded on the next bar: each fill, or that none is recorded. A stop can
+sell before a scheduled exit, and a balance too small for the smallest
+quantity buys nothing, so the decision alone does not show what filled.
+The line says when the fills are still being read or are unavailable, and
+when the next row has no time or shares one, rather than report no fill.
+[ADR 1175](adr/1175-signal-fill-evidence.md) records the choice.
+
+Then press Enter on, or tap, **Inspect bar and fills**. The panel
+shows the bar's start in UTC, its open and close as the trace recorded
+them, the stop the decision names when there is one, and each simulated
+fill's side, quantity, price and fee, with every digit the run recorded,
+including the digits the summary above rounds. Quantities are in the pair's
+base currency; prices, stops and fees in its quote. A pair written without
+a separator that reads more than one way, such as ETHTUSD (ETHT in USD, or
+ETH in TUSD), shows its units as unknown. So does a value that is not a
+number.
+
+A fill is listed on the bar the run recorded it on, so any buy after an
+entry signal appears on a later bar. The record does not link a fill to a
+rule. The panel says when this run's fills are still being read, when they
+are unavailable, when no fill is recorded on the bar, and when a row has no
+time, or another row has the same time, so fills cannot be matched to it.
+Each newly
+selected bar starts with the panel closed. The panel makes no request of
+its own, and nothing in it is drawn until you open it.
+[ADR 1129](adr/1129-inspect-spot-bars.md) records the choices.
+
+### Batch over fixed dates
+
+Choosing another market in Research fills the batch's venue and pair from
+it at once; an unsupported venue stays blank for you to pick. You can then
+edit both, and windows already added keep their own values.
+[ADR 1178](adr/1178-research-render-work.md) records this and how Research
+avoids redrawing what has not changed.
+
 ## CLI
 
 ```
@@ -63,6 +103,9 @@ return_to_dd, per_year, trade_count, exposure_pct, buy_and_hold`. The
   is skipped.
 * A fresh long is protected on its entry bar: if that bar's low reaches the
   stop, the position is stopped on the same bar it was bought.
+* A buy whose quantity rounds down to zero (the budget bought less than
+  0.00000001) buys nothing and records no fill: a
+  [missed entry](metrics.md#open-position-and-missed-entries).
 * A flat-price, zero-cost round trip changes equity by exactly 0.
 * `cash` stays `>= 0` on every bar; `equity == cash + qty * close`.
 
@@ -208,8 +251,11 @@ only want to observe.
 ### Simulate against recorded depth
 
 Under **Record watched pairs**, choose **Simulate against recorded depth**
-on a pair. Select a snapshot from its latest five observations. Enter a
-quantity in base units and optionally a limit price. **Simulate fill**
+on a pair. Select a snapshot from its latest five observations, or choose
+**Show earlier snapshots** to list its latest 64, oldest first, each at
+the time it was recorded: a clock that stepped back shows as an earlier
+time on a later one, and a failed read is listed but cannot be chosen.
+Enter a quantity in base units and optionally a limit price. **Simulate fill**
 walks asks for a buy and bids for a sell. If a buy requests five units
 and only two are available, two fill and three remain unfilled. The
 result says what left size unfilled. If the last recorded level is at or
@@ -229,6 +275,56 @@ changes a paper wallet, run or order.
 
 For a bid and an offer that rest through later books, see [Replay two-sided
 quotes](maker-replay.md). That replay needs consecutive recorded books.
+
+### Check a Research fill against recorded depth
+
+In **Jobs**, open a saved Research backtest and select a bar with a
+simulated fill under **Trace**. Under the bar's fills, choose **Check
+recorded depth**. The check walks the first fill the run recorded on that
+bar against the newest book this workstation recorded for exactly the
+run's venue and pair at or before the bar opened, at most 15 seconds
+earlier. A book recorded after the open is never used, so record the pair
+before the bars you want to check.
+
+The result names the market and the book used. It says how much of the
+order would have filled, how much would not and why, its value at the
+book's prices, the fee at the run's own rate with no rounding, and the
+volume left on the side the order took. Only recorded levels count, and a
+book the recorder cut to its best 50 levels says so.
+
+The outcome is unknown, with the reason, when the bar's first fill is a
+stop, whose time inside the bar is unknown. It is also unknown when no
+book was recorded by the open or the newest is more than 15 seconds old,
+when the recording has a gap or a failed read at the open, and when the
+recordings around that book are out of time order, as after a clock
+change. Only the 64 recordings on each side of that book are checked, so
+a clock step further away, or a clock that was wrong all along, is not
+seen. A stop later on the same bar is not checked.
+
+A bar is refused when the run's record, receipt or fills record does not
+check out, or when another trace row has its time. Every bar of a
+confirmation run, and every bar inside the run's declared holdout, is
+refused too. The check reads only what a backtest already saves, so
+older results can be checked too, apart from runs from before M31.7, which
+keep no costs record. It is one isolated order against one recorded book,
+with no wallet, and is not evidence of a real fill. Nothing is sent or
+saved, and the backtest, its balances and its later bars stay as they are.
+[ADR 0715](adr/0715-recorded-research-depth.md) records the choices.
+
+### Vary depth, delay and queue for a checked fill
+
+When a Research check compares the fill, choose **Vary depth, delay and
+queue for this fill** under it. The same depth study opens there, with the
+fill's side and exact quantity, the book the check used and the run's fee
+rate, none of them typed. A delay counts from the bar's open. Before each
+estimate the workstation checks the bar again from the run's records. It
+refuses when the fill or the book changed, or when the check would now
+refuse the bar, and never uses another book instead, however old the
+checked one is. The study keeps what it opened with, and anything typed,
+while the panel checks again: close it and open it again to carry a newer
+check. A reload closes it. A quantity with more digits than the study
+takes is not carried, so nothing is rounded.
+[ADR 0717](adr/0717-opening-fill-depth-variants.md) records the choices.
 
 ### Share depth in arrival order
 
@@ -266,9 +362,11 @@ names that book and when it was recorded. Every book up to it must follow
 the one before within two recording intervals. A gap, a pause, an unusable
 book, no book that late or a failed read leaves both delayed rows unknown,
 never zero filled, and keeps the estimate. Nothing recorded after the book
-used can change a row, and every book used is among the pair's latest 64
-observations. The rows are simulated on recorded books. They are not
-performance, and not a claim about real latency. No order is sent and
+used can change a row. For an order typed here, every book used is among
+the pair's latest 64 observations. For a Research fill, the rows start
+from the book its check used and the delay from the bar's open. The rows
+are simulated on recorded books. They are not performance, and not a claim
+about real latency. No order is sent and
 balances stay unchanged.
 
 API clients may add `"sensitivity":{"model":"recorded_latency_v1","delay_ms":20000}`
@@ -294,6 +392,31 @@ study of separately funded pools lists one such row per pool, in order, at
 that pool's run ID and interval; the screen shows each with its pool.
 Missing or inconsistent local model evidence returns `fill_models: null`.
 Legacy receipt downloads retain their exact contents.
+
+### Export an exact window
+
+A receipt's `from` and `to` are UTC dates, so a run over part of a day
+cannot be repeated from its receipt alone. In **Research**, **Export exact
+window** saves the loaded result's receipt with three keys added:
+`export_schema` (`krellbot.research-window.v1`), and `from_ms` and `to_ms`,
+the opening times of the first and last bars the run scored, in UTC
+milliseconds. The screen shows both times in UTC first. Without the three
+keys, the file is the canonical receipt, with the digest its run recorded.
+The authenticated route is `GET /api/v1/jobs/{job_id}/result/window/download`.
+
+To score the same bars again with the same pack and data, enter the first
+time in **From (UTC)** and the last in **To (UTC)**, or the file's `from_ms`
+and `to_ms` in the **From** and **To** millisecond fields. The end is the
+last bar's opening time, not its close: a window keeps both of its ends.
+Windows before 1970 export like any other.
+
+The times come only from the job's saved records, and only when they agree;
+otherwise the route refuses with `export_window_unavailable`. A result saved
+before the v0.9.9 release (3 December 2026) kept no run record to confirm its window
+(`export_window_unrecorded`): run the backtest again to export it. A run that
+scored bars of a holdout, such as a confirmation run, is refused with
+`export_window_holdout`. **Export result** still saves the exact stored
+receipt. [ADR 0718](adr/0718-exact-research-window.md) lists the checks.
 
 ### Entry locks under different costs
 

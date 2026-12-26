@@ -57,6 +57,7 @@ import { SpotStartContract } from "../paper/PaperContract";
  * connection it stored but did not finish.
  */
 import { SavedRunSummary } from "../paper/RunSummary";
+import { StarterRunSlot, StarterRunToggle } from "./StarterRunExample";
 import type { OwnedRevisionBytes } from "../strategies/libraryClient";
 import {
   useCallback,
@@ -153,6 +154,8 @@ export const DEFAULT_FIRST_RUN_WIZARD_STEPS: ReadonlyArray<FirstRunWizardStep> =
 
 /** Same initial paper-arm defaults as the Run panel. Paper mode only. */
 const WIZARD_MARKETS = { kraken: "XXBTZUSD", coinbase: "BTC-USD" } as const;
+/** Where a starter's example run opens on the choose step: under the tiles, across the step. */
+const WIZARD_EXAMPLE_ID = "first-run-wizard-example";
 const WIZARD_PAPER_BALANCE = "1000";
 
 /** The status chip in the paper-only build; the release copy has both forms. */
@@ -760,6 +763,9 @@ export function FirstRunWizard({
   const [enterKey, setEnterKey] = useState(0);
   const [chooseBusyId, setChooseBusyId] = useState<string | null>(null);
   const [chooseError, setChooseError] = useState<string | null>(null);
+  // The starter whose example run is open on the choose step, if any, and the step entry it opened
+  // on (enterKey): any step change closes it, so it never reopens on a later visit. In memory only.
+  const [example, setExample] = useState<{ id: string; entry: number } | null>(null);
   const [validated, setValidated] = useState<OwnedRevisionBytes>();
   const [armBusy, setArmBusy] = useState(false);
   const [armError, setArmError] = useState<string | null>(null);
@@ -1410,6 +1416,8 @@ export function FirstRunWizard({
     if (gate === false) {
       return;
     }
+    // Trying a starter closes its example at once, not only once the step moves.
+    setExample(null);
     void saveStarter(starterId);
   }
 
@@ -1433,6 +1441,7 @@ export function FirstRunWizard({
         : activeStep.primaryLabel;
 
   const isChoose = activeStep.id === "choose";
+  const exampleId = isChoose && example?.entry === enterKey ? example.id : null;
   const wizardClassName = isWin
     ? "kbot-first-run-wizard kbot-first-run-wizard--win"
     : isChoose
@@ -1704,6 +1713,12 @@ export function FirstRunWizard({
                             {card.description}
                           </p>
                         </div>
+                        <StarterRunToggle
+                          title={card.title}
+                          open={exampleId === id}
+                          controls={WIZARD_EXAMPLE_ID}
+                          onToggle={() => setExample(exampleId === id ? null : { id, entry: enterKey })}
+                        />
                         <button
                           type="button"
                           className={
@@ -1722,6 +1737,13 @@ export function FirstRunWizard({
                     );
                   })}
                 </ul>
+                {exampleId !== null ? (
+                  <StarterRunSlot
+                    domId={WIZARD_EXAMPLE_ID}
+                    id={exampleId}
+                    title={CONSUMER_STARTER_CARDS[exampleId]!.title}
+                  />
+                ) : null}
                 {chooseError !== null ? (
                   <p
                     className="kbot-first-run-wizard__alert"
