@@ -251,8 +251,11 @@ only want to observe.
 ### Simulate against recorded depth
 
 Under **Record watched pairs**, choose **Simulate against recorded depth**
-on a pair. Select a snapshot from its latest five observations. Enter a
-quantity in base units and optionally a limit price. **Simulate fill**
+on a pair. Select a snapshot from its latest five observations, or choose
+**Show earlier snapshots** to list its latest 64, oldest first, each at
+the time it was recorded: a clock that stepped back shows as an earlier
+time on a later one, and a failed read is listed but cannot be chosen.
+Enter a quantity in base units and optionally a limit price. **Simulate fill**
 walks asks for a buy and bids for a sell. If a buy requests five units
 and only two are available, two fill and three remain unfilled. The
 result says what left size unfilled. If the last recorded level is at or
@@ -308,6 +311,21 @@ with no wallet, and is not evidence of a real fill. Nothing is sent or
 saved, and the backtest, its balances and its later bars stay as they are.
 [ADR 0715](adr/0715-recorded-research-depth.md) records the choices.
 
+### Vary depth, delay and queue for a checked fill
+
+When a Research check compares the fill, choose **Vary depth, delay and
+queue for this fill** under it. The same depth study opens there, with the
+fill's side and exact quantity, the book the check used and the run's fee
+rate, none of them typed. A delay counts from the bar's open. Before each
+estimate the workstation checks the bar again from the run's records. It
+refuses when the fill or the book changed, or when the check would now
+refuse the bar, and never uses another book instead, however old the
+checked one is. The study keeps what it opened with, and anything typed,
+while the panel checks again: close it and open it again to carry a newer
+check. A reload closes it. A quantity with more digits than the study
+takes is not carried, so nothing is rounded.
+[ADR 0717](adr/0717-opening-fill-depth-variants.md) records the choices.
+
 ### Share depth in arrival order
 
 In **Simulate against recorded depth**, turn on **Share depth in arrival
@@ -344,9 +362,11 @@ names that book and when it was recorded. Every book up to it must follow
 the one before within two recording intervals. A gap, a pause, an unusable
 book, no book that late or a failed read leaves both delayed rows unknown,
 never zero filled, and keeps the estimate. Nothing recorded after the book
-used can change a row, and every book used is among the pair's latest 64
-observations. The rows are simulated on recorded books. They are not
-performance, and not a claim about real latency. No order is sent and
+used can change a row. For an order typed here, every book used is among
+the pair's latest 64 observations. For a Research fill, the rows start
+from the book its check used and the delay from the bar's open. The rows
+are simulated on recorded books. They are not performance, and not a claim
+about real latency. No order is sent and
 balances stay unchanged.
 
 API clients may add `"sensitivity":{"model":"recorded_latency_v1","delay_ms":20000}`
