@@ -1,62 +1,71 @@
-"""One frozen joint decision using the isolated event-paper ledger."""
+"""Replay one joint pack 3 in isolated paper, through the frozen BTC study (ADR 1305).
+
+Only the Markets joint paper routes (`api/joint.py`) call it, never a run or command. The pack's forecast is the
+study's `spot` alternative, its prior and the BTC probe averaged with equal weight, and
+its paper execution is that alternative's: main's exact prediction replay in its own
+temporary ledger, filled only from fresh depth strictly after the decision. Every clock,
+skip, block and refusal is the study's, so withheld forecasts and holdout locks hold here
+too. Nothing is written to the home: it is read once for the forecast registry's masked
+list and once for the holdout locks. The receipt carries the study's label for a
+decision the study does not judge, such as `too_late` with `outcome_known`, whose paper
+execution can still show a fill and a payout. It never says whether the blend helped or
+failed: one decision is not a score. A receipt is simulated research evidence about
+recorded data, never market performance, and a receipt from elsewhere grants no trust:
+compare it only with a local rerun (`verify`).
+"""
 
 from __future__ import annotations
 
-import json
-
-from krellbot.application.btc_events import bind
-from krellbot.application.cross_market_study import study
+from krellbot.application.cross_market_study import _JUDGED, study
 from krellbot.pack.joint import check_joint
-from krellbot.research.experiment_manifest import MAX_BYTES, digest
+from krellbot.research import experiment_manifest as manifest
+
+RECEIPT = "krellbot.joint-paper.v1"
+_INPUTS = frozenset({"recording", "spot"})
 
 
-def replay(home, pack, data):
-    if check_joint(pack) or not isinstance(data, dict) or set(data) != {"spot", "recording"}:
-        raise ValueError("Expected a joint v3 paper pack, spot history and an event recording.")
-    clocks = {key: pack[key] for key in ("decision_ms", "as_of_ms")}
-    try:
-        anchor = bind(data["recording"], pack["spot_input"], **clocks)
-    except (TypeError, KeyError, AttributeError) as exc:
-        raise ValueError("Invalid recording.") from exc
-    if anchor["rules_sha256"] != pack["rules_sha256"] or anchor["decision_ms"] >= anchor["close_ms"]:
-        raise ValueError("Expected the specified rules for an open event.")
-    item = {**data, **clocks, "mapping": pack["spot_input"], "pack": pack["event_contract"]}
-    report = study(home, [item])
-    row = report["decisions"][0]
+def replay(home, pack, inputs):
+    """The receipt of one joint pack's paper decision on ``inputs``: one event recording and one spot history.
+
+    Raises ValueError for a pack that does not lint, malformed inputs, or a recorded contract whose terms
+    digest is not the pack's ``rules_digest``. `ExperimentRefused`, a kind of ValueError, refuses the
+    replay when the home's forecast records or holdout locks cannot be read.
+    """
+    if check_joint(pack):
+        raise ValueError("Choose a joint pack that passes lint.")
+    if not isinstance(inputs, dict) or set(inputs) != _INPUTS:
+        raise ValueError("Supply exactly one event recording and one spot history.")
+    case = {
+        "recording": inputs["recording"],
+        "mapping": pack["spot_input"],
+        "spot": inputs["spot"],
+        "pack": pack["event_contract"],
+        "decision_ms": pack["decision_ms"],
+        "as_of_ms": pack["as_of_ms"],
+    }
+    report = study(home, [case])
+    (row,) = report["decisions"]
+    contract = row["contract"]
+    # The study records a contract for every decision it evaluates, and so for every paper run.
+    if contract is not None and contract["rules_digest"] != pack["rules_digest"]:
+        raise ValueError("The recorded contract terms are not the ones this pack names.")
     body = {
-        "format": "krellbot.joint-paper.v1",
+        "format": RECEIPT,
         "engine": report["engine"],
-        "pack_sha256": digest(pack),
-        "recording_sha256": digest(data["recording"]),
-        "spot_sha256": digest(data["spot"]),
-        "contract_sha256": anchor["contract_sha256"],
+        "pack_sha256": manifest.digest(pack),
+        "recording_sha256": manifest.digest(inputs["recording"]),
+        "spot_sha256": manifest.digest(inputs["spot"]),
+        "contract_sha256": None if contract is None else contract["contract_sha256"],
         "study_sha256": report["study_sha256"],
+        # Blocked, too late, skipped or unknown, with the study's reason. A judged decision has no label.
+        "label": None if row["effect"] in _JUDGED else {"effect": row["effect"], "reason": row["reason"]},
         "probe": row["probe"],
         "probability_yes": row["probabilities"]["spot"],
         "paper": row["executions"]["spot"],
     }
-    return {**body, "receipt_sha256": digest(body)}
+    return {**body, "receipt_sha256": manifest.digest(body)}
 
 
-def verify(home, pack, data, receipt):
-    """Re-run with this home's holdouts. A checksum alone conveys no trust."""
-    return digest(receipt) == digest(replay(home, pack, data))
-
-
-def _unique(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("Repeated field.")
-    return result
-
-
-def _load(path, limit):
-    with path.open("rb") as stream:
-        raw = stream.read(limit + 1)
-    if len(raw) > limit:
-        raise ValueError("Joint paper input exceeds limit.")
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
-
-
-def from_files(home, pack_path, data_path):
-    return replay(home, _load(pack_path, 65536), _load(data_path, MAX_BYTES))
+def verify(home, pack, inputs, receipt):
+    """Whether ``receipt`` is exactly this home's replay of ``pack`` on ``inputs``. Raises as `replay` does."""
+    return receipt == replay(home, pack, inputs)

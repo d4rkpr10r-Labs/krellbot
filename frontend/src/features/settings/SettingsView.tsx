@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import type { VersionClient } from "../../api/version";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import type { ReconnectIssue } from "../../session";
 import { AboutPanel } from "../../shell/AboutPanel";
 import type { View } from "../../shell/Navigation";
@@ -474,9 +475,9 @@ export function SettingsView({
               >
                 Exchange keys
               </h2>
-              <p className="kbot-settings__panel-note">
-                No exchange key is needed to try a crypto strategy or test a
-                forecast on Kalshi or Polymarket with simulated funds.
+              {/* Said once for both panels below (M41.17). */}
+              <p className="kbot-settings__panel-note" data-testid="settings-keys-paper-only">
+                {releaseText.keysNote}
               </p>
               <div className="kbot-settings__inline-actions">
                 <button
@@ -500,11 +501,13 @@ export function SettingsView({
                 client={keys}
                 venue="kraken"
                 enabled={sessionReady}
+                showReleaseNote={false}
               />
               <KeysOnboardingPanel
                 client={keys}
                 venue="coinbase"
                 enabled={sessionReady}
+                showReleaseNote={false}
               />
             </div>
           </section>
@@ -622,6 +625,11 @@ export function SettingsView({
               <p className="kbot-settings__panel-note">
                 Telemetry is opt-in and off by default. Usage reports exclude
                 exchange keys, order journals and balances.
+                Exchange keys go only to their exchange.
+                Krellbot uses the OS keychain by default.
+                Developer environment variables take precedence.
+                A configured plaintext key file is used only if the keychain
+                has no entry.
               </p>
             </header>
             <div className="kbot-settings__card">
@@ -944,12 +952,7 @@ export function SettingsView({
 
   return (
     <div className="kbot-settings" data-testid="settings-view">
-      <div className="kbot-shell__pagehead">
-        <div className="kbot-shell__pagehead-copy">
-          <h1 className="kbot-shell__heading">Settings</h1>
-          <p className="kbot-shell__pagesub">{releaseText.settingsPageSub}</p>
-        </div>
-      </div>
+      <PageHeader title="Settings" subtitle={releaseText.settingsPageSub} />
 
       <div className="kbot-settings__layout">
         <nav

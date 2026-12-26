@@ -250,6 +250,126 @@ export type ResearchAnalytics = {
 };
 
 /**
+ * One bar of `GET /api/v1/jobs/{id}/equity` (ADR 0814), in trace order: its
+ * open time in UTC milliseconds, the strategy's equity and the buy-and-hold
+ * reference at its close as exact decimal text, and its drawdown from the
+ * running high in percent, `null` while that high is at or below 0.
+ */
+export type TimedEquityRow = [number, string, string, string | null];
+
+/**
+ * One UTC month that has a bar. `return_pct` is `null` for a gap month or a
+ * month that starts at or below 0: no return, never zero.
+ */
+export type TimedEquityMonth = {
+  month: string;
+  partial: boolean;
+  gap: boolean;
+  return_pct: string | null;
+};
+
+/** A backtest's per-bar equity as served. Backtest figures, never market performance. */
+export type TimedEquity = {
+  job_id: string;
+  run_id: string;
+  receipt_canonical_sha256: string;
+  series_sha256: string;
+  rows: TimedEquityRow[];
+  months: TimedEquityMonth[];
+};
+
+/**
+ * What a per-bar equity read found. `unavailable`: the job kept none
+ * (`equity_unavailable`, or a 404 that names no code). `unreadable`: its
+ * file is damaged or belongs to another run (`equity_unreadable`), or the
+ * body is not a series of the job asked for. `missing`: no such job
+ * (`not_found`).
+ */
+export type TimedEquityRead =
+  | { status: "loaded"; equity: TimedEquity }
+  | { status: "unavailable" | "unreadable" | "missing" };
+
+/**
+ * One field where a column's saved revision differs from the open result's
+ * (V-09). `value` (this column's) and `this_result` are exact JSON text, or
+ * `null` where that pack has no such field; both are left out when either is
+ * too long to show.
+ */
+export type RevisionComparisonDifference = { path: string; value?: string | null; this_result?: string | null };
+
+/**
+ * One saved revision's column in a revision comparison (V-09), as the server
+ * checked it against its saved revision, run record, receipt and costs
+ * record. Figures are the receipt's own digits as exact decimal text.
+ * Backtest figures, never market performance.
+ */
+export type RevisionComparisonColumn = {
+  job_id: string;
+  revision_id: string;
+  /** When the revision was saved, "2026-12-01T00:00:05Z"; `null` when its record cannot be read. */
+  saved_at: string | null;
+  run_id: string;
+  receipt_canonical_sha256: string;
+  total_return_pct: string;
+  max_drawdown_pct: string;
+  exposure_pct: string;
+  trade_count: number;
+  /** Where its pack differs from the open result's, in path order: the first few. */
+  differences: RevisionComparisonDifference[];
+  /** Differences past the listed ones. */
+  differences_unlisted: number;
+};
+
+/** The conditions every column of a revision comparison ran on. */
+export type RevisionComparisonConditions = {
+  venue: string;
+  pair: string;
+  tf: string;
+  data_manifest_sha256: string;
+  from_ms: number | null;
+  to_ms: number | null;
+  holdout_from_ms: number | null;
+  holdout_to_ms: number | null;
+  fee_bps: number;
+  slippage_bps: number;
+  slippage_mult: string;
+  engine_version: string;
+  first_bar_ms: number;
+  last_bar_ms: number;
+  bar_count: number;
+  starting_cash: string;
+};
+
+/** A saved revision with no column, and the code of why (`revision_comparison.py`). */
+export type RevisionComparisonLeftOut = { revision_id: string; job_id: string; reason: string };
+
+/**
+ * `GET /api/v1/jobs/{id}/revision-comparison`: the open result first, then
+ * the other saved revisions of its strategy run on its conditions, in the
+ * order they ran, newest first. Nothing is ranked.
+ */
+export type RevisionComparison = {
+  job_id: string;
+  strategy_id: string;
+  conditions: RevisionComparisonConditions;
+  columns: RevisionComparisonColumn[];
+  left_out: RevisionComparisonLeftOut[];
+  /** Left-out revisions past the listed ones. */
+  unlisted: number;
+};
+
+/**
+ * What a revision comparison read found. `refused`: the open result cannot
+ * be compared (409, with the reason's code). `busy`: another comparison is
+ * running (429). `missing`: no such job (404). `unreadable`: the body is not
+ * a comparison of the job asked for.
+ */
+export type RevisionComparisonRead =
+  | { status: "loaded"; comparison: RevisionComparison }
+  | { status: "refused"; reason: string }
+  | { status: "busy" | "missing" | "unreadable" };
+
+/**
  * `GET /api/v1/jobs/{id}/label`: whether the run is development or a
  * recorded confirmation (M29.7), derived by the server from the run record.
  */
@@ -348,18 +468,48 @@ export class ResearchReadFailed extends Error {
   }
 }
 
+/** The server refused to export a result's exact window (ADR 0718); `message` is its fixed words, with a next step. */
+export class WindowExportRefused extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export type ResearchClient = {
   submitRun(request: RunRequest): Promise<ResearchJobSummary>;
   cancelJob(jobId: string): Promise<void>;
   getResult(jobId: string): Promise<StoredResult | null>;
   getJob(jobId: string): Promise<ResearchJobSnapshot | null>;
   getResultDownload(jobId: string): Promise<Response>;
+  /**
+   * A saved backtest's receipt with the exact window its run scored, as a
+   * download (ADR 0718); the canonical receipt is `getResultDownload`.
+   * Throws `WindowExportRefused` with the server's words when it refuses, and
+   * an `Error` for any other failure.
+   */
+  getWindowDownload?(jobId: string): Promise<Response>;
   /** Null when the run recorded no fills (404) or the body is malformed. */
   getFills?(jobId: string): Promise<ResearchFills | null>;
   /** `null` when the job has no cost side-car (404) or it is malformed. */
   getCosts?(jobId: string): Promise<ResearchCosts | null>;
   /** `null` when the job has no run record (404) or the body is malformed. */
   getRun?(jobId: string): Promise<ResearchRunIdentity | null>;
+  /**
+   * A finished backtest's per-bar equity (ADR 0814), read only on request.
+   * Says why there is none rather than `null`; `signal` drops a read that
+   * is no longer wanted. Throws for any other failed read.
+   */
+  getTimedEquity?(jobId: string, signal?: AbortSignal): Promise<TimedEquityRead>;
+  /**
+   * The saved revisions of a finished backtest's strategy side by side on its
+   * conditions (V-09), read only on request. Says why there is none rather
+   * than `null`; `signal` drops a read that is no longer wanted. Throws for
+   * any other failed read.
+   */
+  getRevisionComparison?(jobId: string, signal?: AbortSignal): Promise<RevisionComparisonRead>;
   /** `null` when the job has no analytics side-car (404) or it is malformed. */
   getAnalytics?(jobId: string): Promise<ResearchAnalytics | null>;
   /** `null` when the job has no run record to label yet (404) or the body is malformed. */
@@ -875,6 +1025,7 @@ export type SweepCostScenario = { feeBps: number; slippageBps: number };
 
 /** A research.sweep request: the setup's strategy, data, window and holdout, and the sweep's own fields. */
 export type SweepRunRequest = {
+  optimizer?: { model: "gp_ucb_v1"; budget: number };
   selectionMetric: string;
   datasetPath: string;
   /** Without scenarios the sweep runs at these costs (the engine's default slippage when unset). */
@@ -944,6 +1095,12 @@ export type ResearchSweepHoldout = {
 /** A research sweep: the job's state now, every trial, and what the sweep chose. */
 export type ResearchSweep = {
   fill_models?: unknown[];
+  optimizer?: {
+    model: "gp_ucb_v1";
+    budget: number;
+    candidates: number;
+    proposals: Array<{ trial_id: string; prior_scores: number; mean: string; spread: string; upper_bound: string }>;
+  };
   state: string;
   basis: string;
   /** Honesty labels the engine sent, e.g. "simulated". */
@@ -1142,12 +1299,252 @@ function readSweepHoldout(value: unknown, metric: string): ResearchSweepHoldout 
   };
 }
 
+const OPTIMIZER_MODEL = "gp_ucb_v1";
+// A search's own holdout entries, in the server's fixed words (bayesian_sweep.py): no lock for its market
+// when it ended (the full sweep's no-lock status and code), or a lock that covered no bars a succeeded
+// trial scored.
+const OPTIMIZER_HOLDOUT_ENTRIES: ReadonlyArray<{ status: string; code: string; message: string }> = [
+  {
+    status: "no_lock",
+    code: "holdout_not_locked",
+    message:
+      "No holdout is locked for this strategy on this market. Bayesian search never scores a holdout and " +
+      "records no reveal. Every trial here is in-sample.",
+  },
+  {
+    status: "not_scored",
+    code: "optimizer_development_only",
+    message:
+      "A holdout is locked for this strategy on this market. Bayesian search chose its variants from " +
+      "development results, so it never scores the holdout and records no reveal. When the search ended, " +
+      "the lock covered no bars scored by a trial that succeeded.",
+  },
+];
+// The full sweep's refusals, in its words: a lock file that can't be read when the search ended; and, once
+// a trial has succeeded, a lock over bars a trial scored, or over bars that can't be known.
+const OPTIMIZER_UNREADABLE_CODE = "holdout_locks_unreadable";
+const OPTIMIZER_SCORED_CODE = "best_trial_scored_holdout";
+// What the server writes: fixed scale, 12 places for the estimate and spread, 13 for the bound.
+const OPTIMIZER_ESTIMATE = /^-?\d+\.\d{12}$/;
+const OPTIMIZER_SPREAD = /^\d+\.\d{12}$/;
+const OPTIMIZER_BOUND = /^-?\d+\.\d{13}$/;
+const OPTIMIZER_NEGATIVE_ZERO = /^-0\.0+$/;
+const OPTIMIZER_PRIOR_SPREAD = 10n ** 12n;
+
+function readOptimizerCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= RESEARCH_SWEEP_MAX_TRIALS
+    ? value
+    : null;
+}
+
+function readOptimizerFigure(value: unknown, pattern: RegExp): bigint | null {
+  if (typeof value !== "string" || !pattern.test(value) || OPTIMIZER_NEGATIVE_ZERO.test(value)) {
+    return null;
+  }
+  return BigInt(value.replace(".", ""));
+}
+
+/**
+ * Validate a Bayesian search's record against the sweep it steered
+ * (ADR 0712). Each proposal is one variant of the declared grid, never
+ * proposed twice, with its trials at every cost scenario in run order; its
+ * prior-score count is the earlier proposals that scored; its figures are at
+ * the server's fixed scale and its bound is exactly mean + 1.5 x spread,
+ * and a proposal no earlier score informed is the flat prior. The best, its
+ * neighbours and the best per cost scenario are trials the search ran. The
+ * search never scores the holdout. Its entry is written in the save that
+ * ends the search, so a finished search has one; it is a search's no-lock or
+ * development entry in the server's words, the full sweep's refusal of a
+ * lock file it cannot read or, once a trial has succeeded, its refusal of a
+ * lock over bars a trial scored. It names no trial, run or reveal, and no
+ * trial reads as a confirmation. Anything else contradicts how the search
+ * runs and makes the whole sweep unavailable.
+ */
+function readSweepOptimizer(
+  value: unknown,
+  state: string,
+  complete: boolean,
+  parameters: ResearchSweepParameter[],
+  scenarios: ResearchSweepScenario[],
+  trials: ResearchSweepTrial[],
+  best: ResearchSweepRef | null,
+  neighbours: ResearchSweepNeighbour[],
+  bestByScenario: Array<{ best: ResearchSweepRef | null }>,
+  holdout: unknown,
+): NonNullable<ResearchSweep["optimizer"]> | null {
+  if (!isRecord(value) || value.model !== OPTIMIZER_MODEL || !Array.isArray(value.proposals)) {
+    return null;
+  }
+  const budget = readOptimizerCount(value.budget);
+  const candidates = readOptimizerCount(value.candidates);
+  const declared = parameters.reduce((size, entry) => size * entry.values.length, 1);
+  const width = scenarios.length;
+  if (budget === null || candidates === null || candidates !== declared) {
+    return null;
+  }
+  const steps = Math.min(budget, candidates);
+  const made = value.proposals.length;
+  if (made > steps || (complete && made !== steps) || trials.length !== made * width) {
+    return null;
+  }
+  if (!trials.every((trial) => trial.label === null || trial.label === "development")) {
+    return null;
+  }
+  const seen = new Set<string>();
+  const proposals: NonNullable<ResearchSweep["optimizer"]>["proposals"] = [];
+  let scored = 0;
+  for (const [index, step] of value.proposals.entries()) {
+    const group = trials.slice(index * width, index * width + width);
+    const variant = JSON.stringify(Object.entries(group[0].parameters).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const settled = complete || index < made - 1;
+    if (
+      seen.has(variant) ||
+      !group.every(
+        (trial, scenario) =>
+          trial.cost_scenario === scenario &&
+          JSON.stringify(Object.entries(trial.parameters).sort(([a], [b]) => (a < b ? -1 : 1))) === variant &&
+          (!settled || trial.state === "succeeded" || trial.state === "failed"),
+      )
+    ) {
+      return null;
+    }
+    seen.add(variant);
+    if (!isRecord(step) || step.trial_id !== group[0].trial_id || step.prior_scores !== scored) {
+      return null;
+    }
+    const mean = readOptimizerFigure(step.mean, OPTIMIZER_ESTIMATE);
+    const spread = readOptimizerFigure(step.spread, OPTIMIZER_SPREAD);
+    const bound = readOptimizerFigure(step.upper_bound, OPTIMIZER_BOUND);
+    if (
+      mean === null ||
+      spread === null ||
+      bound === null ||
+      spread > OPTIMIZER_PRIOR_SPREAD ||
+      bound !== 10n * mean + 15n * spread ||
+      (scored === 0 && (mean !== 0n || spread !== OPTIMIZER_PRIOR_SPREAD))
+    ) {
+      return null;
+    }
+    proposals.push({
+      trial_id: group[0].trial_id,
+      prior_scores: scored,
+      mean: step.mean as string,
+      spread: step.spread as string,
+      upper_bound: step.upper_bound as string,
+    });
+    // Only the first cost scenario's score informs the next proposal.
+    if (group[0].state === "succeeded" && group[0].metric_value !== null) {
+      scored += 1;
+    }
+  }
+  // The best, its neighbours and the best per cost scenario can only be trials the search ran.
+  const ran = (ref: ResearchSweepRef | null) =>
+    ref === null || trials.some((t) => t.trial_id === ref.trial_id && t.cost_scenario === ref.cost_scenario);
+  if (
+    !ran(best) ||
+    !neighbours.every((entry) => ran(entry.lower) && ran(entry.higher)) ||
+    !bestByScenario.every((entry) => ran(entry.best))
+  ) {
+    return null;
+  }
+  if (holdout === null) {
+    // Still running, interrupted, or stopped with its last save not written: no entry yet.
+    return complete || state === "succeeded" ? null : { model: OPTIMIZER_MODEL, budget, candidates, proposals };
+  }
+  if (
+    !isRecord(holdout) ||
+    !["trial_id", "window", "run_id", "run", "metrics", "reveal", "label"].every((key) => holdout[key] === null)
+  ) {
+    return null;
+  }
+  const own = OPTIMIZER_HOLDOUT_ENTRIES.some(
+    (entry) => holdout.status === entry.status && holdout.code === entry.code && holdout.message === entry.message,
+  );
+  const refused =
+    holdout.status === "refused" &&
+    typeof holdout.message === "string" &&
+    (holdout.code === OPTIMIZER_UNREADABLE_CODE ||
+      (holdout.code === OPTIMIZER_SCORED_CODE && trials.some((trial) => trial.state === "succeeded")));
+  if (!own && !refused) {
+    return null;
+  }
+  return { model: OPTIMIZER_MODEL, budget, candidates, proposals };
+}
+
+/**
+ * Whether a Bayesian search's trials and views agree with the search, beyond
+ * what readSweepOptimizer checks of its record. Its best, if any, is at the
+ * first cost scenario, the one whose scores steer it, and a neighbour names a
+ * trial only at the best's scenario. Each cost scenario's best is at that
+ * scenario, listed at that scenario's own costs. Each trial is listed at its
+ * cost scenario's costs, `null` where the scenario names none, and its run
+ * record, where the scenario names a fee or slippage, names no other: a
+ * scenario that names none runs at the engine's defaults, which the record
+ * names. Each trial names a trial id no other trial names. A trial's run
+ * record, when it has one, never asked to confirm and carries no reveal: the
+ * search runs no confirmation, and its trials' development labels are derived
+ * from those records (research/run_label.py). These are what the server
+ * writes (research_sweep.py: plan_trials, select, neighbour_view,
+ * best_by_cost_scenario).
+ */
+function searchTrialsAgree(
+  selectionScenario: unknown,
+  scenarios: ResearchSweepScenario[],
+  trials: ResearchSweepTrial[],
+  entries: readonly unknown[],
+  best: ResearchSweepRef | null,
+  neighbours: ResearchSweepNeighbour[],
+  bestByScenario: Array<ResearchSweepScenario & { best: ResearchSweepRef | null }>,
+): boolean {
+  if (
+    selectionScenario !== 0 ||
+    (best !== null && best.cost_scenario !== 0) ||
+    !neighbours.every((entry) =>
+      [entry.lower, entry.higher].every(
+        (side) => side === null || (best !== null && side.cost_scenario === best.cost_scenario),
+      ),
+    ) ||
+    !bestByScenario.every(
+      (row, index) =>
+        scenarios[index] !== undefined &&
+        row.fee_bps === scenarios[index].fee_bps &&
+        row.slippage_bps === scenarios[index].slippage_bps &&
+        (row.best === null || row.best.cost_scenario === index),
+    ) ||
+    new Set(trials.map((trial) => trial.trial_id)).size !== trials.length
+  ) {
+    return false;
+  }
+  return trials.every((trial, position) => {
+    const scenario = scenarios[trial.cost_scenario];
+    const run = (entries[position] as Record<string, unknown>).run;
+    if (scenario === undefined || trial.fee_bps !== scenario.fee_bps || trial.slippage_bps !== scenario.slippage_bps) {
+      return false;
+    }
+    if (!isRecord(run)) {
+      return true;
+    }
+    const inputs: Record<string, unknown> = isRecord(run.inputs) ? run.inputs : {};
+    const ranAt = (named: number | null, input: unknown) => named === null || typeof input !== "number" || input === named;
+    return (
+      ranAt(scenario.fee_bps, inputs.fee_bps) &&
+      ranAt(scenario.slippage_bps, inputs.slippage_bps) &&
+      !(isRecord(run.request) && run.request.confirmation === true) &&
+      (run.holdout_reveal === undefined || run.holdout_reveal === null)
+    );
+  });
+}
+
 /**
  * Validate a sweep body (`GET /api/v1/jobs/{id}/sweep`). A malformed trial,
  * scenario or view makes the whole sweep unavailable rather than a table
  * that invents or drops a trial.
  */
 export function readResearchSweep(raw: unknown): ResearchSweep | null {
+  return readSweep(raw, RESEARCH_SWEEP_MAX_TRIALS);
+}
+
+function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
   if (!isRecord(raw) || typeof raw.state !== "string" || !isRecord(raw.sweep)) {
     return null;
   }
@@ -1170,8 +1567,9 @@ export function readResearchSweep(raw: unknown): ResearchSweep | null {
     typeof s.trial_count !== "number" ||
     !Array.isArray(s.trials) ||
     s.trials.length !== s.trial_count ||
-    s.trials.length === 0 ||
-    s.trials.length > RESEARCH_SWEEP_MAX_TRIALS ||
+    // A Bayesian search lists only the trials it has proposed: none until its first proposal is saved.
+    (s.trials.length === 0 && s.optimizer === undefined) ||
+    s.trials.length > trialLimit ||
     !Array.isArray(s.neighbours) ||
     !Array.isArray(s.best_by_cost_scenario)
   ) {
@@ -1236,6 +1634,30 @@ export function readResearchSweep(raw: unknown): ResearchSweep | null {
   if (holdout === undefined) {
     return null;
   }
+  if (
+    s.optimizer !== undefined &&
+    !searchTrialsAgree(selection.cost_scenario, scenarios, trials, s.trials, best, neighbours, bestByScenario)
+  ) {
+    return null;
+  }
+  const optimizer =
+    s.optimizer === undefined
+      ? undefined
+      : readSweepOptimizer(
+          s.optimizer,
+          raw.state,
+          s.complete,
+          parameters,
+          scenarios,
+          trials,
+          best,
+          neighbours,
+          bestByScenario,
+          s.holdout,
+        );
+  if (optimizer === null) {
+    return null;
+  }
   // A server from before notes existed sends none: that reads as no note.
   const note = s.note === undefined || s.note === null ? null : s.note;
   if (note !== null && typeof note !== "string") {
@@ -1244,6 +1666,7 @@ export function readResearchSweep(raw: unknown): ResearchSweep | null {
   return {
     state: raw.state,
     basis: s.basis,
+    ...(optimizer ? { optimizer } : {}),
     labels: s.labels as string[],
     selection: {
       metric,
@@ -1270,9 +1693,14 @@ export function readResearchSweep(raw: unknown): ResearchSweep | null {
 
 /** At most this many folds run in one walk-forward. */
 export const RESEARCH_WALK_FORWARD_MAX_FOLDS = 8;
+/** The opt-in expanded profile (ADR 0710): up to 16 folds and 256 trials a fold. Nothing else changes. */
+export const RESEARCH_WALK_FORWARD_EXPANDED_PROFILE = "expanded_v1";
+export const RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS = 16;
+export const RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS = 256;
 
 /** A research.walk_forward request: a sweep's setup, at the setup's costs, and the fold lengths in bars. */
-export type WalkForwardRunRequest = Omit<SweepRunRequest, "costScenarios"> & {
+export type WalkForwardRunRequest = Omit<SweepRunRequest, "optimizer"> & {
+  profile?: typeof RESEARCH_WALK_FORWARD_EXPANDED_PROFILE;
   inSampleBars: number;
   outOfSampleBars: number;
 };
@@ -1379,6 +1807,7 @@ function readWalkForwardFold(
   position: number,
   state: string,
   metric: string,
+  expanded: boolean,
 ): ResearchWalkForwardFold | null {
   if (!isRecord(value) || value.fold !== position + 1) {
     return null;
@@ -1388,7 +1817,10 @@ function readWalkForwardFold(
   const chosen = readSweepRef(value.chosen);
   const result = value.out_of_sample_result;
   // The fold's in-sample sweep reads exactly as a sweep body does: a malformed trial makes it unavailable.
-  const sweep = readResearchSweep({ state, sweep: value.sweep });
+  const sweep = readSweep(
+    { state, sweep: value.sweep },
+    expanded ? RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS : RESEARCH_SWEEP_MAX_TRIALS,
+  );
   const gap = value.gap;
   if (
     inSample === null ||
@@ -1497,7 +1929,11 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
       (!isRecord(stopped) || typeof stopped.code !== "string" || typeof stopped.message !== "string")) ||
     !Array.isArray(w.folds) ||
     w.folds.length === 0 ||
-    w.folds.length > RESEARCH_WALK_FORWARD_MAX_FOLDS ||
+    (w.profile !== undefined && w.profile !== RESEARCH_WALK_FORWARD_EXPANDED_PROFILE) ||
+    w.folds.length >
+      (w.profile === RESEARCH_WALK_FORWARD_EXPANDED_PROFILE
+        ? RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS
+        : RESEARCH_WALK_FORWARD_MAX_FOLDS) ||
     w.folds.length !== plan.fold_count
   ) {
     return null;
@@ -1505,7 +1941,13 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
   const metric = selection.metric;
   const folds: ResearchWalkForwardFold[] = [];
   for (const [position, entry] of w.folds.entries()) {
-    const fold = readWalkForwardFold(entry, position, raw.state, metric);
+    const fold = readWalkForwardFold(
+      entry,
+      position,
+      raw.state,
+      metric,
+      w.profile === RESEARCH_WALK_FORWARD_EXPANDED_PROFILE,
+    );
     if (fold === null) {
       return null;
     }
@@ -1553,14 +1995,21 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
 
 /** At most this many saved revisions share one ledger in one research.portfolio job. */
 export const RESEARCH_PORTFOLIO_MAX_PACKS = 8;
+/** At most this many saved revisions across every pool of one separately funded study (`profile: "pools_v1"`). */
+export const MAX_POOL_PACKS = 16;
 /** The largest starting capital a portfolio takes, as the server's plain decimal text. */
 export const RESEARCH_PORTFOLIO_MAX_CAPITAL = "1000000000";
 
 /** One pack of a portfolio: a saved revision and the dataset it runs over. */
 export type PortfolioPackRequest = { revisionId: string; datasetPath: string };
 
-/** A research.portfolio request: packs in declared order on one balance, over one window. */
+/**
+ * A research.portfolio request: packs in declared order on one balance, over one window. With `pools`
+ * it is a separately funded study instead: each pool its own balance in its own quote currency, over
+ * the shared window and costs, and `packs` and `startingCapital` are not sent.
+ */
 export type PortfolioRunRequest = {
+  pools?: Array<{ packs: PortfolioPackRequest[]; startingCapital: string }>;
   packs: PortfolioPackRequest[];
   /** Plain decimal text, sent exactly as typed. */
   startingCapital: string;
@@ -1576,6 +2025,8 @@ export type PortfolioRunRequest = {
  * show in local time; `null` where that pack has no bar there.
  */
 export type PortfolioSeriesMismatch = {
+  /** In a separately funded study, the pool whose packs differ (from 1); `pack` counts within it. */
+  pool?: number;
   pack: number;
   bar: number;
   ts_ms: number | null;
@@ -1593,11 +2044,13 @@ export function readPortfolioSeries(value: unknown): PortfolioSeriesMismatch | n
     !isWhole(value.bars) ||
     !isWhole(value.expected_bars) ||
     (value.ts_ms !== null && !isWhole(value.ts_ms)) ||
-    (value.expected_ts_ms !== null && !isWhole(value.expected_ts_ms))
+    (value.expected_ts_ms !== null && !isWhole(value.expected_ts_ms)) ||
+    (value.pool !== undefined && (!isWhole(value.pool) || value.pool < 1))
   ) {
     return null;
   }
   return {
+    ...(value.pool !== undefined ? { pool: value.pool as number } : {}),
     pack: value.pack,
     bar: value.bar,
     ts_ms: value.ts_ms as number | null,
@@ -1705,6 +2158,13 @@ export type ResearchPortfolioPackCounts = {
 /** `GET /api/v1/jobs/{id}/portfolio`: the job's state and run label, and its side-car. */
 export type ResearchPortfolio = {
   fill_models?: unknown[];
+  /**
+   * A separately funded study (`profile: "pools_v1"`): each pool's pack count, in declared order. The
+   * study's own capital, quote and figures are `null`: each pool has its own, and nothing is summed.
+   */
+  pool_sizes?: number[];
+  /** A scored separately funded study: each pool read as its own ledger, in order. */
+  pools?: ResearchPortfolio[];
   state: string;
   label: string | null;
   basis: string;
@@ -1969,10 +2429,16 @@ function readEquityPoint(value: unknown): ResearchPortfolioEquityPoint | null {
  * makes the whole body unreadable (`null`) rather than showing a guessed figure.
  */
 export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
+  return readLedger(raw, false);
+}
+
+function readLedger(raw: unknown, child: boolean): ResearchPortfolio | null {
   if (!isRecord(raw) || typeof raw.state !== "string" || !isRecord(raw.portfolio)) {
     return null;
   }
   const p = raw.portfolio;
+  const grouped = !child && p.profile === "pools_v1";
+  if (!grouped && p.profile !== undefined) return null;
   const label = readNullableText(raw.label);
   const code = readNullableText(p.code);
   const message = readNullableText(p.message);
@@ -1995,7 +2461,7 @@ export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
     (p.from_ms !== null && !isWhole(p.from_ms)) ||
     (p.to_ms !== null && !isWhole(p.to_ms)) ||
     !Array.isArray(p.declared_order) ||
-    p.declared_order.length > RESEARCH_PORTFOLIO_MAX_PACKS ||
+    p.declared_order.length > (grouped || child ? MAX_POOL_PACKS : RESEARCH_PORTFOLIO_MAX_PACKS) ||
     (p.refusal_count !== null && !isWhole(p.refusal_count))
   ) {
     return null;
@@ -2008,7 +2474,43 @@ export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
     }
     order.push(read);
   }
-  const result = readPortfolioResult(p.result);
+  let pools: ResearchPortfolio[] | undefined;
+  let poolSizes: number[] | undefined;
+  if (grouped) {
+    const sizes = p.pool_sizes;
+    if (
+      !Array.isArray(sizes) ||
+      sizes.length < 1 ||
+      sizes.length > MAX_POOL_PACKS ||
+      !sizes.every((size) => isWhole(size) && size >= 1) ||
+      sizes.reduce((total: number, size: number) => total + size, 0) !== order.length ||
+      // A study has no single ledger's capital, market or figures: each pool has its own.
+      capital !== null ||
+      quote !== null ||
+      p.venue !== null ||
+      p.timeframe !== null ||
+      p.refusal_count !== null ||
+      p.pack_counts !== null ||
+      p.equity_summary !== null ||
+      typeof p.job_id !== "string"
+    ) {
+      return null;
+    }
+    poolSizes = sizes as number[];
+    if (p.status === "scored") {
+      const read = readPools(raw, p, poolSizes, order, runId);
+      if (read === null) {
+        return null;
+      }
+      pools = read;
+    } else if (p.result !== null || raw.state === "succeeded") {
+      return null;
+    }
+  } else if (p.pool_sizes !== undefined || (isRecord(p.result) && "pools" in p.result)) {
+    // One ledger, or one pool of a study: never a group of its own.
+    return null;
+  }
+  const result = grouped ? null : readPortfolioResult(p.result);
   if (result === undefined || (result !== null && result.packs.length !== order.length)) {
     return null;
   }
@@ -2028,6 +2530,8 @@ export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
     summary = { low, high };
   }
   return {
+    ...(poolSizes ? { pool_sizes: poolSizes } : {}),
+    ...(pools ? { pools } : {}),
     state: raw.state,
     label,
     basis: p.basis,
@@ -2049,6 +2553,75 @@ export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
     list_cap: listCap as number | null,
     equity_summary: summary,
   };
+}
+
+/**
+ * Every pool of a scored separately funded study, each read as its own ledger; `null` unless the
+ * result holds exactly one scored pool per `pool_sizes` entry, in order: this job's, over the study's
+ * window, under its own run id, each pack on the pool's venue, interval and quote currency, its
+ * declared order matching the study's at its place, and no two pools on one venue, quote and interval.
+ */
+function readPools(
+  raw: Record<string, unknown>,
+  study: Record<string, unknown>,
+  sizes: number[],
+  order: ResearchPortfolioOrderEntry[],
+  studyId: string | null,
+): ResearchPortfolio[] | null {
+  const result = study.result;
+  if (
+    raw.state !== "succeeded" ||
+    studyId === null ||
+    !isRecord(result) ||
+    Object.keys(result).length !== 1 ||
+    !Array.isArray(result.pools) ||
+    result.pools.length !== sizes.length
+  ) {
+    return null;
+  }
+  const pools: ResearchPortfolio[] = [];
+  const identities = new Set<string>();
+  let offset = 0;
+  for (const [index, ledger] of result.pools.entries()) {
+    const read = readLedger({ ...raw, portfolio: ledger }, true);
+    if (
+      read === null ||
+      !isRecord(ledger) ||
+      read.status !== "scored" ||
+      read.result === null ||
+      read.run_id === null ||
+      read.run_id === studyId ||
+      pools.some((pool) => pool.run_id === read.run_id) ||
+      ledger.job_id !== study.job_id ||
+      typeof ledger.venue !== "string" ||
+      ledger.timeframe !== read.result.timeframe ||
+      read.quote === null ||
+      read.starting_capital !== read.result.starting_capital ||
+      read.from_ms !== study.from_ms ||
+      read.to_ms !== study.to_ms ||
+      read.declared_order.length !== sizes[index]
+    ) {
+      return null;
+    }
+    const identity = JSON.stringify([ledger.venue, read.quote, read.result.timeframe]);
+    if (identities.has(identity)) {
+      return null;
+    }
+    identities.add(identity);
+    for (const entry of read.declared_order) {
+      if (
+        entry.venue !== ledger.venue ||
+        entry.timeframe !== read.result.timeframe ||
+        !entry.market?.endsWith(`/${read.quote}`) ||
+        JSON.stringify({ ...entry, index: offset }) !== JSON.stringify(order[offset])
+      ) {
+        return null;
+      }
+      offset += 1;
+    }
+    pools.push(read);
+  }
+  return pools;
 }
 
 /** The body a sweep or a walk-forward posts for the setup they share: strategy, data, market, window and holdout. */
@@ -2416,6 +2989,196 @@ export function readResearchAnalytics(raw: unknown): ResearchAnalytics | null {
   return analytics;
 }
 
+const UTC_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+// A drawdown is never below 0.
+const UNSIGNED_DECIMAL_TEXT = /^\d+(\.\d+)?$/;
+// The widest time a Date can hold, so every bar time has a UTC date.
+const MAX_DATE_MS = 8.64e15;
+
+/**
+ * Validate a per-bar equity body (ADR 0814) for `jobId`. Anything missing,
+ * wrong-typed, out of order or naming another job reads `null`: nothing is
+ * drawn rather than a guessed figure. Rows are checked in place, not copied:
+ * a long run has up to 1,000,000 of them.
+ */
+export function readTimedEquity(raw: unknown, jobId: string): TimedEquity | null {
+  const obj = readObject(raw);
+  if (obj === null || obj.schema_version !== "1" || obj.basis !== "backtest" || obj.job_id !== jobId) {
+    return null;
+  }
+  const { run_id: runId, receipt_canonical_sha256: receipt, series_sha256: sealed, rows, months } = obj;
+  if (
+    typeof runId !== "string" ||
+    typeof receipt !== "string" ||
+    typeof sealed !== "string" ||
+    ![runId, receipt, sealed].every((digest) => SHA256_HEX.test(digest)) ||
+    !Array.isArray(rows) ||
+    rows.length === 0 ||
+    !Array.isArray(months) ||
+    months.length === 0
+  ) {
+    return null;
+  }
+  for (const row of rows as unknown[]) {
+    if (
+      !Array.isArray(row) ||
+      row.length !== 4 ||
+      readWhole(row[0]) === undefined ||
+      Math.abs(row[0] as number) > MAX_DATE_MS ||
+      typeof row[1] !== "string" ||
+      !DECIMAL_TEXT.test(row[1]) ||
+      typeof row[2] !== "string" ||
+      !DECIMAL_TEXT.test(row[2]) ||
+      (row[3] !== null && (typeof row[3] !== "string" || !UNSIGNED_DECIMAL_TEXT.test(row[3])))
+    ) {
+      return null;
+    }
+  }
+  let previous = "";
+  for (const item of months as unknown[]) {
+    const month = readObject(item);
+    if (
+      month === null ||
+      typeof month.month !== "string" ||
+      !UTC_MONTH.test(month.month) ||
+      month.month <= previous ||
+      typeof month.partial !== "boolean" ||
+      typeof month.gap !== "boolean" ||
+      // A gap month never has a return.
+      (month.return_pct !== null &&
+        (month.gap || typeof month.return_pct !== "string" || !DECIMAL_TEXT.test(month.return_pct)))
+    ) {
+      return null;
+    }
+    previous = month.month;
+  }
+  return {
+    job_id: jobId,
+    run_id: runId,
+    receipt_canonical_sha256: receipt,
+    series_sha256: sealed,
+    rows: rows as TimedEquityRow[],
+    months: months as TimedEquityMonth[],
+  };
+}
+
+function readComparisonConditions(raw: unknown): RevisionComparisonConditions | null {
+  const obj = readObject(raw);
+  if (obj === null) {
+    return null;
+  }
+  const texts = [obj.venue, obj.pair, obj.tf, obj.engine_version];
+  const whole = [obj.fee_bps, obj.slippage_bps, obj.first_bar_ms, obj.last_bar_ms, obj.bar_count].map(readWhole);
+  const bounds = [obj.from_ms, obj.to_ms, obj.holdout_from_ms, obj.holdout_to_ms].map(readNullableWhole);
+  if (
+    !texts.every((text) => typeof text === "string" && text !== "") ||
+    typeof obj.data_manifest_sha256 !== "string" ||
+    !SHA256_HEX.test(obj.data_manifest_sha256) ||
+    whole.some((value) => value === undefined || value < 0) ||
+    bounds.some((value) => value === undefined) ||
+    Math.abs(obj.first_bar_ms as number) > MAX_DATE_MS ||
+    Math.abs(obj.last_bar_ms as number) > MAX_DATE_MS ||
+    (obj.bar_count as number) === 0 ||
+    typeof obj.slippage_mult !== "string" ||
+    !DECIMAL_TEXT.test(obj.slippage_mult) ||
+    typeof obj.starting_cash !== "string" ||
+    !DECIMAL_TEXT.test(obj.starting_cash)
+  ) {
+    return null;
+  }
+  return obj as RevisionComparisonConditions;
+}
+
+// A revision's saved time as its record states it, to the second in UTC.
+const SAVED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+/** A listed difference: a path, and both values (text or `null`) or neither. */
+function isComparisonDifference(raw: unknown): boolean {
+  const obj = readObject(raw);
+  if (obj === null || typeof obj.path !== "string" || obj.path === "") {
+    return false;
+  }
+  return (
+    (!("value" in obj) && !("this_result" in obj)) ||
+    [obj.value, obj.this_result].every((text) => text === null || typeof text === "string")
+  );
+}
+
+function readComparisonColumn(raw: unknown): RevisionComparisonColumn | null {
+  const obj = readObject(raw);
+  if (
+    obj === null ||
+    typeof obj.job_id !== "string" ||
+    obj.job_id === "" ||
+    ![obj.revision_id, obj.run_id, obj.receipt_canonical_sha256].every(
+      (digest) => typeof digest === "string" && SHA256_HEX.test(digest),
+    ) ||
+    !(obj.saved_at === null || (typeof obj.saved_at === "string" && SAVED_AT.test(obj.saved_at))) ||
+    ![obj.total_return_pct, obj.max_drawdown_pct, obj.exposure_pct].every(
+      (figure) => typeof figure === "string" && DECIMAL_TEXT.test(figure),
+    ) ||
+    readWhole(obj.trade_count) === undefined ||
+    (obj.trade_count as number) < 0 ||
+    !Array.isArray(obj.differences) ||
+    !obj.differences.every(isComparisonDifference) ||
+    readWhole(obj.differences_unlisted) === undefined ||
+    (obj.differences_unlisted as number) < 0
+  ) {
+    return null;
+  }
+  return obj as RevisionComparisonColumn;
+}
+
+/**
+ * Validate a revision comparison body (V-09) for `jobId`. Anything missing,
+ * wrong-typed, naming another job, or with the open result not first or a
+ * revision twice reads `null`: no column is shown rather than a guessed one.
+ */
+export function readRevisionComparison(raw: unknown, jobId: string): RevisionComparison | null {
+  const obj = readObject(raw);
+  if (
+    obj === null ||
+    obj.schema_version !== "1" ||
+    obj.basis !== "backtest" ||
+    obj.job_id !== jobId ||
+    typeof obj.strategy_id !== "string" ||
+    obj.strategy_id === "" ||
+    !Array.isArray(obj.columns) ||
+    !Array.isArray(obj.left_out) ||
+    readWhole(obj.unlisted) === undefined ||
+    (obj.unlisted as number) < 0
+  ) {
+    return null;
+  }
+  const conditions = readComparisonConditions(obj.conditions);
+  const columns = (obj.columns as unknown[]).map(readComparisonColumn);
+  const leftOut = (obj.left_out as unknown[]).map((item) => {
+    const entry = readObject(item);
+    return entry !== null &&
+      [entry.revision_id, entry.job_id, entry.reason].every((text) => typeof text === "string" && text !== "")
+      ? (entry as RevisionComparisonLeftOut)
+      : null;
+  });
+  if (
+    conditions === null ||
+    columns.length === 0 ||
+    columns.some((column) => column === null) ||
+    columns[0]?.job_id !== jobId ||
+    new Set(columns.map((column) => column?.revision_id)).size !== columns.length ||
+    leftOut.some((entry) => entry === null)
+  ) {
+    return null;
+  }
+  return {
+    job_id: jobId,
+    strategy_id: obj.strategy_id,
+    conditions,
+    columns: columns as RevisionComparisonColumn[],
+    left_out: leftOut as RevisionComparisonLeftOut[],
+    unlisted: obj.unlisted as number,
+  };
+}
+
 function readMeanInterval(raw: unknown): ResearchMeanInterval | null | undefined {
   if (raw === null) {
     return null;
@@ -2583,10 +3346,6 @@ async function postJson(url: string, body: unknown): Promise<unknown> {
 
 const READ_DEADLINE_MS = 10000;
 
-function readTimeoutError(): Error {
-  return new Error(`read timed out after ${READ_DEADLINE_MS}ms`);
-}
-
 /** The `code` of an error body, or `null` when it names none or is not JSON. */
 async function readErrorCode(response: Response, deadline: Promise<never>): Promise<string | null> {
   try {
@@ -2607,18 +3366,69 @@ function scoredModels<T>(result: T | null, raw: unknown): T | null {
   return { ...result, fill_models: rows.map((row) => row?.model) };
 }
 
-async function getJson(url: string, models = false): Promise<unknown | null> {
+/**
+ * A portfolio's fill models. A separately funded study's rows go on its pools, one each, in order, and
+ * only on the pool whose run id the row names; a pool without its row reads as unknown.
+ */
+function portfolioModels(portfolio: ResearchPortfolio | null, raw: unknown): ResearchPortfolio | null {
+  if (!portfolio?.pools) {
+    return scoredModels(portfolio, raw);
+  }
+  const rows = (raw as { fill_models?: unknown } | null)?.fill_models;
+  const bound = Array.isArray(rows) && rows.length === portfolio.pools.length ? rows : [];
+  return {
+    ...portfolio,
+    pools: portfolio.pools.map((pool, index) => {
+      const row: unknown = bound[index];
+      return isRecord(row) && row.run_id === pool.run_id ? { ...pool, fill_models: [row.model] } : pool;
+    }),
+  };
+}
+
+/**
+ * Runs `read` against a deadline of `ms`: when it passes, the fetch is
+ * aborted and the read rejects with "read timed out after <ms>ms". `read`
+ * races each await against `deadline`. `signal`, when given, drops the read
+ * early (its fetch is aborted).
+ */
+async function readWithin<T>(
+  ms: number,
+  signal: AbortSignal | undefined,
+  read: (fetchSignal: AbortSignal, deadline: Promise<never>) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
+  const drop = (): void => controller.abort();
+  if (signal?.aborted) {
+    drop();
+  }
+  signal?.addEventListener("abort", drop, { once: true });
+  const timedOut = (): Error => new Error(`read timed out after ${ms}ms`);
   let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       expired = true;
-      reject(readTimeoutError());
+      reject(timedOut());
       controller.abort();
-    }, READ_DEADLINE_MS);
+    }, ms);
   });
   try {
+    return await read(controller.signal, deadline);
+  } catch (err) {
+    if (expired) {
+      throw timedOut();
+    }
+    throw err;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    signal?.removeEventListener("abort", drop);
+  }
+}
+
+async function getJson(url: string, models = false): Promise<unknown | null> {
+  return readWithin(READ_DEADLINE_MS, undefined, async (signal, deadline) => {
     const response = (await Promise.race([
       fetch(url, {
         method: "GET",
@@ -2627,7 +3437,7 @@ async function getJson(url: string, models = false): Promise<unknown | null> {
           "X-Krellbot-CSRF": getCsrf(),
           ...(models ? { "X-Krellbot-Fill-Models": "1" } : {}),
         },
-        signal: controller.signal,
+        signal,
       }),
       deadline,
     ])) as Response;
@@ -2640,16 +3450,85 @@ async function getJson(url: string, models = false): Promise<unknown | null> {
       throw new ResearchReadFailed(response.status, code);
     }
     return (await Promise.race([response.json(), deadline])) as unknown;
-  } catch (err) {
-    if (expired) {
-      throw readTimeoutError();
+  });
+}
+
+// A per-bar equity read waits its turn behind any other (ADR 0814) and is
+// about 9.8 MB at 100,000 bars and 94 MB at the 1,000,000-bar cap, so it
+// gets longer than the other reads' deadline.
+const EQUITY_READ_DEADLINE_MS = 60000;
+
+/**
+ * `GET /api/v1/jobs/{id}/equity`. A 404 says why there is no series, from
+ * its body's code; `signal` drops a read that is no longer wanted. Any other
+ * error status throws `ResearchReadFailed`, as `getJson` does.
+ */
+async function getTimedEquity(jobId: string, signal?: AbortSignal): Promise<TimedEquityRead> {
+  return readWithin(EQUITY_READ_DEADLINE_MS, signal, async (fetchSignal, deadline) => {
+    const response = (await Promise.race([
+      fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/equity`, {
+        method: "GET",
+        credentials: "include",
+        headers: { "X-Krellbot-CSRF": getCsrf() },
+        signal: fetchSignal,
+      }),
+      deadline,
+    ])) as Response;
+    if (response.status === 404) {
+      const code = await readErrorCode(response, deadline);
+      if (code === "equity_unreadable") return { status: "unreadable" };
+      if (code === "not_found") return { status: "missing" };
+      return { status: "unavailable" };
     }
-    throw err;
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
+    if (!response.ok) {
+      throw new ResearchReadFailed(response.status, null);
     }
-  }
+    const equity = readTimedEquity(await Promise.race([response.json(), deadline]), jobId);
+    return equity === null ? { status: "unreadable" } : { status: "loaded", equity };
+  });
+}
+
+// A comparison checks at most eight stored runs, comparing their bar times and
+// reading each one's saved revision, saved time and costs record. Eight runs
+// of 1,000,000 bars each took 0.46 s on a shared four-processor machine
+// (docs/research-visuals.md). The server answers a second comparison at once
+// with 429 rather than queue it, so a read never waits behind another.
+const COMPARISON_READ_DEADLINE_MS = 30000;
+
+/**
+ * `GET /api/v1/jobs/{id}/revision-comparison` (V-09). A 409 says why the
+ * result cannot be compared, a 429 that another comparison is running;
+ * `signal` drops a read that is no longer wanted. Any other error status
+ * throws `ResearchReadFailed`, as `getJson` does.
+ */
+async function getRevisionComparison(jobId: string, signal?: AbortSignal): Promise<RevisionComparisonRead> {
+  return readWithin(COMPARISON_READ_DEADLINE_MS, signal, async (fetchSignal, deadline) => {
+    const response = (await Promise.race([
+      fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/revision-comparison`, {
+        method: "GET",
+        credentials: "include",
+        headers: { "X-Krellbot-CSRF": getCsrf() },
+        signal: fetchSignal,
+      }),
+      deadline,
+    ])) as Response;
+    if (response.status === 404) {
+      return { status: "missing" };
+    }
+    if (response.status === 429) {
+      return { status: "busy" };
+    }
+    if (response.status === 409) {
+      const body = readObject(await Promise.race([response.json(), deadline]).catch(() => null));
+      const reason = body?.code === "comparison_unavailable" ? body.reason : null;
+      return typeof reason === "string" && reason !== "" ? { status: "refused", reason } : { status: "unreadable" };
+    }
+    if (!response.ok) {
+      throw new ResearchReadFailed(response.status, null);
+    }
+    const comparison = readRevisionComparison(await Promise.race([response.json(), deadline]), jobId);
+    return comparison === null ? { status: "unreadable" } : { status: "loaded", comparison };
+  });
 }
 
 export function createHttpClient(): ResearchClient {
@@ -2771,6 +3650,8 @@ export function createHttpClient(): ResearchClient {
       );
       return readResearchRunIdentity(raw);
     },
+    getTimedEquity,
+    getRevisionComparison,
     async getAnalytics(jobId: string): Promise<ResearchAnalytics | null> {
       const raw = await getJson(
         `/api/v1/jobs/${encodeURIComponent(jobId)}/analytics`,
@@ -2831,6 +3712,7 @@ export function createHttpClient(): ResearchClient {
     },
     async submitSweep(request: SweepRunRequest): Promise<ResearchJobSummary> {
       const body = gridJobBody("research.sweep", request);
+      if (request.optimizer) body.optimizer = request.optimizer;
       if (request.costScenarios !== undefined && request.costScenarios.length > 0) {
         body.cost_scenarios = request.costScenarios.map((scenario) => ({
           fee_bps: scenario.feeBps,
@@ -2856,11 +3738,21 @@ export function createHttpClient(): ResearchClient {
       const body = gridJobBody("research.walk_forward", request);
       body.in_sample_bars = request.inSampleBars;
       body.out_of_sample_bars = request.outOfSampleBars;
-      if (typeof request.feeBps === "number") {
-        body.fee_bps = request.feeBps;
+      if (request.profile !== undefined) {
+        body.profile = request.profile;
       }
-      if (typeof request.slippageBps === "number") {
-        body.slippage_bps = request.slippageBps;
+      if (request.costScenarios !== undefined && request.costScenarios.length > 0) {
+        body.cost_scenarios = request.costScenarios.map((scenario) => ({
+          fee_bps: scenario.feeBps,
+          slippage_bps: scenario.slippageBps,
+        }));
+      } else {
+        if (typeof request.feeBps === "number") {
+          body.fee_bps = request.feeBps;
+        }
+        if (typeof request.slippageBps === "number") {
+          body.slippage_bps = request.slippageBps;
+        }
       }
       return await postRefusableJob(body, (code, message) => new WalkForwardRefused(code, message));
     },
@@ -2874,8 +3766,16 @@ export function createHttpClient(): ResearchClient {
       const body: Record<string, unknown> = {
         kind: "research.portfolio",
         correlation_id: "research-ui",
-        packs: request.packs.map((pack) => ({ revision_id: pack.revisionId, dataset_csv: pack.datasetPath })),
-        starting_capital: request.startingCapital,
+        ...(request.pools ? {
+          profile: "pools_v1",
+          pools: request.pools.map((pool) => ({
+            starting_capital: pool.startingCapital,
+            packs: pool.packs.map((pack) => ({ revision_id: pack.revisionId, dataset_csv: pack.datasetPath })),
+          })),
+        } : {
+          packs: request.packs.map((pack) => ({ revision_id: pack.revisionId, dataset_csv: pack.datasetPath })),
+          starting_capital: request.startingCapital,
+        }),
         from_ms: request.fromMs,
         to_ms: request.toMs,
       };
@@ -2891,7 +3791,7 @@ export function createHttpClient(): ResearchClient {
       const raw = await getJson(
         `/api/v1/jobs/${encodeURIComponent(jobId)}/portfolio`, true,
       );
-      return scoredModels(readResearchPortfolio(raw), raw);
+      return portfolioModels(readResearchPortfolio(raw), raw);
     },
     async getResultDownload(jobId: string): Promise<Response> {
       const response = await fetch(
@@ -2905,6 +3805,33 @@ export function createHttpClient(): ResearchClient {
         },
       );
       if (!response.ok) {
+        throw new Error(`download failed: ${response.status}`);
+      }
+      return response;
+    },
+    async getWindowDownload(jobId: string): Promise<Response> {
+      // Unbounded, like the canonical download beside it.
+      const response = await fetch(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/result/window/download`,
+        {
+          method: "GET",
+          credentials: "include",
+          headers: {
+            "X-Krellbot-CSRF": getCsrf(),
+          },
+        },
+      );
+      if (!response.ok) {
+        // The route refuses in the house error shape, in fixed words; a session gate's answer is not one.
+        let refusal: unknown = null;
+        try {
+          refusal = await response.json();
+        } catch {
+          refusal = null;
+        }
+        if (isRecord(refusal) && typeof refusal.code === "string" && typeof refusal.message === "string") {
+          throw new WindowExportRefused(refusal.code, refusal.message);
+        }
         throw new Error(`download failed: ${response.status}`);
       }
       return response;

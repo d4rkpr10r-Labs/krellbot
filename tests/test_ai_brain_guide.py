@@ -32,7 +32,7 @@ def test_tiers_follow_the_owner_decision_in_order():
     by_id = {t["id"]: t["providers"] for t in tiers}
     assert by_id["best"] == ["anthropic", "openai", "gemini", "xai"]
     assert by_id["good"] == ["deepseek", "mistral", "zai", "moonshot"]
-    assert set(by_id["depends"]) == {"openrouter", "custom_openai", "custom_anthropic"}
+    assert set(by_id["depends"]) == {"openrouter", "ollama", "custom_openai", "custom_anthropic"}
     assert tier_for("xai") == "best"
     assert tier_for("zai") == "good"
     assert tier_for("moonshot") == "good"
