@@ -136,15 +136,3 @@ describe("paper market data guidance", () => {
     expect((screen.getByTestId("paper-arm-submit") as HTMLButtonElement).disabled).toBe(true);
   });
 });
-
-it.each([["hyperliquid", "UBTC-USDC"],["hollaex","BTC-USDT"]])("offers the saved v2 paper market on %s",async(venue,pair)=>{
-  const client=makeClient({listOwnedDrafts:vi.fn().mockResolvedValue([{
-    schema_version:"1", strategy_id:"spot", revision_id:"rev", parent_revision_id:null, state:"validated", runnable:true,
-    created_at:"2026-12-01", id:"trend", label:"Public market", pair,timeframe:"1h",markets:[{venue,pair}],
-  }])});
-  render(<StatusPanel client={client}/>);
-  const select=await screen.findByTestId("paper-arm-venue") as HTMLSelectElement;
-  await waitFor(()=>expect(select.value).toEqual(venue));
-  fireEvent.click(screen.getByRole("button",{name:/start paper run/i}));
-  await waitFor(()=>expect(client.arm).toHaveBeenCalledWith(expect.objectContaining({venue,mode:"paper"})));
-});

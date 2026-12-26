@@ -11,9 +11,17 @@ from __future__ import annotations
 import json
 from importlib import resources
 
-from krellbot.pack.modes import MODE_IDS, MODE_KINDS, MODE_LABELS
+from krellbot.pack.modes import MODE_IDS, MODE_KINDS
 
 _MODES_PACKAGE = "krellbot.packs.modes"
+
+
+# Only change presentation. The original pack labels participate in its identity.
+_TEACHING_MODES = {
+    "dca": ("Buy and hold with a stop", "Buys while flat and holds without adding to the position."),
+    "grid": ("Range entry and exit", "Uses a single position between price bands. No order ladder."),
+    "rebalance": ("Moving average switch", "Trades one pair around its average. No basket allocation."),
+}
 
 
 class ModePackError(RuntimeError):
@@ -69,15 +77,13 @@ def list_mode_catalogue_rows() -> list[dict]:
     out: list[dict] = []
     for kind in available_mode_kinds():
         pack = load_mode_pack(kind)
-        label = str(pack.get("label") or MODE_LABELS[kind])
+        label, explanation = _TEACHING_MODES[kind]
         out.append(
             {
                 "id": str(pack["id"]),
                 "label": label,
                 "description": (
-                    f"Built-in {MODE_LABELS[kind]} trading mode. "
-                    "Preset pack shape; no profit or return claim. "
-                    "Not live market performance."
+                    f"{explanation} Preset pack shape; no profit or return claim. Not live market performance."
                 ),
                 "pack": pack,
             }

@@ -38,6 +38,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from krellbot.agent.actors import Actor
+from krellbot.application.strategy import _read_regular_file
 from krellbot.config import Config, find_armed, load_config
 from krellbot.paths import atomic_write
 
@@ -59,6 +60,9 @@ def snapshot_pack(home: Path, raw: bytes) -> Path:
     temp file unique to this call, so concurrent calls with the same bytes
     never share one. A snapshot that already holds exactly these bytes is
     never rewritten; one whose bytes no longer match its name is replaced.
+    An existing snapshot is read only as a regular file of at most
+    ``len(raw)`` bytes, so a named pipe or a larger file there never blocks
+    or loads: it is replaced too.
     """
     digest = hashlib.sha256(raw).hexdigest()
     directory = snapshot_dir(home)
@@ -66,11 +70,9 @@ def snapshot_pack(home: Path, raw: bytes) -> Path:
     if os.name != "nt":
         os.chmod(directory, 0o700)
     path = directory / f"{digest}.json"
-    try:
-        if hashlib.sha256(path.read_bytes()).hexdigest() == digest:
-            return path
-    except FileNotFoundError:
-        pass
+    existing = _read_regular_file(path, len(raw))
+    if existing is not None and hashlib.sha256(existing).hexdigest() == digest:
+        return path
     _write_unique_then_replace(path, raw)
     return path
 

@@ -1,5 +1,6 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { formatPrice } from "../src/components/format/decimalFormat";
 import { REPO_ROOT, createSharedCommandLog, spawnGuardedPython, venvPython } from "./journey-harness/spawn-layer";
 import { test, expect, type Page, type Response } from "@playwright/test";
 import {
@@ -172,6 +173,41 @@ test("100000-row inspection renders and scrolls", async ({ page, browser }, info
   if (bench) {
     guard.resultRouteRequests.length = 0;
     await inspect(page, guard, "warm", info.repeatEachIndex, browser.version());
+    const probes = process.env.KRELLBOT_HISTORY_PROBES;
+    if (probes) {
+      // This separate diagnostic begins after the standard pair is finished.
+      const scroll = page.getByTestId("research-trace-scroll");
+      const detail = page.getByTestId("research-bar-detail");
+      const displayed = detail.locator(".kbot-research__bar-close");
+      for (let index = 1000; index < 100000; index += 3300) {
+        const fields = rows[index].split(",");
+        const stamp = barLabel(index);
+        expect(fields[0]).toBe(stamp);
+        const expected = formatPrice(String(Number(fields[4])));
+        expect(expected).toBeTruthy();
+        await scroll.evaluate((node, row) => {
+          node.scrollTop = node.scrollHeight * row / 100000 - node.clientHeight / 2;
+        }, index);
+        const target = scroll.getByRole("button", { name: stamp, exact: true });
+        await expect(target).toBeVisible();
+        const mounted = await scroll.locator("button").count();
+        expect(mounted).toBeLessThan(500);
+        const begin = Date.now();
+        await target.click();
+        await expect(target).toHaveAttribute("aria-pressed", "true");
+        await expect(detail).toBeVisible();
+        await expect(detail).toHaveAttribute("data-bar-ts", stamp);
+        await expect(displayed).toHaveText("close: " + expected);
+        const detail_ms = Date.now() - begin;
+        appendFileSync(probes, JSON.stringify({
+          index, detail_ms, mounted, expected, bar_ts: await detail.getAttribute("data-bar-ts"),
+          close: (await displayed.innerText()).replace(/^close: /, ""),
+        }) + "\n");
+      }
+      expect(guard.errors).toEqual([]);
+      expect(guard.badResponses).toEqual([]);
+      expect(guard.resultRouteRequests).toHaveLength(1);
+    }
   }
 });
 
