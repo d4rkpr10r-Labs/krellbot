@@ -124,15 +124,6 @@ def _book(provider, run, now, trace=None):
 
 
 def _record_bid(home, run, market, book, stamp, side, trace=None):
-    mark = (home, run["provider"], run["market_id"], side)
-    # A listing can still say open after its close or before a postponed opening (ADR 1173). A bid counts only while
-    # this record's trading hours hold its read: a cached one read outside them is withdrawn, and a book read outside
-    # them holds no usable bid. The last bid read within them stays and ages out, as a closed market's does (ADR 0606).
-    # A check that cannot save the withdrawal records nothing either, so it waits for a busy mark lock only once.
-    if not _save_mark(global_loss.withdraw_mark, *mark, market.open_ts_ms, market.close_ts_ms):
-        return
-    if not market.open_ts_ms <= min(market.observed_at_ms, stamp) or stamp >= market.close_ts_ms:
-        return
     levels = book.executable("sell_" + side)
     native = getattr(book, side) if isinstance(book, OutcomeBooks) else book
     price = levels[0].price if levels and not native.crossed else None
@@ -142,23 +133,29 @@ def _record_bid(home, run, market, book, stamp, side, trace=None):
         coordinate = native.payout - price if run["provider"] == "kalshi" and side == "no" else price
         if not market.price_grid.check(coordinate).ok:
             price = None
-    _save_mark(global_loss.record_mark, *mark, price, stamp)
+    # A listing can still say open after its close or before a postponed opening (ADR 1173). A book read outside this
+    # record's trading hours never renews a price, but one without a usable bid still records an unknown price.
+    inside = market.open_ts_ms <= min(market.observed_at_ms, stamp) and stamp < market.close_ts_ms
+    if price is not None and not inside:
+        price = stamp = None
+    _save_mark(home, run, market, side, price, stamp)
 
 
-def _save_mark(write, home, *args):
-    """Save a mark. False when it could not be saved and no loss limit needs it."""
-    # Without a loss limit the mark only values the display, which then reads stale or unknown.
+def _save_mark(home, run, market, side, price=None, stamp=None):
+    """Save a bid read for ``side``. In the same lock hold, a cached bid read outside the market's hours is withdrawn.
+
+    Without a read (``stamp`` None) it only withdraws. Without a loss limit the mark only values the display, which
+    then reads stale or unknown.
+    """
+    hours = (market.open_ts_ms, market.close_ts_ms)
     try:
-        write(home, *args)
+        global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp, hours=hours)
     except OSError as exc:
         if global_loss.enabled(home):
             raise ValueError("paper_mark_unavailable") from exc
     except ValueError:
         if global_loss.enabled(home):
             raise
-    else:
-        return True
-    return False
 
 
 def _terms_error(market, *reads):
@@ -415,20 +412,26 @@ class PredictionRuns:
         if position["status"] != "no_position":
             status = position["status"]
             # A market record older than one this position already took may carry superseded hours (ADR 1173). Like
-            # any out-of-date read, it observes nothing and the last bid ages out.
-            if status == "open" and market.observed_at_ms >= position["observed_ms"]:
-                # A valuation read serves current value and the workstation limit, not this strategy.
-                # Its private trace checks the outcome token mapping and never enters the comparison.
-                check = {}
-                observe_market(check, market, native_ids)
-                try:
-                    current, stamp = _book(client, run, self.now, check)
-                except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
-                    # A failed, stale or malformed read observed nothing. The last bid stays and ages out.
-                    pass
-                else:
+            # any out-of-date read, it observes nothing and the last bid ages out. Only an open or pending holding
+            # takes its value from the bid.
+            if status in ("open", "pending") and market.observed_at_ms >= position["observed_ms"]:
+                read = None
+                if status == "open":
+                    # A valuation read serves current value and the workstation limit, not this strategy.
+                    # Its private trace checks the outcome token mapping and never enters the comparison.
+                    check = {}
+                    observe_market(check, market, native_ids)
+                    try:
+                        read = _book(client, run, self.now, check)
+                    except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
+                        pass  # A failed, stale or malformed read observed nothing.
+                if read is not None:
                     # A book that was read without a usable bid records an unknown price.
-                    _record_bid(self.home, run, market, current, stamp, position["leg"], check)
+                    _record_bid(self.home, run, market, *read, position["leg"], check)
+                else:
+                    # Whatever the listing says, a cached bid read outside this record's hours is withdrawn. One read
+                    # within them stays and ages out.
+                    _save_mark(self.home, run, market, position["leg"])
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",

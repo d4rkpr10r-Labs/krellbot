@@ -9,10 +9,10 @@ type Balance = { cash: string; fees: string };
 
 const UNAVAILABLE = "Example unavailable. The replay could not be verified.";
 const RECONNECT = "Reconnect to the workstation and try again.";
-const PLACES = 18;
+export const PLACES = 18;
 
 /** A plain decimal amount as an exact integer, so money is never checked in floating point. */
-function exact(value: unknown): bigint | null {
+export function exact(value: unknown): bigint | null {
   const match = typeof value === "string" ? /^(\d+)(?:\.(\d+))?$/.exec(value) : null;
   if (!match || (match[2] ?? "").length > PLACES) return null;
   return BigInt(match[1] + (match[2] ?? "").padEnd(PLACES, "0"));
@@ -55,8 +55,10 @@ export function WaitingCondition({provider, state, status, reason, expired, gate
       + `cannot confirm a fill. After ${seconds} seconds, the next check makes a new decision from fresh quotes.`}</p>;
 }
 
-export function EventWaitGuide() {
-  const [provider, setProvider] = useState<Provider>("kalshi");
+/** A setup passes its own venue: the guide then shows only that venue's example, with no choice of venue. */
+export function EventWaitGuide({ venue }: { venue?: Provider }) {
+  const [chosen, setProvider] = useState<Provider>("kalshi");
+  const provider = venue ?? chosen;
   const [phase, setPhase] = useState<Phase>("ready");
   const [balance, setBalance] = useState<Balance>();
   const [busy, setBusy] = useState(false);
@@ -109,15 +111,21 @@ export function EventWaitGuide() {
   }
 
   return <details className="market-wait-guide">
-    <summary>Why is the paper run waiting?</summary>
-    <p>Replay one of two made-up examples, not market data or results. It runs on this workstation.
-      No provider is contacted, and no saved run or paper balance changes.</p>
-    <label className="market-field">Example venue
-      <select disabled={busy} value={provider} onChange={e=>{reset();setProvider(e.target.value as Provider);}}>
-        <option value="kalshi">{PROVIDERS.kalshi}</option>
-        <option value="polymarket">{PROVIDERS.polymarket}</option>
-      </select>
-    </label>
+    {venue ? <>
+      <summary>Try a made-up {PROVIDERS[venue]} example first</summary>
+      <p>Replay a made-up {PROVIDERS[venue]} example, not market data or results. It runs on this workstation.
+        No provider is contacted, and no saved run, paper balance or field in this setup changes.</p>
+    </> : <>
+      <summary>Why is the paper run waiting?</summary>
+      <p>Replay one of two made-up examples, not market data or results. It runs on this workstation.
+        No provider is contacted, and no saved run or paper balance changes.</p>
+      <label className="market-field">Example venue
+        <select disabled={busy} value={provider} onChange={e=>{reset();setProvider(e.target.value as Provider);}}>
+          <option value="kalshi">{PROVIDERS.kalshi}</option>
+          <option value="polymarket">{PROVIDERS.polymarket}</option>
+        </select>
+      </label>
+    </>}
     <p>Start with 100 {unit}. The example estimates a 90% chance of YES and asks for 5 contracts at 0.50 each.</p>
     {phase === "ready" && <p>First, see what happens when the second check returns the original book.</p>}
     <div role="status">

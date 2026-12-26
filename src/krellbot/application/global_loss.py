@@ -70,43 +70,49 @@ def _mark_path(home, key):
     return home / "run" / "observed-marks-v1" / (digest + ".json")
 
 
-def record_mark(home, venue, market, side, price, stamp):
-    """Only validated book bids or closed spot candles enter this cache."""
+def record_mark(home, venue, market, side, price, stamp, *, hours=None):
+    """Only validated book bids or closed spot candles enter this cache.
+
+    An event bid comes with its market's trading hours, ``(opened, closed)`` with the close exclusive, and was read
+    within them (ADR 1173). In the same lock hold, a cached bid read outside them loses its price and keeps its time,
+    unless this read replaces it. With ``stamp`` None the call only withdraws, and takes the lock only to do so.
+    """
     key = [venue, market, side]
     path = _mark_path(home, key)
+    if stamp is None and not _cached_outside(path, key, hours):
+        return
     with home_file_lock(home, ".observed-marks.lock") as acquired:
         if not acquired:
             raise ValueError("mark_lock_busy")
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             old = json.loads(path.read_bytes())
-            if old["key"] == key and stamp < old["at_ms"] <= time.time_ns() // 1_000_000:
-                return
+            if stamp is None or (old["key"] == key and stamp < old["at_ms"] <= time.time_ns() // 1_000_000):
+                # The cached mark stays, unless it is a bid read outside the hours.
+                if not _outside(old, key, hours):
+                    return
+                price, stamp = None, old["at_ms"]
         except (FileNotFoundError, KeyError, ValueError, TypeError, RecursionError):
-            pass
+            if stamp is None:
+                return
         row = {"key": key, "price": None if price is None else format(price, "f"), "at_ms": stamp}
         atomic_write(path, json.dumps(row, sort_keys=True).encode(), mode=0o600)
 
 
-def withdraw_mark(home, venue, market, side, opened, closed):
-    """Withdraw a cached event bid read outside the trading hours from ``opened`` up to ``closed`` (ADR 1173).
+def _outside(row, key, hours):
+    """Whether a cached mark is a bid for ``key`` read outside the trading hours ``(opened, closed)``."""
+    if hours is None or row["key"] != key or row["price"] is None:
+        return False
+    stamp = row["at_ms"]
+    return type(stamp) is int and not hours[0] <= stamp < hours[1]
 
-    A bid read within them stays until it ages out. The withdrawn mark keeps its observation time, so only a newer
-    read replaces it, and its file keeps the one format every release reads as unknown.
-    """
-    key = [venue, market, side]
-    path = _mark_path(home, key)
-    with home_file_lock(home, ".observed-marks.lock") as acquired:
-        if not acquired:
-            raise ValueError("mark_lock_busy")
-        try:
-            row = json.loads(path.read_bytes())
-            stamp = row["at_ms"]
-            if row["key"] != key or row["price"] is None or type(stamp) is not int or opened <= stamp < closed:
-                return
-        except (FileNotFoundError, KeyError, ValueError, TypeError, RecursionError):
-            return  # Nothing cached, or nothing readable: it already reads unknown.
-        atomic_write(path, json.dumps({"key": key, "price": None, "at_ms": stamp}, sort_keys=True).encode(), mode=0o600)
+
+def _cached_outside(path, key, hours):
+    # Without the lock, as every reader: a mark that cannot be read already reads unknown, so none is withdrawn.
+    try:
+        return _outside(json.loads(path.read_bytes()), key, hours)
+    except (OSError, KeyError, ValueError, TypeError, RecursionError):
+        return False
 
 
 def read_mark(home, venue, market, side, *, now_ms, age):

@@ -676,6 +676,11 @@ Both steps send the bundled examples to the local replay route, which uses
 a temporary account. No provider is contacted. No saved run, schedule or
 paper balance changes.
 
+A contract's paper setup offers the example for that contract's venue only,
+above the setup fields: **Try a made-up Kalshi example first** or **Try a
+made-up Polymarket example first**. Try it before you enter a forecast or
+import a pack. It has no venue choice and changes no field in the setup.
+
 A waiting run card names the provider whose newer book it needs. It shows
 the estimated next check, or says the time is unknown. The estimate depends
 on the scheduler, busy providers and the run rotation.
@@ -692,6 +697,41 @@ If the freeze was engaged and released since the decision, the next check
 makes no entry, and a check after that can decide again. If the card
 cannot read the freeze status, it says it cannot tell whether the entry
 can fill.
+
+### Read a run's first fill
+
+Once a run fills, its card explains the first order that filled from that
+order's own paper receipt. Amounts are in USD on Kalshi and pUSD on
+Polymarket.
+
+- **First fill** gives the YES or NO contracts bought, with the size asked
+  for when fewer filled, their cost and fees, and how many seconds later
+  than the decision the venue stamped the book that filled them.
+- **Why it bought** gives the minimum edge after fees in the run's saved
+  strategy. While the check that filled the order is still the run's last
+  decision, it adds the decision's estimated edge. That decision can come
+  from an earlier check that kept it waiting. A later check replaces the
+  last decision, so the estimate no longer shows. The estimate is recorded
+  at 8 decimal places: when the minimum is 0 and the estimate rounds to 0,
+  the card leaves it out.
+- **Maximum loss** is the cost plus fees: what the purchase loses if its
+  side pays nothing.
+
+The gap between the decision and the book compares two clocks, so it is
+not a measured delay. The decision's time comes from this computer. The
+book's time comes from the venue: on Polymarket, the earlier of its two
+outcome books' timestamps; on Kalshi, the response's date, in whole
+seconds, or the time this computer received the response if that is
+earlier. A paper order fills only from a book stamped later than its
+decision.
+
+The card adds the receipt's fills exactly and never uses a later quote. If
+the sizes, fees, cash and times on the receipt do not agree, or it belongs
+to another run, the card reads **First fill · unknown** and shows no
+amounts. If another strategy revision made the order, as in some older
+runs, or the last decision contradicts the order or the minimum edge,
+**Why it bought** reads unknown. **Paper order receipts** still lists every saved amount.
+See [ADR 0818](adr/0818-first-paper-decision.md).
 
 ## Stress a replay with queue and latency assumptions
 

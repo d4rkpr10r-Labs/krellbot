@@ -20,24 +20,39 @@ hours: after an upgrade every held position would read unknown and freeze
 entries until a release. It would also end a closed market's last bid at the
 close, where ADR 0606 keeps it until it ages out.
 
-Saving no price whenever a book is read out of hours is simple, but a listing
-that lags its close would then freeze entries at the first check after it,
-while a market that reports itself closed keeps its last bid until it ages
-out.
+Saving an unknown price whenever a book is read out of hours is simple, but a
+listing that lags its close would then freeze entries at the first check
+after it, while a market that reports itself closed keeps its last bid until
+it ages out.
+
+Withdrawing a cached bid in its own lock hold, before the new read is saved,
+leaves a moment in which a loss check finds no price. That check engages a
+freeze that stays until a release (ADR 0604), though the new read prices the
+holding a moment later.
 
 ## Decision
 
 Check the hours where the run's tick saves a bid. A held or entry bid counts
 only while the market record of that check holds its read. That record and
-the book must be read at or after the opening and the book before the close,
-which is exclusive, as ADR 1164, 1167 and 1168 count reads.
+the book must be read at or after the opening, as ADR 1167 and 1168 count
+reads, and the book before the close, which is exclusive, as in ADR 1164.
+Polymarket's `endDate` is the close here, as it is for buys and replays
+(`past_close_time`), even while Polymarket still accepts orders.
 
-Each check first withdraws the cached bid of that market and side if its
-read time falls outside those hours. That covers a bid an earlier release
-saved after the close, and one that a later opening or an earlier close now
-leaves outside. The withdrawn mark keeps its time and has no price, so only a
-newer read replaces it. A book read outside the hours saves nothing. The last
-bid read within them stays until it ages out, as a closed market's does.
+A book read outside the hours never renews a price. The last bid read within
+them stays until it ages out, as a closed market's does. A read that finds no
+usable bid still records an unknown price, as ADR 0606 does for any book
+read: the venue then shows no bid to sell into.
+
+Every check of an open or pending holding with a current market record also
+withdraws the cached bid of that market and side if its read time falls
+outside the record's hours. It does so whatever the listing says and whether
+or not the book could be read. That covers a bid an earlier release saved
+after the close, and one that a later opening or an earlier close now leaves
+outside. The withdrawal comes after the book read, in the same lock hold that
+saves the read, so a loss check sees either the old mark or the new one. The
+withdrawn mark keeps its time and has no price. A read at that time or later
+replaces it.
 
 A market record older than one the position already took may carry
 superseded hours. The holding check observes nothing from it, as the ledger
@@ -47,10 +62,20 @@ already refuses such a record for a fill (`market_observation_superseded`).
 
 Mark files keep their one v1 format, and no file is added. Spot marks, status,
 exposure, loss checks, admission and the scheduler read marks as before,
-without a lock or a venue request. A withdrawal takes the mark lock like any
-mark write. With a loss limit, one that cannot be saved refuses the check, as
-before; without one, that check saves no bid either. Exits and settlement read
-no mark: a final still pays once, even under an entry freeze.
+without a lock or a venue request. A check takes the mark lock once to save
+its read, as before. A check with nothing to save takes it only to withdraw.
+With a loss limit, a withdrawal that cannot be saved refuses the check, as a
+failed mark write does. Exits and settlement read no mark: a final still pays
+once, even under an entry freeze.
+
+After the close, a Polymarket market that still accepts orders, or a listing
+that lags its close, is valued at the last bid read before the close until it
+ages out, or reads unknown once a read finds no usable bid. With a loss
+limit, the check that finds the holding stale or unknown freezes new entries.
+A release cannot authorize a purchase while that lasts (ADR 0604), so entries
+stay frozen until the holding settles, is closed, or is priced again by a read
+within its hours. A listing whose book empties at the close freezes entries at
+that check, up to the age limit before one that reports itself closed would.
 
 Runs on one market share its mark. If one run saves a bid under an older
 record while another applies a newer record with an earlier close, that bid
@@ -63,4 +88,5 @@ A home it wrote keeps such a bid until that check.
 ## Reversal
 
 Remove the hours check, the withdrawal and the record-age check from the
-run's tick. Stored marks need no migration.
+run's tick, and the hours argument from `record_mark`. Stored marks need no
+migration.
