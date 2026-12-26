@@ -54,6 +54,14 @@ Check the timestamp alongside the source. A stale snapshot or an empty side offe
 
 The normal unfiltered scheduler tick checks up to two prediction runs per invocation, starting with the least recently checked. You can also check a run from the workstation. An expired forecast must be replaced by a new run before opening new exposure.
 
+A run buys only from a market update and a book read at or after the market's opening time, for a contract that settles in its venue's own cash: USD on Kalshi, pUSD on Polymarket. A check that fails this shows **before open time** or **settlement unit mismatch** and buys nothing. A waiting decision is dropped when a later update names another unit or moves the opening past the reads behind it, or when its saved read times are damaged. That check shows **settlement unit mismatch**, **before open time** or **invalid observation time**. When an earlier refusal applies, such as a closed market or a stale book, the check shows that refusal's reason instead, and the decision is dropped all the same. The next check decides again from fresh reads. A decision that has already lapsed, after 60 seconds or a change of fees, is dropped without a refusal as before, and the same check decides again. When only the check's own update or book was read before the opening, the decision keeps waiting. These refusals reserve no cash and use no depth. The rule covers new buys only: a position the run already holds is still watched. See [ADR 1168](adr/1168-paper-execution-window.md).
+
+A Polymarket run keeps the condition and outcome-token pair of its first check whose book read confirms it: both outcome books read in that check carry the market's condition and token IDs. A listing that changes only its protocol version keeps the same pair. When a later check finds another condition or token pair, the run shows **market identity mismatch**. It buys nothing and drops a waiting decision, even if it holds nothing, because its forecast was checked against the earlier books. If it holds nothing, a new run of that market can trade the new listing. A position the run holds shows no current value and pays no result until the market lists its pair again, because the listing no longer describes what was bought. It is then valued again and paid once, even during an entry freeze. With a pUSD loss limit, entries freeze, and after each release the next check freezes them again. To trade before the pair returns, save the loss policy without its pUSD limit, then use **Operations → Release entry freeze**. Kalshi runs are not affected. See [ADR 0619](adr/0619-prediction-condition-binding.md).
+
+While one run holds a position in a Polymarket market, or has an order there that has not finished, another run whose check reads a different pair shows **market held by another run** and reads no book. A run that holds nothing never stops another run.
+
+A run started before this check takes its pair from the checks behind its orders or its waiting decision. A position bought with v1.0.0-beta.3 or earlier, which recorded no pair, keeps the first pair a later valuation read confirms. Until then it is valued and paid on whatever the market lists, and other runs of the market show **market held by another run**. When the records are missing, damaged or name two pairs, the run shows **market identity unverified**. Its position then shows no value and pays nothing until the records are restored.
+
 ## Read the timing estimate
 
 A quote’s age starts at its book observation. A run’s last check is when
@@ -107,7 +115,9 @@ An authenticated client can post the recording and
 `/api/v1/prediction-replay` with the workstation CSRF token. The handler
 recomputes the canonical revision and checks the instrument before simulation.
 Each event identifies its pack revision. A matching digest checks consistency
-only. It does not authenticate the sender.
+only. It does not authenticate the sender. While a forecast split is locked,
+a market it withholds is not replayed. See
+[Freeze a forecast evaluation](#freeze-a-forecast-evaluation).
 
 ## Share a strategy or replay observations
 
@@ -342,6 +352,8 @@ Once a registered forecast has recorded a reading that shows an outcome, no fore
 
 An open reading is still only the provider's claim. A result can be public while Polymarket still accepts orders, or shortly before Kalshi closes a market early. Polymarket readings are stamped when the reply arrives, so a proof can reflect a state older than its stamp.
 
+A Polymarket forecast is scored only on the condition and outcome-token pair it was first read under. It keeps the pair of the first reading, at or after registration, that an outcome check or a paper check records for it. A listing that changes only its protocol version keeps the same pair. Polymarket can list a market ID again with another condition, or with its outcome tokens the other way round. A reading of that listing never records an outcome and never counts as an open reading. It can still record that the market showed a result or was not open, which can only stop a forecast from being scored. The forecast stays pending until a reading of its own pair shows the result, and a forecast that never sees its pair again is never scored. A relisting before the first reading goes unnoticed, so check the outcome right after you register a research declaration. A pending forecast saved by an earlier build takes the pair of its next reading and keeps the proof it already has, whichever listing that came from. One whose outcome is already recorded keeps no pair and is read as before. Kalshi forecasts keep no pair. After a rollback, an earlier build ignores the pairs and records an outcome from whatever the market lists. If a kept pair cannot be read, an outcome check of its contract answers 503 `forecasts_unavailable` and records nothing, and a split is refused with `holdout_unavailable`. See [ADR 0913](adr/0913-forecast-condition-binding.md).
+
 ### Estimate a forecast from past outcomes
 
 Krellbot can work out a forecast from counts you type. In **Forecast evaluation** in Markets, while the split is unlocked, open **Estimate a forecast from past outcomes**. For one Kalshi or Polymarket contract, enter how many comparable cases have resolved, how many of them resolved YES, where those counts come from, the time the counts are as of and when the estimate expires, both in UTC. **Review estimate** shows every value that would be registered: the contract, the resolution horizon, the YES probability, the method, the input version, your source and both times. It also shows both times in your browser's time zone, so a local time entered as UTC is visible before anything is registered. **Register forecast** registers exactly those values. **Cancel** registers nothing.
@@ -360,7 +372,9 @@ While the split is locked, GET `/api/v1/prediction-forecasts` shows each record 
 
 Keep the digest. Submitting `{"reveal":"<digest>"}` to this route opens that exact test set permanently. This ends fitting against the locked study. Reopening a reveal returns the same snapshot. New declarations, readings and policy edits cannot change the locked set. The reveal returns the outcomes sealed at the lock, even if a later reading disputes one in the registry, so compare the two before scoring. A damaged holdout record refuses the split with `holdout_unavailable`. If another write holds the local store, the route answers `holdout_busy` and changes nothing. Try again shortly.
 
-The lock hides results only in the forecast list and the forecast scores:
+While the split is locked, a withheld market is not replayed. A market is withheld when the forecast list withholds its forecast, or when an event that any observation in the recording names joins a withheld forecast's group, through the same events and family links as for watch export. This covers the replay route, the streamed import, a comparison with a saved paper run and its `rerun_index`, and making or verifying a prediction experiment draft. Discovery offers no trial of such a market. The replay routes answer 409 `forecast_withheld`, or 503 `forecasts_unavailable` while the forecast records, the holdout or a family link cannot be read, in the same words as watch export. The refusal comes before the replay runs, so it is the same whatever the result. A recording and its digest saved before the lock cannot bypass it. A paper run on that market still ticks, settles and shows its decisions. With no locked split, or once it is revealed, a replay gives the same answer as before, byte for byte. See [ADR 0829](adr/0829-replay-withheld-markets.md).
+
+Apart from those refusals, watch export and the frozen study, the lock hides results only in the forecast list and the forecast scores:
 
 - A market page and the `prediction_market` read in Krell or MCP still show the provider's status, such as finalized. The page's book and trade history can show the result. A paper run shows the settlement it pays.
 - A `registered: false` reply to a new horizon can show that its contract has a recorded outcome. Whether a record appears in training can show that a related later forecast has one. Neither shows which outcome. A refused split can show that no later forecast was scorable.
@@ -396,7 +410,7 @@ Each row has the fields of a forecast declaration: provider, market_id, horizon,
 
 Each forecast can appear once. Every horizon of one contract must give the same event, family, close, result and outcome time.
 
-A reading gives a midpoint only if it passes the checks a frozen split makes on its reading. It must come at or before `as_of_ms`, and before `declared_ms` and the close. Its market and book must be no more than a minute old at `declared_ms`. The market must be open and tradable, the event must match, and the book must have both sides, no crossing and prices on the market's grid. Its `source` must be the provider's public data label, such as `Kalshi public data`. A reading that does not qualify leaves the forecast unmatched. A reading that cannot be read refuses the whole document, and so does a Polymarket reading whose outcome tokens are not valid.
+A reading gives a midpoint only if it passes the checks a frozen split makes on its reading. It must come at or before `as_of_ms`, and before `declared_ms` and the close. Its market and book must be no more than a minute old at `declared_ms`, and neither may be read before the market's opening time. The market must be open and tradable and settle in the venue's own unit, the event must match, and the book must have both sides, no crossing and prices on the market's grid. Its `source` must be the provider's public data label, such as `Kalshi public data`. A reading that does not qualify leaves the forecast unmatched. A reading that cannot be read refuses the whole document, and so does a Polymarket reading whose outcome tokens are not valid.
 
 This is weaker than a frozen split. The lock takes the latest reading in the capture archive, and if that one fails, the forecast stays unmatched. Here you choose the reading, so any reading from the minute before `declared_ms` that passes gives a midpoint. Nothing checks where a reading came from. Its prices, capture times and source label are as the document gives them. A Fixture reading relabelled as public data, or a book typed in by hand, gives a midpoint and a `difference` that look real.
 
@@ -421,11 +435,11 @@ While the split is locked, you get scores for the training forecasts only. `coun
 
 The Brier score is the mean squared error of the YES probability, with 1 for YES and 0 for NO. Lower means smaller errors. Each horizon of a contract is a separate forecast. The registry keeps the first forecast for each horizon and refuses later ones, so a forecast cannot be revised. No fill, order, balance or profit enters any score.
 
-The lock saves a market midpoint with each training and test forecast. It is the middle of the best YES bid and ask in the last reading the workstation captured before the forecast. That reading must come at or before the forecast's `as_of_ms`, and before its registration and the market's close. Its market and book must be no more than a minute old at registration. The market must be open and tradable, and the book must have both sides, no crossing and prices on the market's grid. A Polymarket reading must keep valid outcome tokens. Only public provider data counts, never fixture data. Capture times come from this computer's clock. If it steps back after a forecast is registered, a capture taken later can carry an earlier time and be saved as that forecast's midpoint.
+The lock saves a market midpoint with each training and test forecast. It is the middle of the best YES bid and ask in the last reading the workstation captured before the forecast. That reading must come at or before the forecast's `as_of_ms`, and before its registration and the market's close. Its market and book must be no more than a minute old at registration, and neither may be read before the market's opening time, as in a replay. A read exactly at the opening counts. The market must be open and tradable and settle in the venue's own unit (USD on Kalshi, pUSD on Polymarket), and the book must have both sides, no crossing and prices on the market's grid. A Polymarket reading must keep valid outcome tokens and, for a forecast that keeps a pair, be of that pair in either protocol version. Only public provider data counts, never fixture data. Capture times come from this computer's clock. If it steps back after a forecast is registered, a capture taken later can carry an earlier time and be saved as that forecast's midpoint.
 
 If the last reading failed, does not qualify or cannot be read, the forecast has no midpoint. An earlier reading never takes its place. A reading that only came late still counts.
 
-The midpoint, spread, capture time and SHA-256 of the reading are saved in the locked split. Later captures, edits or a removed archive cannot change a score. Without an archive every forecast is unmatched. If the archive exists but cannot be read, the lock answers 503 `capture_unavailable` and locks nothing. If another connection holds the archive, the lock answers 409 `capture_busy` at once and locks nothing. Try again shortly. Do not move the archive to get past it, because the lock would then save no midpoints. If a crash left an archive write unfinished, the lock answers 409 `capture_interrupted` and locks nothing. The lock only reads the archive, so it cannot clear that write. The next capture pass clears it, and then the lock can go ahead. The lock reads the archive in one snapshot. A capture pass waits up to five seconds to save, so a very long lock read can make one capture pass fail. A split locked before midpoints were saved stays readable, with every forecast unmatched.
+The midpoint, spread, capture time and SHA-256 of the reading are saved in the locked split. Later captures, edits or a removed archive cannot change a score. Without an archive every forecast is unmatched. If the archive exists but cannot be read, the lock answers 503 `capture_unavailable` and locks nothing. If another connection holds the archive, the lock answers 409 `capture_busy` at once and locks nothing. Try again shortly. Do not move the archive to get past it, because the lock would then save no midpoints. If a crash left an archive write unfinished, the lock answers 409 `capture_interrupted` and locks nothing. The lock only reads the archive, so it cannot clear that write. The next capture pass clears it, and then the lock can go ahead. The lock reads the archive in one snapshot. A capture pass waits up to five seconds to save, so a very long lock read can make one capture pass fail. A split locked before midpoints were saved stays readable, with every forecast unmatched. A split keeps the midpoints it saved, so one locked before a build checked the opening time and unit keeps a midpoint from a reading that fails those checks today. The capture archive, while it keeps that reading, can find it by the saved SHA-256, but nothing rechecks the midpoint.
 
 Paired scores use only forecasts with a midpoint. `difference` is the midpoint's Brier score minus the forecast's, on those forecasts. It is the mean of each forecast's difference, rounded once. A positive difference says the forecasts had smaller errors on this sample. It does not show an edge. Unmatched forecasts count only in the overall score. Always check `paired` and `unmatched`.
 
@@ -552,7 +566,11 @@ same refusal.
 A paper position reads **unresolved** with `future_settlement` when the
 provider reports a final settled more than five seconds after its own
 observation. It reads `open_with_outcome` when an open contract reports a
-result, a settlement value, even zero, or a settlement time. A position
+result, a settlement value, even zero, or a settlement time. It reads
+`settlement_unit_mismatch` when a final names a unit other than its venue's
+own: USD on Kalshi, pUSD on Polymarket. Only a final must name that unit. A
+non-final read in another unit is not a contradiction. Nothing is
+converted. See [ADR 1174](adr/1174-paper-settlement-unit.md). A position
 already unresolved for another reason keeps that reason. Cash, inventory
 and any earlier payout stay unchanged. While the position is unresolved,
 its strategy buys nothing.
@@ -562,10 +580,11 @@ again leaves the position unresolved. If the position was never settled and
 only such reads left it unresolved, the first newer non-final read without
 a contradiction gives it that read's ordinary state: open while the
 contract is open, otherwise pending. A pending position waits for the
-final. Only a final pays, once, even under an entry freeze, and only if it
-was read no more than five seconds before any settlement time it reports. A
-position settled before, even at a zero payout, or unresolved for another
-reason, stays unresolved until a final.
+final. Only a final in the venue's unit pays, once, even under an entry
+freeze, and only if it was read no more than five seconds before any
+settlement time it reports. A position settled before, even at a zero
+payout, or unresolved for another reason, stays unresolved until such a
+final.
 
 With a paper loss limit set, an unresolved position has no value, so the
 check that reads it freezes every new entry on the workstation, as for any
@@ -669,6 +688,11 @@ Both steps send the bundled examples to the local replay route, which uses
 a temporary account. No provider is contacted. No saved run, schedule or
 paper balance changes.
 
+A contract's paper setup offers the example for that contract's venue only,
+above the setup fields: **Try a made-up Kalshi example first** or **Try a
+made-up Polymarket example first**. Try it before you enter a forecast or
+import a pack. It has no venue choice and changes no field in the setup.
+
 A waiting run card names the provider whose newer book it needs. It shows
 the estimated next check, or says the time is unknown. The estimate depends
 on the scheduler, busy providers and the run rotation.
@@ -685,6 +709,41 @@ If the freeze was engaged and released since the decision, the next check
 makes no entry, and a check after that can decide again. If the card
 cannot read the freeze status, it says it cannot tell whether the entry
 can fill.
+
+### Read a run's first fill
+
+Once a run fills, its card explains the first order that filled from that
+order's own paper receipt. Amounts are in USD on Kalshi and pUSD on
+Polymarket.
+
+- **First fill** gives the YES or NO contracts bought, with the size asked
+  for when fewer filled, their cost and fees, and how many seconds later
+  than the decision the venue stamped the book that filled them.
+- **Why it bought** gives the minimum edge after fees in the run's saved
+  strategy. While the check that filled the order is still the run's last
+  decision, it adds the decision's estimated edge. That decision can come
+  from an earlier check that kept it waiting. A later check replaces the
+  last decision, so the estimate no longer shows. The estimate is recorded
+  at 8 decimal places: when the minimum is 0 and the estimate rounds to 0,
+  the card leaves it out.
+- **Maximum loss** is the cost plus fees: what the purchase loses if its
+  side pays nothing.
+
+The gap between the decision and the book compares two clocks, so it is
+not a measured delay. The decision's time comes from this computer. The
+book's time comes from the venue: on Polymarket, the earlier of its two
+outcome books' timestamps; on Kalshi, the response's date, in whole
+seconds, or the time this computer received the response if that is
+earlier. A paper order fills only from a book stamped later than its
+decision.
+
+The card adds the receipt's fills exactly and never uses a later quote. If
+the sizes, fees, cash and times on the receipt do not agree, or it belongs
+to another run, the card reads **First fill · unknown** and shows no
+amounts. If another strategy revision made the order, as in some older
+runs, or the last decision contradicts the order or the minimum edge,
+**Why it bought** reads unknown. **Paper order receipts** still lists every saved amount.
+See [ADR 0818](adr/0818-first-paper-decision.md).
 
 ## Stress a replay with queue and latency assumptions
 
@@ -763,7 +822,7 @@ body with an `error` object instead. It holds `code`, `message` and
 `status`, the status the request would have had. Read the body to the end
 and check for `error`, not only the status line. Refusals of the file
 itself come before the first byte of the response and keep their own
-status.
+status. So does a refusal by a locked forecast split.
 
 Each replay starts a fresh, temporary account and checks every observation
 in order, with the engine a paper run uses. Within one replay, that engine

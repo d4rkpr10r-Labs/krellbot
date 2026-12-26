@@ -195,13 +195,15 @@ def attempt(slot, tool, start, card):
     input("Press Enter at the first final answer or give-up, or at 10 minutes. ")
     elapsed_ms = max(1, (c09.clock() - began + 999_999) // 1_000_000)
     on_time = c09.confirm("Did the timer stop at that moment, not early by mistake?")
-    return {
+    graded = {
         "slot": slot,
         "tool": tool,
         "elapsed_ms": elapsed_ms if on_time else None,
         "unaided": c09.confirm("Unaided: no hint, no help and nothing pressed for them?"),
         "parts": [c09.confirm(f"Part {i} fully correct by the answer key?") for i in (1, 2, 3)],
     }
+    c09.clear_screen()
+    return graded
 
 
 def collect(code, folder):

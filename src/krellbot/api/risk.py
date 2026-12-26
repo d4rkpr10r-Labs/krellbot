@@ -7,11 +7,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from krellbot.api.predictions import _payload
+from krellbot.application.exposure import family_report as _report
 from krellbot.application.exposure import paper_exposure
 from krellbot.execution import family_risk
-from krellbot.execution.event_contracts import workstation_states
 from krellbot.storage.database import OperationalStore, StoreBusy, StoreError
-from krellbot.storage.read_only import read_sqlite_snapshot
 
 _NO_STORE = {"Cache-Control": "no-store"}
 
@@ -78,16 +77,6 @@ def register(app: FastAPI) -> None:
         except (TypeError, ValueError):
             return JSONResponse({"code": "invalid_family_limits"}, status_code=400, headers=_NO_STORE)
         return await run_in_threadpool(_family_response, state.home, payload)
-
-
-def _report(store):
-    """Read usage at a committed snapshot, outside the writer lock."""
-
-    def read(conn):
-        return family_risk.report(conn, workstation_states(store, conn))
-
-    result = read_sqlite_snapshot(store.path, read, missing=None)
-    return family_risk.report(None, ()) if result is None else result
 
 
 def _family_response(home, payload=None):

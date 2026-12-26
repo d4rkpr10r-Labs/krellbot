@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import time
@@ -12,7 +13,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
-from krellbot.application import global_loss, live_gate
+from krellbot.application import global_loss, live_gate, prediction_identity
 from krellbot.domain.event_contract import (
     LOCAL_PAPER,
     PRODUCTION,
@@ -25,6 +26,7 @@ from krellbot.domain.event_contract import (
 )
 from krellbot.domain.event_prices import EventContractBook
 from krellbot.domain.paper_actions import transition
+from krellbot.execution import family_risk
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
 from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
 from krellbot.predictions.comparison import observe_book, observe_market
@@ -132,15 +134,73 @@ def _record_bid(home, run, market, book, stamp, side, trace=None):
         coordinate = native.payout - price if run["provider"] == "kalshi" and side == "no" else price
         if not market.price_grid.check(coordinate).ok:
             price = None
-    # Without a loss limit the mark only values the display, which then reads stale or unknown.
+    # A listing can still say open outside its trading hours (ADR 1173). A book read outside them never renews a
+    # price, but one without a usable bid still records an unknown price.
+    opened, closed = _bid_hours(market)
+    if price is not None and not (opened <= min(market.observed_at_ms, stamp) and stamp < closed):
+        price = stamp = None
+    _save_mark(home, run, market, side, price, stamp)
+
+
+def _bid_hours(market):
+    """The trading hours a held or entry bid must be read in: from this record's opening up to its close (ADR 1173).
+
+    Kalshi's close is when trading ends, though its listing can still say open after it. Polymarket trades until it
+    stops accepting orders, which this record already says, so its ``endDate`` never ends a bid. Buys still stop there.
+    """
+    close = math.inf if market.id.provider == "polymarket" else market.close_ts_ms
+    return market.open_ts_ms, close
+
+
+def _save_mark(home, run, market, side, price=None, stamp=None):
+    """Save a bid read for ``side``. In the same lock hold, a cached bid read outside the market's hours is withdrawn.
+
+    Without a read (``stamp`` None) it only withdraws. Without a loss limit the mark only values the display, which
+    then reads stale or unknown.
+    """
     try:
-        global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp)
+        global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp, hours=_bid_hours(market))
     except OSError as exc:
         if global_loss.enabled(home):
             raise ValueError("paper_mark_unavailable") from exc
     except ValueError:
         if global_loss.enabled(home):
             raise
+
+
+def _terms_error(market, *reads):
+    """Why a new paper buy cannot rest on this market record and these read times, or None (ADR 1168).
+
+    The contract must settle in its venue's own unit, and every read must be taken at or after this
+    record's opening. A read exactly at the opening counts.
+    """
+    if market.payoff.currency != family_risk.UNITS[market.id.provider]:
+        return "settlement_unit_mismatch"
+    if any(type(read) is not int or read < 0 for read in reads):
+        return "invalid_observation_time"
+    if min(reads) < market.open_ts_ms:
+        return "before_open_time"
+    return None
+
+
+def _retained_error(market, signal):
+    """Why a decision kept from an earlier check cannot fill under this market record, or None (ADR 1168).
+
+    It must meet the same terms from the reads it was made from. A decision saved without a readable choice is
+    invalid market data, as before.
+    """
+    choice = signal.get("choice")
+    if not isinstance(choice, dict):
+        return "invalid_market_data"
+    return _terms_error(market, choice.get("market_observed_ms"), choice.get("decision_book_ms"))
+
+
+def _lapsed(signal, fees, fee_key, now):
+    """Whether a kept decision lapsed: the fee model or schedule changed, or it is older than MAX_AGE_MS."""
+    choice = signal.get("choice")
+    if isinstance(fees, FeeSchedule) and isinstance(choice, dict) and choice.get("fee_model") != fees.model_version:
+        return True
+    return signal["fee_schedule"] != fee_key or now() - signal["created_ms"] > MAX_AGE_MS
 
 
 class _RunBusy(ValueError):
@@ -354,26 +414,48 @@ class PredictionRuns:
         if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
             raise ValueError("stale_market")
         observe_market(trace, market, native_ids)
+        # A check acts only on a listing of the pair its run keeps (ADR 0619). A client that reads no token pair keeps
+        # none, and a run that keeps a pair needs one on every read.
+        if run["provider"] == "polymarket" and (native_ids is not None or "native_sha256" in run):
+            refused = prediction_identity.check(ledger, run, native_ids, self._save)
+            if refused:
+                # Its waiting decision goes, and each side it holds reads unknown, as under another outcome token.
+                run.pop("signal", None)
+                for held in ledger.snapshot(owner)["positions"]:
+                    if Decimal(held["quantity"]):
+                        prediction_identity.withdraw(self.home, run["market_id"], held["leg"], self.now())
+                return refused
         from krellbot.application.forecasts import note_market
 
-        # Best effort. Evidence that the event was undecided never changes this tick.
-        note_market(ledger.store, market, self.now())
+        # Best effort. Evidence that the event was undecided never changes this tick. It is evidence only for a
+        # forecast that keeps this read's pair (ADR 0913).
+        note_market(ledger.store, market, self.now(), native_ids)
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]
-            if status == "open":
-                # A valuation read serves current value and the workstation limit, not this strategy.
-                # Its private trace checks the outcome token mapping and never enters the comparison.
-                check = {}
-                observe_market(check, market, native_ids)
-                try:
-                    current, stamp = _book(client, run, self.now, check)
-                except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
-                    # A failed, stale or malformed read observed nothing. The last bid stays and ages out.
-                    pass
-                else:
+            # A market record older than one this position already took may carry superseded hours (ADR 1173). Like
+            # any out-of-date read, it observes nothing and the last bid ages out. Only an open or pending holding
+            # takes its value from the bid.
+            if status in ("open", "pending") and market.observed_at_ms >= position["observed_ms"]:
+                read = None
+                if status == "open":
+                    # A valuation read serves current value and the workstation limit, not this strategy.
+                    # Its private trace checks the outcome token mapping and never enters the comparison.
+                    check = {}
+                    observe_market(check, market, native_ids)
+                    try:
+                        read = _book(client, run, self.now, check)
+                    except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
+                        pass  # A failed, stale or malformed read observed nothing.
+                if read is not None:
+                    # A holding whose buying recorded no pair keeps the first one a valuation read confirms.
+                    prediction_identity.keep(ledger.store, run, check.get("native_sha256"), self._save)
                     # A book that was read without a usable bid records an unknown price.
-                    _record_bid(self.home, run, market, current, stamp, position["leg"], check)
+                    _record_bid(self.home, run, market, *read, position["leg"], check)
+                else:
+                    # Whatever the listing says, a cached bid read outside this record's hours is withdrawn. One read
+                    # within them stays and ages out.
+                    _save_mark(self.home, run, market, position["leg"])
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",
@@ -398,6 +480,12 @@ class PredictionRuns:
             # any read observed at or before this one, so it fills only on a strictly newer coherent
             # open read, as after any other run's non-open read.
             run.pop("signal", None)
+        retained = run.get("signal")
+        # A retained decision never fills once a record settles in another unit or opens after its reads. It is
+        # dropped now, so the first refusal that applies covers it, and refused below only if it had not lapsed.
+        dropped = _retained_error(market, retained) if retained else None
+        if dropped:
+            run.pop("signal")
         if not eligible.eligible:
             return {"status": "refused", "reason": eligible.reasons[0]}
         if problem:
@@ -413,16 +501,23 @@ class PredictionRuns:
         signal = run.get("signal")
         terms = fees.terms() if isinstance(fees, FeeSchedule) else asdict(fees)
         fee_key = {k: str(v) for k, v in terms.items()}
-        if isinstance(fees, FeeSchedule) and signal and signal["choice"].get("fee_model") != fees.model_version:
+        if signal and _lapsed(signal, fees, fee_key, self.now):
             run.pop("signal")
             signal = None
-        if signal and (signal["fee_schedule"] != fee_key or self.now() - signal["created_ms"] > MAX_AGE_MS):
-            run.pop("signal")
-            signal = None
+        if dropped and _lapsed(retained, fees, fee_key, self.now):
+            # A lapsed decision is dropped without a refusal, and this check decides again.
+            dropped = None
         book, stamp = _book(client, run, self.now, trace)
+        # The pair this read confirmed is kept before any decision or order it supports.
+        prediction_identity.keep(ledger.store, run, trace.get("native_sha256"), self._save)
         account = ledger.snapshot(owner)
         if account["orders"] and any(o["status"] in ("reserved", "needs_reconcile") for o in account["orders"]):
             return {"status": "refused", "reason": "previous_order_needs_reconciliation"}
+        # A new decision rests on this record and this book, and a retained one fills only from them. Neither may
+        # be read before the opening. A retained decision whose own reads count waits for later ones.
+        unusable = dropped or _terms_error(market, market.observed_at_ms, stamp)
+        if unusable:
+            return {"status": "refused", "reason": unusable}
         if signal is None:
             choice = decide(
                 run["pack"],

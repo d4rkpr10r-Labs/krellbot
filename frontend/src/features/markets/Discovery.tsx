@@ -21,6 +21,8 @@ const reasons = {
   not_open: "This contract is unavailable for new exposure.",
   depth_unknown: "A valid two-sided YES book is unavailable.",
   need_comparable_book: "Need another comparable book. Scan the same group again after 15 seconds.",
+  forecast_withheld: "The frozen forecast evaluation withholds this market until its test set is revealed, so it offers no trial.",
+  forecasts_unavailable: "The local forecast records could not be read, so no trial is offered. Open Forecast evaluation to check them.",
 };
 /** A watchlist read cannot be scanned again, so its rows wait for a capture or a scan from Browse contracts. */
 const WATCHED_NEED_BOOK = "Need another comparable book. Read the feed again after its next capture, or scan it in Browse contracts.";
