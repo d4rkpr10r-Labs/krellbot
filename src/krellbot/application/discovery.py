@@ -140,6 +140,7 @@ def _project(db, key, now, upto=_LAST):
         "change_points": None,
         "trial": None,
         "at_ms": None,
+        "market_observed_ms": None,
         "book_ms": None,
         "from_ms": None,
         "from_bid": None,
@@ -163,6 +164,7 @@ def _project(db, key, now, upto=_LAST):
     item.update(
         title=contract.title[:512] if contract.title else market,
         at_ms=frame.at_ms,
+        market_observed_ms=contract.observed_at_ms,
         open_ms=contract.open_ts_ms,
         close_ms=contract.close_ts_ms,
         source=current["source"],
@@ -265,7 +267,8 @@ def feed(home, now, *, items=None):
                 r["market_id"],
             )
         )
-    return {"version": 1, "now_ms": now, "items": rows}
+    # The screen ages each row against the same limit _fresh applies here and at the trial.
+    return {"version": 1, "now_ms": now, "max_age_ms": MAX_AGE_MS, "items": rows}
 
 
 def trial_key(body):

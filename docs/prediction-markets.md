@@ -15,6 +15,8 @@ you want to read saved information or request an update.
 ## Search across pages
 
 Type a question fragment, outcome, group or ID to preview the loaded page.
+For Polymarket, the preview and cross-page search both accept a market ID
+or a condition ID.
 Choose a category, series or event where available. You can also limit the
 list to contracts closing within an hour, a day or a week. Press Enter
 or choose **Search across pages** to apply the filters from the start

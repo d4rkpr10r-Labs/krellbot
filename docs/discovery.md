@@ -11,6 +11,8 @@ bookmark is not evidence of a new market.
 
 - `bid` and `ask` are the best YES bid and ask in the latest capture.
   `midpoint` is halfway between them. `at_ms` is the time of that capture.
+- `market_observed_ms` is when that capture's market record was read. It
+  can be older than the book (`book_ms`) and is null exactly when `at_ms` is.
 - `from_ms` is the time of the oldest capture in the window. `from_bid` and
   `from_ask` are the best YES bid and ask in that capture. All three stay null
   until the window holds two comparable captures.
@@ -36,8 +38,9 @@ unreadable watchlist answers 409 `watchlist_unreadable`. An unreadable
 archive answers 503 `discovery_unavailable`.
 
 The latest book and market must be no older than 60 seconds. Older
-evidence, or a capture dated after the local clock, reads as `stale`. A
-missing, crossed, repeated or off-grid book, a book read before the market
+evidence, or a capture dated after the local clock, reads as `stale`.
+Each feed and scan answer states this limit in milliseconds as `max_age_ms`.
+A missing, crossed, repeated or off-grid book, a book read before the market
 opened, changed rules or fee model, an invalid native token mapping or a gap
 breaks the comparison. The feed uses up to twelve consecutive captures and
 records the actual start and end. Check the timestamps before comparing two
@@ -107,7 +110,17 @@ rules.
 
 **Try on paper** runs the neutral scenario on the exact window shown. It
 starts no paper run and changes no order or balance. The button turns off
-once the latest book is over 60 seconds old or the contract has closed.
+once the latest book or market record is older than the feed's limit, 60
+seconds, or the contract has closed. The row says which and how to read
+again. A row with a match but no book ages the same way. A trial that is
+already running waits for the workstation's answer, and its row shows the
+expiry after that. The page counts from when it sent the read, by the
+computer's wall clock or its steady clock, whichever has run longer.
+Sleep, a slow answer or a clock set forward can turn the button off early.
+Nothing turns it back on without a new read. The page checks again when
+you click and when you return to a hidden tab. The workstation checks the
+evidence again when the trial starts.
+See [ADR 1161](adr/1161-discovery-evidence-age.md).
 Review the ordered decisions, fees and cash beside the decision digest.
 The result tests the engine on recorded books. It is not a forecast or
 market performance. If the evidence changed or expired, read the feed
