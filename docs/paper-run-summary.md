@@ -17,6 +17,21 @@ costs can make the eventual loss larger than the stop distance suggests.
 Repeated trades can consume the whole simulated balance. A daily loss
 limit pauses new buys.
 
+If the saved revision has entry protections, **What can block a trade**
+names each one with its length in bars, as a scheduled plan's review
+does: "Its cooldown (2 bars) and stop-loss guard (4 bars) can hold new
+buys after a closed trade." A lock holds new buys only, on the bar a
+trade closes and that many bars after it. Exits and the stop still sell.
+A cooldown follows every closed trade. A stop-loss guard, drawdown lock
+or low-profit lock holds when its condition is met over its recent
+trades, and every lock holds after a close whose result cannot be
+confirmed ([Pack format](pack-format.md)). Closed paper trades of this
+strategy on this market count, earlier runs included, so a run with none
+starts with no lock. Settings the review cannot read say so. The review
+shows the settings, not a lock in force: **Spot entry protections** in
+the [Paper risk dashboard](paper-risk-dashboard.md) shows the last check
+of each armed run.
+
 If the summary says **Unknown**, check the saved rules and venue. A
 file-only market needs a replay. A scheduled market still needs enough
 closed bars, available paper cash and permission to buy.
