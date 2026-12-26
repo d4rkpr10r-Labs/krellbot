@@ -40,7 +40,7 @@ def _categories(row: dict) -> dict[str, str]:
         evidence = dict.fromkeys(CATEGORIES, "unknown")
         if cls == "bar_missing":
             evidence["data"] = "different"
-        elif row["reason_code"] not in ("duplicate_ticks", "tick_unreadable"):
+        elif row["reason_code"] not in ("duplicate_ticks", "tick_unreadable", "run_identity_unknown"):
             evidence["data"] = "paired"
         return evidence
     evidence = {

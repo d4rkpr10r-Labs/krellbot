@@ -24,14 +24,16 @@ type Market = { venue: string; pair: string; pack: string };
 type Compared = {
   schema_version?: string; mode?: string; status?: string; venue?: string; pair?: string; pack_id?: string;
   replay?: { pack_sha256?: string; data_manifest_sha256?: string }; window?: unknown; bar_count?: unknown;
-  comparison?: { refusals?: unknown };
+  comparison?: { refusals?: unknown; run_sha256?: unknown };
 };
 // After a change the person made, what the next list does: take focus (a page it replaced) or say its range.
 type After = RefObject<"focus" | "say" | null>;
 
-/** What a comparison answer compares: its pack, data, window and bar count. Two answers on one evidence share it. */
-export const evidenceOf = (data: Compared) =>
-  JSON.stringify([data.replay?.pack_sha256, data.replay?.data_manifest_sha256, data.window, data.bar_count]);
+/** What a comparison answer compares: its run, pack, data, window and bar count. Two answers on one evidence share
+ * it. A strategy started again in the same second can match on all but the run. */
+export const evidenceOf = (data: Compared) => JSON.stringify([
+  data.comparison?.run_sha256, data.replay?.pack_sha256, data.replay?.data_manifest_sha256, data.window, data.bar_count,
+]);
 
 /** The fields a held query adds to a comparison read: none for every block from the first. */
 export function heldParams(query: HeldQuery): Record<string, string> {
