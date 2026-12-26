@@ -1240,6 +1240,8 @@ def tick(
             _keep_missing_copy(home, armed)
             pack, rules_held = tick_rules(home, armed)
             rules_missing = not pack
+            if rules_missing:
+                rules_held = RULES_UNAVAILABLE
             # Holds new entries only, for an arm the gate judges a run of an
             # installed paid pack (by its record, its file, or the content
             # loaded just above). Stops and exits never ask.
@@ -1265,7 +1267,8 @@ def tick(
 
             blocked = blocked or (armed.venue, armed.pair) in provenance_held
 
-            candles = [] if rules_missing else list(reader(venue, armed.pair) or [])
+            # A reader with trusted candles can still drive recorded stop repairs.
+            candles = list(reader(venue, armed.pair) or [])
             latest = candles[-1] if candles else None
             bar_ts = int(latest.ts_ms) if latest is not None else 0
             if armed.mode == "paper":
