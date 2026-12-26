@@ -100,7 +100,11 @@ observed difference and says an earlier difference cannot be ruled out.
 Choose a bar or page through the interval to investigate another
 decision. After a page change, focus moves to the bar it opens.
 
-- **Journal** shows the paper tick time, decision and recorded hold.
+- **Journal** shows the paper tick time and decision, then paper's hold
+  and the replay's hold on the bar, each with the rule its code stands
+  for, also on a bar that a different signal or position decides. When a
+  tick recorded several holds at once, it shows the first in a fixed
+  order, the kill switch first.
 - **Rule** reads the entry, exit and stop from the verified pack.
 - **Trigger** shows the replay candle and any recorded paper stop trigger.
 - **Fill** keeps the paper reference, wallet price and replay fill apart.
@@ -339,15 +343,17 @@ reset when **Why different?** closes.
 The list reads the holds the decision markers show, so a refusal marker
 and its block read the same code, rule and words. On a paged read the
 held bar's own reason says them too, but only for the side its
-classification names; the other side's hold is in its marker and its
-block. A block is a decision a side recorded as held: a paper tick's
-gate on an entry or exit it was due to send and did not, the replay
-taking no entry on the bar its stop filled or while one of the pack's
-entry protections held it, or a replay entry it could not fund. A
-missing fill with no recorded gate is not a block. Two holds on one bar
-are two blocks. Each bar counted as *A gate held the signal* has a
-block, and paper's own holds on bars where the runs already differ are
-listed too. Only this arm's paper ticks on this market are read.
+classification names; the other side's hold is in its marker, its
+block and the bar's **Journal** evidence. A block is a decision a side
+recorded as held: a paper tick's gate on an entry or exit it was due to
+send and did not, the replay taking no entry on the bar its stop
+filled or while one of the pack's entry protections held it, or a
+replay entry it could not fund. A missing fill with no recorded gate is
+not a block. Two holds on one bar are two blocks. Each bar counted as
+*A gate held the signal* has a block, and paper's own holds on bars
+where the runs already differ are listed too, and read in that bar's
+evidence beside the difference that decides it. Only this arm's paper
+ticks on this market are read.
 
 Every code this version of Krellbot can record as a hold has its own
 sentence. A test reads those codes from the engine's source, field by
@@ -418,7 +424,12 @@ its block's `code` and sentence, and on a paged read a held bar's
 `loss_limit_unavailable` no longer reads as the daily loss limit, and an
 unknown code no longer reads as its gate's reasons. The replay's holds
 say "the replay", since on this panel "backtest" names the linked
-research run. The newest-1,000 view is unchanged.
+research run. A bar's `gate.journaled` is the code its tick recorded
+only when the gate's field can record that code in this version, and
+`unknown` otherwise, on a paged read and in the newest-1,000 view, so
+text recorded where a code belongs never reaches an answer. Otherwise
+the newest-1,000 view is unchanged. See
+[ADR 0826](adr/0826-holds-beside-a-difference.md).
 
 ## Inspect scheduled buys
 

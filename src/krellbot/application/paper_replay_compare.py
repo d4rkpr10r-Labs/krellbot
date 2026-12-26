@@ -285,7 +285,8 @@ CODE_TEXT: dict[str, str] = {
     "minimum_not_met": "The buy or its protective stop was below the market's minimum size or value, so nothing was sent.",
     "insufficient_funds": "There was not enough cash for the order at its price and fee, so it was refused.",
     "order_minimum_not_met": "The venue said the order was below its minimum, so it was refused.",
-    "invalid_nonce": "The venue rejected the request number, so the order was refused. Check the computer clock.",
+    # Only Kraken's refusal records it. The clock is one possible cause, and the record keeps only the code.
+    "invalid_nonce": "The venue rejected the request number, so the order was refused. The record does not show why.",
     # The market's instrument rules.
     "metadata_unavailable": "The market's instrument rules were not available, so nothing was bought.",
     "metadata_stale": "The market's instrument rules were out of date, so nothing was bought.",
@@ -1270,6 +1271,20 @@ def _hold(source: str, signal: str, code: str, rule: str, known: bool = True) ->
     }
 
 
+def _shown(row: dict) -> dict:
+    """``row`` as the answer shows it: its gate names the code its tick journaled only when the gate's field can record
+    that code in this build, and ``unknown`` otherwise, as the bar's hold does.
+
+    ``_classify`` compares the journaled value itself, so an unknown code never agrees with the replay's rule. Any text
+    an older, newer or damaged record holds there stays in the journal and never reaches an answer.
+    """
+    gate = row["gate"]
+    field = _GATE_FIELDS.get(gate["code"]) if gate is not None else None
+    if field is not None and gate["journaled"] not in FIELD_CODES[field]:
+        gate["journaled"] = UNKNOWN
+    return row
+
+
 @dataclass(frozen=True)
 class _ArmedRules:
     """The armed pack's entry protections, and the digest a paper tick that checked exactly them recorded.
@@ -1723,7 +1738,7 @@ def project_replay_compare(
                 **supplement,
             }
         replay = replayed.get(bar_ts) if bar_ts in inside else None
-        row = _classify(bar_ts, paper, replay, tf_ms=tf_ms)
+        row = _shown(_classify(bar_ts, paper, replay, tf_ms=tf_ms))
         if page is not None and paper is not None:
             detail = paper.detail if paper.unreadable is None else {}
             gate = detail.get("reconcile_blocked")

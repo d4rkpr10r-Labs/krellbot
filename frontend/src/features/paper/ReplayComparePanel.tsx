@@ -3,7 +3,7 @@ import { plainTime } from "../../components/format/timeFormat";
 import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
-import { ALL_HELD, evidenceOf, heldParams, RefusalInspector, type Held } from "./RefusalInspector";
+import { ALL_HELD, evidenceOf, heldParams, reason, RefusalInspector, type Held } from "./RefusalInspector";
 import { RerunDecision, type ReplayReference } from "./RerunDecision";
 import { ScheduledDecisions } from "./ScheduledDecisions";
 import { SynchronizedModes, type BacktestBar, type BacktestLane } from "./SynchronizedModes";
@@ -88,6 +88,9 @@ function fillText(fill: Fill | null | undefined) {
 
 function Evidence({ bar, anchor, rules }: { bar: Bar; anchor: string; rules: Answer["comparison"]["rules"] }) {
   const { paper, replay, gate } = bar;
+  // The hold each side recorded on this bar, as its refusal markers read: also on a bar that a different signal
+  // or position decides, which names no gate. They say what the gate says, so it shows only without them.
+  const holds = bar.markers?.filter(marker => marker.kind === "refusal") ?? [];
   const explain = explainPack(JSON.stringify(rules), null);
   return <>
     <nav aria-label="Inspect evidence">{sections.map(part => <a key={part} href={"#" + anchor + part}>{part}</a>)}</nav>
@@ -98,7 +101,9 @@ function Evidence({ bar, anchor, rules }: { bar: Bar; anchor: string; rules: Ans
           {" "}· Action {paper.action ?? "unknown"}</p>
         <p>Reconciliation hold · {paper.reconcile_blocked == null ? "unknown" : paper.reconcile_blocked ? "yes" : "no"}</p>
       </> : <p>Journal tick unavailable.</p>}
-      {gate && <p>{gate.code.replaceAll("_", " ")} · {gate.text}</p>}
+      {holds.length ? holds.map((held, i) => <p key={i}>
+        {held.source === "paper" ? "Paper" : "Replay"} hold · {reason(held.action)} · {held.text ?? "Rule unknown."}
+      </p>) : gate && <p>{gate.code.replaceAll("_", " ")} · {gate.text}</p>}
     </section>
     <section id={anchor + "Rule"} tabIndex={-1}>
       <h5>Rule</h5>
