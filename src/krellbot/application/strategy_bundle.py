@@ -224,10 +224,11 @@ _REVISION_REASONS: dict[str, str] = {
         "use it or save it again here. If the library still does not show it, moving that copy's file out of the "
         "drafts folder in the Krellbot home lets an import save it."
     ),
+    # Names the copy's file: ``{revision_id}`` is the row's, a checked digest (``_row``).
     "changed_here": (
         "Its copy on this computer has changed since it was saved, so Krellbot won't use that copy, and an import "
-        "does not save over it. Move that copy's file out of the drafts folder in the Krellbot home, then import "
-        "this file again to save it as it was saved."
+        "does not save over it. Move {revision_id}.json out of the drafts folder in the Krellbot home (keep it if "
+        "you want to look at it), then import this file again to save it as a new draft."
     ),
     "holds_a_secret": "It holds what looks like a private key or license token, so it is not saved.",
     "unsupported_format": "Only spot strategies can be imported, and this revision is in another format.",
@@ -722,7 +723,11 @@ def _revision_row(entry: _Revision) -> dict:
         "timeframe": _display(pack.get("timeframe"), 16),
         "action": entry.action,
         "reason": entry.reason,
-        "message": _REVISION_REASONS.get(entry.reason) if entry.reason else None,
+        "message": (
+            _REVISION_REASONS[entry.reason].format(revision_id=entry.revision_id)
+            if entry.reason in _REVISION_REASONS
+            else None
+        ),
         "errors": errors,
         "errors_total": len(entry.errors),
     }
@@ -1138,8 +1143,8 @@ def _changed_refusal(revision_id: str, created_at: str) -> str:
     saved = f" saved {created_at}" if _UTC_SECOND.fullmatch(created_at) else ""
     return (
         f"Revision {revision_id[:12]}{saved} has changed since it was saved, so this strategy is not exported. "
-        "Save the rules it was saved with again to put it back, or move its file out of the drafts folder in the "
-        "Krellbot home, then export again."
+        f"Move {revision_id}.json out of the drafts folder in the Krellbot home (keep it if you want to look at it), "
+        "then export again."
     )
 
 

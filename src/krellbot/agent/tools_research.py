@@ -70,7 +70,7 @@ from krellbot.agent.core import (
 from krellbot.api.jobs import JOB_STATE_SUCCEEDED, build_run_record, receipt_canonical_sha256
 from krellbot.application import research
 from krellbot.application.research import ResearchRequest, ResearchService
-from krellbot.application.strategy import REVISION_CHANGED_MESSAGE, RevisionNotFound, StrategyDraftService
+from krellbot.application.strategy import RevisionNotFound, StrategyDraftService, revision_changed_message
 from krellbot.data import cache as candle_cache
 from krellbot.data.candles import TF_MS, drop_forming
 from krellbot.data.gaps import dedupe
@@ -361,7 +361,7 @@ def _revision_bytes(ctx: ToolContext, tool: str, revision_id: str) -> bytes | di
     if raw is None:
         return invalid_request(tool, MESSAGE_REVISION_UNREADABLE).to_dict()
     if hashlib.sha256(raw).hexdigest() != revision_id:
-        return invalid_request(tool, REVISION_CHANGED_MESSAGE).to_dict()
+        return invalid_request(tool, revision_changed_message(revision_id)).to_dict()
     return raw
 
 

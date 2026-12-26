@@ -3,14 +3,16 @@
 A revision's id is the sha256 of the bytes the draft store saved. When the
 file is later replaced (other valid rules) or damaged, nothing may show,
 validate, research, export, import over or paper-start it under that id:
-each refuses with ``revision_changed`` in plain words, and the steps those
-words give work with one saved revision or several. Saving the rules it was
-saved with puts its bytes back; other rules save as a new revision. One read
-of the bytes, checked against the id, is what every use runs, so a file
-swapped after that check is never read again. A file that cannot be read is
-refused in plain words too, and a revision of any size is read as before.
-The metadata beside a revision is not sealed, as before: a change there
-alone leaves the revision usable.
+each refuses with ``revision_changed`` in plain words that name the file.
+The store never writes over it (ADR 1305); the steps the words give, moving
+the file out and saving again, work with one saved revision or several, in
+Strategies, Markets and an import alike. One read of the bytes, checked
+against the id, is what every use runs, so a file swapped after that check
+is never read again. A file that cannot be read is refused in plain words
+too. A revision of any size is read as before, but a paper run refuses one
+over 1 MiB (ADR 0625), in words of its own. An id that is not a digest names
+no revision. The metadata beside a revision is not sealed, as before: a
+change there alone leaves the revision usable.
 
 Every candle below is synthetic local data, never market data, and every
 number is a backtest fixture, never market performance.
@@ -20,12 +22,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from krellbot.agent.actors import Actor
+from krellbot.agent import arm_registry
+from krellbot.agent.actors import KRELL, Actor
 from krellbot.agent.core import AgentToolCore
 from krellbot.agent.tools_research import register_research_tools
 from krellbot.api.jobs import JobManager
@@ -36,17 +40,27 @@ from krellbot.application.research_sweep import sweep_message
 from krellbot.application.research_walk_forward import WALK_FORWARD_PACK_UNREADABLE_MESSAGE
 from krellbot.application.strategy import (
     MAX_REVISION_BYTES,
-    REVISION_CHANGED_MESSAGE,
-    REVISION_UNREADABLE_MESSAGE,
-    RevisionChanged,
+    REVISION_TOO_LARGE_FOR_PAPER_MESSAGE,
+    RevisionUnreadable,
     StrategyDraftService,
+    revision_changed_message,
+    revision_unreadable_message,
 )
 from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
 from krellbot.config import load_config
 from krellbot.mcp import McpTools
 from krellbot.strategy_ir.v1 import strip_editor
+from tests.test_joint_paper_replay import example as _joint_example
+from tests.test_joint_workstation import DAMAGED as JOINT_DAMAGED
+from tests.test_joint_workstation import post as _joint_post
+from tests.test_joint_workstation import refused as _joint_refused
+from tests.test_joint_workstation import saved as _joint_saved
+from tests.test_krell_arm_card_risk import _arm as _krell_arm
+from tests.test_krell_arm_card_risk import _core as _krell_core
 from tests.test_live_preflight_order_check_answers_truthfully import _no_network, preflight  # noqa: F401
 from tests.test_live_preflight_order_check_answers_truthfully import _validated_revision as _preflight_revision
+from tests.test_markets_read_api import call as _markets_call
+from tests.test_markets_read_api import session as _markets_session
 from tests.test_ns06_api import TEST_PORT, _post_json, asgi_call
 from tests.test_ns08_strategy_drafts import (
     _arm_by_rev,
@@ -64,11 +78,13 @@ from tests.test_research_sweep_trial_ledger import _inputs as _sweep_inputs
 from tests.test_research_sweep_trial_ledger import _sweep as _sweep_payload
 from tests.test_research_walk_forward import _walk_forward as _walk_forward_payload
 from tests.test_research_walk_forward import _wf_inputs
+from tests.test_running_revision_compare import PROMPT_S, _answered_within, _release_pipe_readers
 
 pytestmark = pytest.mark.usefixtures("fresh_keyring")
 
-CHANGED = {"code": "revision_changed", "message": REVISION_CHANGED_MESSAGE}
-UNREADABLE = {"code": "revision_unreadable", "message": REVISION_UNREADABLE_MESSAGE}
+CHANGED = "revision_changed"
+UNREADABLE = "revision_unreadable"
+TOO_LARGE = "revision_too_large_for_paper"
 CURSOR = Actor.mcp("cursor")
 
 
@@ -99,7 +115,7 @@ CHANGES = {"other rules": _replace_with_other_rules, "damaged bytes": _damage}
 def _make_unreadable(path: Path) -> Path:
     """Put a folder where the revision's file was, as no other program can make a file unreadable on every system.
 
-    Returns where the file was moved, so a test can put it back.
+    Returns where the file was moved, so a test can make it a file again.
     """
 
     kept = path.with_name(path.name + ".kept")
@@ -108,9 +124,17 @@ def _make_unreadable(path: Path) -> Path:
     return kept
 
 
-def _put_back(path: Path, kept: Path) -> None:
+def _restore(path: Path, kept: Path) -> None:
     path.rmdir()
     kept.rename(path)
+
+
+def _move_out(home: Path, path: Path) -> None:
+    """Move a revision's file out of the drafts folder, keeping it to look at, as the refusal's words say."""
+
+    kept = home / "kept"
+    kept.mkdir(exist_ok=True)
+    path.rename(kept / path.name)
 
 
 def _headers(csrf: str, session: str) -> list[tuple[str, str]]:
@@ -157,12 +181,12 @@ def _reads(app, csrf: str, session: str, revision: str) -> dict:
     }
 
 
-def _assert_refused(answers: dict, home: Path, refusal: dict) -> None:
+def _assert_refused(answers: dict, home: Path, code: str, message: str) -> None:
     for name, (status, body) in answers.items():
         decoded = body if isinstance(body, dict) else json.loads(body)
-        assert (status, decoded["code"], decoded["message"]) == (409, refusal["code"], refusal["message"]), name
-        # Plain words only: no path, file name or home in the answer.
-        assert "drafts" not in json.dumps(decoded) and str(home) not in json.dumps(decoded), name
+        assert (status, decoded["code"], decoded["message"]) == (409, code, message), name
+        # Plain words: they name the revision's file, never a path or the home.
+        assert str(home) not in decoded["message"] and "drafts/" not in decoded["message"], name
 
 
 @pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
@@ -172,13 +196,13 @@ def test_every_draft_route_refuses_a_revision_whose_file_changed(home: Path, cha
     revision = _validated_revision(app, csrf, session, _valid_pack_dict())
     change(StrategyDraftService(home).revision_path(revision))
     before = _drafts(home)
-    _assert_refused(_reads(app, csrf, session, revision), home, CHANGED)
+    _assert_refused(_reads(app, csrf, session, revision), home, CHANGED, revision_changed_message(revision))
     # Nothing was approved or laid out over the changed file.
     assert _drafts(home) == before
 
     query = f"venue=kraken&revision_id={revision}&paper_balance=1000"
     status, preview = _get(app, f"/api/v1/paper/size-preview?{query}", csrf, session)
-    assert (status, preview["code"], preview["detail"]) == (400, CHANGED["code"], CHANGED["message"])
+    assert (status, preview["code"], preview["detail"]) == (400, CHANGED, revision_changed_message(revision))
 
 
 def _usable_again(app, csrf: str, session: str, home: Path, revision: str, pack: dict) -> None:
@@ -194,77 +218,93 @@ def _usable_again(app, csrf: str, session: str, home: Path, revision: str, pack:
     assert armed.pack_sha256 == revision
 
 
-@pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
-@pytest.mark.parametrize("save", ["save as new", "save the revision open in the editor"])
-def test_saving_the_rules_a_changed_revision_was_saved_with_puts_its_file_back(home: Path, change, save) -> None:
-    # The first step the refusal gives, with one saved revision: its own rules, saved again, are its bytes.
-    assert "Save the rules it was saved with again to put it back" in REVISION_CHANGED_MESSAGE
-    app = _build_app(home)
-    csrf, session = _bootstrap_via_test(app)
-    pack = _valid_pack_dict()
-    revision = _validated_revision(app, csrf, session, pack)
-    path = StrategyDraftService(home).revision_path(revision)
-    meta = path.with_name(f"{revision}.meta.json").read_bytes()
-    change(path)
-
-    if save == "save as new":
-        status, body = _post_draft(app, csrf, session, pack)
-        outcome = "existing"
-    else:
-        status, body = _put_draft(app, csrf, session, revision, pack)
-        outcome = "unchanged"
-    summary = json.loads(body)
-    assert (status, summary["revision_id"], summary["outcome"]) == (200, revision, outcome), body
-    assert (summary["state"], summary["pack"]) == ("validated", pack)
-    # The bytes its id names are back, its details as they were, and nothing else was saved.
-    assert path.read_bytes() == _canonical(pack)
-    assert path.with_name(f"{revision}.meta.json").read_bytes() == meta
-    assert sorted(_drafts(home)) == sorted(
-        f"drafts/trend-follow/{revision}{suffix}" for suffix in (".json", ".meta.json")
-    )
-    _usable_again(app, csrf, session, home, revision, pack)
+SAVES = ["save as new", "save from the editor that has it open", "save its rules from an earlier revision"]
 
 
 @pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
-def test_a_save_that_does_not_ask_to_put_a_changed_revision_back_writes_nothing(home: Path, change) -> None:
-    # The store never rewrites a revision file it finds unless the save asks (ADR 1305): the joint save does not.
-    store = StrategyDraftService(home)
-    pack = _valid_pack_dict()
-    revision = store.create(pack)["revision_id"]
-    path = store.revision_path(revision)
-    change(path)
-    changed = path.read_bytes()
-    for save in (lambda: store.create(pack), lambda: store.edit(revision, pack)):
-        with pytest.raises(RevisionChanged):
-            save()
-        assert path.read_bytes() == changed
-
-
-@pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
-def test_saving_a_later_revision_s_rules_from_an_earlier_one_puts_its_changed_file_back(home: Path, change) -> None:
+@pytest.mark.parametrize("save", SAVES)
+def test_a_changed_revision_saves_again_as_a_new_draft_once_its_file_is_moved_out(home: Path, change, save) -> None:
     app = _build_app(home)
     csrf, session = _bootstrap_via_test(app)
     first = _validated_revision(app, csrf, session, _valid_pack_dict())
-    later_pack = {**_valid_pack_dict(), "label": "Later"}
-    status, body = _put_draft(app, csrf, session, first, later_pack)
-    later = json.loads(body)["revision_id"]
-    assert (status, json.loads(_validate_draft(app, csrf, session, later)[1])["state"]) == (200, "validated")
-    path = StrategyDraftService(home).revision_path(later)
+    pack, revision, parent = _valid_pack_dict(), first, None
+    if save == "save its rules from an earlier revision":
+        # Several saved revisions: the one that changes was saved from the first, which the editor has open.
+        pack = {**pack, "label": "Later"}
+        revision = json.loads(_put_draft(app, csrf, session, first, pack)[1])["revision_id"]
+        assert json.loads(_validate_draft(app, csrf, session, revision)[1])["state"] == "validated"
+        parent = first
+    sends = {
+        "save as new": lambda: _post_draft(app, csrf, session, pack),
+        "save from the editor that has it open": lambda: _put_draft(app, csrf, session, revision, pack),
+        "save its rules from an earlier revision": lambda: _put_draft(app, csrf, session, first, pack),
+    }
+    path = StrategyDraftService(home).revision_path(revision)
     change(path)
+    before = _drafts(home)
 
-    status, body = _put_draft(app, csrf, session, first, later_pack)
+    # Refused in words that name the changed file, and nothing is written over it (ADR 1305).
+    words = revision_changed_message(revision)
+    _assert_refused({save: sends[save]()}, home, CHANGED, words)
+    assert _drafts(home) == before
+    # Step by step, what the words say: move <id>.json out of the drafts folder, then save it again.
+    assert f"Move {revision}.json out of the drafts folder in the Krellbot home" in words
+    assert words.endswith("then save it again as a new draft.")
+    _move_out(home, path)
+    status, body = sends[save]()
     summary = json.loads(body)
-    assert (status, summary["revision_id"], summary["outcome"]) == (200, later, "existing"), body
-    assert (summary["parent_revision_id"], summary["state"]) == (first, "validated")
-    assert path.read_bytes() == _canonical(later_pack)
-    _usable_again(app, csrf, session, home, later, later_pack)
+    assert (status, summary["revision_id"], summary["outcome"]) == (200, revision, "created"), body
+    assert (summary["state"], summary["parent_revision_id"], summary["pack"]) == ("draft", parent, pack)
+    assert path.read_bytes() == _canonical(pack)
+    # No other saved revision was written.
+    assert {name: data for name, data in _drafts(home).items() if revision not in name} == {
+        name: data for name, data in before.items() if revision not in name
+    }
+    _usable_again(app, csrf, session, home, revision, pack)
+
+
+# How a saved joint revision's file can change: another prior (valid rules that are not the revision), or damage.
+JOINT_CHANGES = {
+    "other rules": lambda path: path.write_bytes(path.read_bytes().replace(b'"0.50"', b'"0.15"')),
+    "damaged bytes": _damage,
+}
+
+
+@pytest.mark.parametrize("change", JOINT_CHANGES.values(), ids=JOINT_CHANGES)
+def test_markets_and_strategies_give_one_changed_joint_revision_the_same_steps_and_both_work(
+    home: Path, change
+) -> None:
+    app = _build_app(home)
+    headers = _markets_session(app)
+    pack, inputs = _joint_example()
+    revision = _joint_saved(app, headers, pack)
+    path = StrategyDraftService(home).revision_path(revision)
+    change(path)
+    before = _drafts(home)
+
+    status, _h, opened = _markets_call(app, f"/api/v1/strategies/drafts/{revision}", headers)
+    assert (status, opened["code"]) == (409, CHANGED), opened
+    body = {"revision_id": revision, "pack": pack}
+    markets = _joint_refused(_joint_post(app, headers, "import", body), 409, "joint_revision_damaged")
+    assert markets == JOINT_DAMAGED
+    # The same file and the same steps: Markets names it by its kind, Strategies by its id.
+    step = ".json out of the drafts folder in the Krellbot home"
+    assert f"{revision}{step}" in opened["message"] and f"<revision SHA-256>{step}" in markets
+    assert opened["message"].endswith("then save it again as a new draft.")
+    assert markets.endswith("then save it again as a new draft.")
+    assert _drafts(home) == before
+    _move_out(home, path)
+    saved = _joint_post(app, headers, "import", body)
+    assert saved[0:3:2] == (200, {"status": "saved", "revision_id": revision, "state": "draft"})
+    status, _h, opened = _markets_call(app, f"/api/v1/strategies/drafts/{revision}", headers)
+    assert (status, opened["revision_id"], opened["pack"]) == (200, revision, pack), opened
+    assert _joint_post(app, headers, "replay", {"revision_id": revision, "inputs": inputs})[0] == 200
 
 
 @pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
 @pytest.mark.parametrize("others", [0, 1], ids=["one saved revision", "two saved revisions"])
 def test_other_rules_save_as_a_new_revision_even_from_a_changed_one(home: Path, change, others) -> None:
-    # The second step the refusal gives: the editor saves from the revision it has open, here the changed one.
-    assert REVISION_CHANGED_MESSAGE.endswith(", or save your strategy as a new revision and validate it.")
+    # The editor saves from the revision it has open, here the changed one: the parent's file is not read.
     app = _build_app(home)
     csrf, session = _bootstrap_via_test(app)
     pack = _valid_pack_dict()
@@ -284,37 +324,52 @@ def test_other_rules_save_as_a_new_revision_even_from_a_changed_one(home: Path, 
     assert summary["revision_id"] == hashlib.sha256(_canonical(new_pack)).hexdigest()
     _usable_again(app, csrf, session, home, summary["revision_id"], new_pack)
     # The changed revision is still refused, and no other file was written over.
-    _assert_refused(_reads(app, csrf, session, revision), home, CHANGED)
+    _assert_refused(_reads(app, csrf, session, revision), home, CHANGED, revision_changed_message(revision))
     assert {name: data for name, data in _drafts(home).items() if name in untouched} == untouched
 
 
-def test_a_revision_file_that_cannot_be_read_is_refused_in_plain_words(home: Path) -> None:
+def test_a_revision_file_that_cannot_be_read_is_refused_in_words_that_name_it(home: Path) -> None:
     app = _build_app(home)
     csrf, session = _bootstrap_via_test(app)
     pack = _valid_pack_dict()
     revision = _validated_revision(app, csrf, session, pack)
     path = StrategyDraftService(home).revision_path(revision)
     kept = _make_unreadable(path)
+    words = revision_unreadable_message(revision)
 
     answers = {
         **_reads(app, csrf, session, revision),
         "save again": _post_draft(app, csrf, session, pack),
         "save unchanged": _put_draft(app, csrf, session, revision, pack),
     }
-    _assert_refused(answers, home, UNREADABLE)
+    _assert_refused(answers, home, UNREADABLE, words)
     status, body = _arm_by_rev(app, csrf, session, revision)
     decoded = json.loads(body)
-    assert (status, decoded["code"], decoded["message"], decoded["effect"]) == (
-        409,
-        UNREADABLE["code"],
-        UNREADABLE["message"],
-        "refused",
-    )
+    assert (status, decoded["code"], decoded["message"], decoded["effect"]) == (409, UNREADABLE, words, "refused")
     assert load_config(home).armed == [] and path.is_dir()
-    # What the words say: once nothing else holds the file, trying again works.
-    assert REVISION_UNREADABLE_MESSAGE.endswith("If another program is using the file, try again once it is done.")
-    _put_back(path, kept)
+    # What the words say: it may not be a normal file, so check it where it is; once it is one again, it is used.
+    assert "may not be a normal file" in words
+    assert f"Check {revision}.json in the drafts folder in the Krellbot home" in words
+    _restore(path, kept)
     _usable_again(app, csrf, session, home, revision, pack)
+
+
+def test_a_revision_file_that_grows_while_it_is_read_is_unreadable(home: Path, monkeypatch) -> None:
+    store = StrategyDraftService(home)
+    pack = _valid_pack_dict()
+    revision = store.create(pack)["revision_id"]
+    taken = os.fstat
+
+    def before_its_last_byte(fd: int) -> os.stat_result:
+        # The size the open file had before one more byte was written to it.
+        found = taken(fd)
+        return os.stat_result((*found[:6], found.st_size - 1, *found[7:10]))
+
+    with monkeypatch.context() as growing:
+        growing.setattr(os, "fstat", before_its_last_byte)
+        with pytest.raises(RevisionUnreadable):
+            store.checked_revision(revision)
+    assert store.checked_revision(revision)[2] == pack
 
 
 def test_a_change_to_the_metadata_alone_leaves_the_revision_usable(home: Path) -> None:
@@ -369,8 +424,8 @@ def test_a_paper_start_refuses_a_revision_whose_file_changed(home: Path, change)
     decoded = json.loads(body)
     assert (status, decoded["code"], decoded["message"], decoded["effect"]) == (
         409,
-        CHANGED["code"],
-        CHANGED["message"],
+        CHANGED,
+        revision_changed_message(revision),
         "refused",
     )
     assert load_config(home).armed == []
@@ -414,7 +469,7 @@ def test_a_file_replaced_between_the_store_check_and_the_copy_is_refused(home: P
 
     monkeypatch.setattr(StrategyDraftService, "pack_for_arm", replaced_after)
     status, body = _arm_by_rev(app, csrf, session, revision)
-    assert (status, json.loads(body)["code"]) == (409, CHANGED["code"]), body
+    assert (status, json.loads(body)["code"]) == (409, CHANGED), body
     assert load_config(home).armed == []
 
 
@@ -459,25 +514,58 @@ def test_a_run_armed_before_its_draft_file_changed_is_left_as_it_is(home: Path) 
     assert (home / "config.json").read_bytes() == config
 
 
-def test_a_paper_start_whose_copy_cannot_be_saved_is_refused_in_plain_words(home: Path) -> None:
+@pytest.mark.parametrize("blocker", ["a folder", "a copy the system will not replace"])
+def test_a_paper_start_whose_copy_cannot_be_saved_names_it_and_starts_once_it_is_moved_out(
+    home: Path, monkeypatch, blocker
+) -> None:
     app = _build_app(home)
     csrf, session = _bootstrap_via_test(app)
     revision = _validated_revision(app, csrf, session, _valid_pack_dict())
-    blocked = home / "agent-packs" / f"{revision}.json"
-    blocked.mkdir(parents=True)  # a folder where the start saves its copy of the checked bytes
+    copy = home / "agent-packs" / f"{revision}.json"  # where the start saves its copy of the checked bytes
+    if blocker == "a folder":
+        copy.mkdir(parents=True)
+    else:
+        # A damaged copy that the system refuses to replace, as Windows refuses a read-only file.
+        copy.parent.mkdir(parents=True)
+        copy.write_bytes(b"{}")
+        real = arm_registry._write_unique_then_replace
+
+        def refused_over_a_file(path: Path, raw: bytes) -> None:
+            if path.exists():
+                raise PermissionError(13, "Access is denied", str(path))
+            real(path, raw)
+
+        monkeypatch.setattr(arm_registry, "_write_unique_then_replace", refused_over_a_file)
     status, body = _arm_by_rev(app, csrf, session, revision)
     decoded = json.loads(body)
     assert (status, decoded["code"], decoded["effect"]) == (409, "pack_copy_failed", "refused"), body
-    assert decoded["message"].startswith("Krellbot could not save the copy of this revision that a paper run starts")
+    assert decoded["message"].startswith("Krellbot couldn't save the copy of this revision that a paper run starts")
     assert str(home) not in decoded["message"]
     assert load_config(home).armed == []
-    # What the words say: with only files in that folder, the start works.
-    assert decoded["message"].endswith(
-        "Check that this folder can be written to and holds only files, then start again."
-    )
-    blocked.rmdir()
+    # What the words say: with that file moved out of the agent-packs folder, the start works.
+    assert f"If the agent-packs folder in the Krellbot home holds {revision}.json, move it out" in decoded["message"]
+    copy.rename(home / "moved-out")
     status, body = _arm_by_rev(app, csrf, session, revision)
     assert (status, json.loads(body)["code"]) == (200, "armed"), body
+    assert copy.read_bytes() == _canonical(_valid_pack_dict())
+
+
+@pytest.mark.parametrize("found", ["damaged bytes", "a larger file", "a named pipe"])
+def test_a_paper_start_copy_replaces_whatever_holds_its_name_without_waiting_on_it(home: Path, found) -> None:
+    raw = _canonical(_valid_pack_dict())
+    copy = arm_registry.snapshot_dir(home) / f"{hashlib.sha256(raw).hexdigest()}.json"
+    copy.parent.mkdir(parents=True)
+    if found == "a named pipe":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("named pipes (os.mkfifo) are POSIX only")
+        os.mkfifo(copy)
+    else:
+        copy.write_bytes(raw[:-1] if found == "damaged bytes" else raw + b" ")
+    # The copy there is read only as a regular file of at most the copy's own size: never waited on or loaded.
+    answer = _answered_within(
+        PROMPT_S, lambda: arm_registry.snapshot_pack(home, raw), unblock=lambda: _release_pipe_readers(copy)
+    )
+    assert answer == copy and copy.read_bytes() == raw
 
 
 def _large(pack: dict, name_length: int) -> dict:
@@ -491,7 +579,9 @@ def _large(pack: dict, name_length: int) -> dict:
     return larger
 
 
-def test_a_revision_over_a_mebibyte_saves_opens_validates_researches_and_starts_as_before(home: Path) -> None:
+def test_a_revision_over_a_mebibyte_saves_opens_validates_and_researches_but_paper_starts_refuse_it_plainly(
+    home: Path,
+) -> None:
     # The store has never bounded a revision's size: the check reads it whole, however large.
     app = _build_app(home)
     csrf, session = _bootstrap_via_test(app)
@@ -507,16 +597,95 @@ def test_a_revision_over_a_mebibyte_saves_opens_validates_researches_and_starts_
     assert json.loads(_post_draft(app, csrf, session, pack)[1])["outcome"] == "existing"
     status, body = _put_draft(app, csrf, session, revision, {**pack, "label": "Larger again"})
     assert (status, json.loads(body)["outcome"]) == (200, "created")
+
+    # A paper run reads at most 1 MiB of its strategy on each check, so it cannot run this one (ADR 0625). Each way
+    # to put it on paper says so, with the limit, and starts, applies and copies nothing.
+    assert "larger than 1 MiB" in REVISION_TOO_LARGE_FOR_PAPER_MESSAGE
     status, body = _arm_by_rev(app, csrf, session, revision)
-    assert (status, json.loads(body)["code"]) == (200, "armed"), body
-    (armed,) = load_config(home).armed
-    assert armed.pack_sha256 == revision and Path(armed.pack_path).read_bytes() == _canonical(pack)
+    started = json.loads(body)
+    assert (status, started["ok"], started["code"], started["effect"]) == (200, False, TOO_LARGE, "refused"), body
+    assert started["message"] == REVISION_TOO_LARGE_FOR_PAPER_MESSAGE
+    apply = {"venue": "kraken", "pair": "SUIUSD", "revision_id": revision, "running_revision_id": "0" * 64}
+    status, _h, raw, _c = _post_json(app, "/api/v1/paper/apply-revision", apply, headers=_auth_headers(csrf, session))
+    assert (status, json.loads(raw)["code"], json.loads(raw)["message"]) == (
+        403,
+        TOO_LARGE,
+        REVISION_TOO_LARGE_FOR_PAPER_MESSAGE,
+    ), raw
+    krell = _krell_core(home).call(KRELL, "paper_arm", _krell_arm(revision))
+    assert (krell["ok"], krell["code"], krell["message"]) == (False, TOO_LARGE, REVISION_TOO_LARGE_FOR_PAPER_MESSAGE)
+    assert load_config(home).armed == [] and not (home / "agent-packs").exists()
 
     research_pack = _large(_pack(strategy_id="synthetic-large-revision"), 400_000)
     researched = StrategyDraftService(home).create(research_pack)["revision_id"]
     outcome = _research(home, researched)
     assert outcome["ok"] is True, outcome
     assert outcome["run_identity"]["pack_sha256"] == receipt_pack_sha256(strip_editor(research_pack))
+
+
+def _sized(pack: dict, size: int) -> dict:
+    """``pack`` renamed and labelled so that its saved bytes are exactly ``size`` long."""
+
+    per_letter = len(_canonical(_large(pack, 2))) - len(_canonical(_large(pack, 1)))
+    sized = _large(pack, (size - len(_canonical(_large(pack, 0)))) // per_letter)
+    sized["label"] += "s" * (size - len(_canonical(sized)))
+    assert len(_canonical(sized)) == size
+    return sized
+
+
+@pytest.mark.parametrize("extra", [0, 1], ids=["exactly 1 MiB", "one byte more"])
+def test_paper_starts_take_a_revision_of_at_most_a_mebibyte_as_a_paper_run_reads_it(home: Path, extra: int) -> None:
+    app = _build_app(home)
+    csrf, session = _bootstrap_via_test(app)
+    pack = _sized(_valid_pack_dict(), MAX_REVISION_BYTES + extra)
+    revision = _validated_revision(app, csrf, session, pack)
+
+    krell = _krell_core(home).call(KRELL, "paper_arm", _krell_arm(revision, daily_loss_limit_pct="5"))
+    status, body = _arm_by_rev(app, csrf, session, revision)
+    started = json.loads(body)
+    if extra:
+        assert (krell["code"], started["code"]) == (TOO_LARGE, TOO_LARGE), (krell, body)
+        assert load_config(home).armed == []
+        return
+    assert (krell["code"], krell["effect"]) == ("agent_confirm_required", "needs_confirm"), krell  # its card
+    assert (status, started["code"]) == (200, "armed"), body
+    # The run keeps the very bytes the start checked, under the revision's id, as the copy it follows.
+    assert [armed.pack_sha256 for armed in load_config(home).armed] == [revision]
+    assert (home / "run" / "managed-exits" / f"{revision}.json").read_bytes() == _canonical(pack)
+
+
+@pytest.mark.parametrize("state", ["validated", "draft"])
+def test_an_id_that_is_not_a_digest_names_no_saved_revision_and_reads_no_file(home: Path, state: str) -> None:
+    app = _build_app(home)
+    csrf, session = _bootstrap_via_test(app)
+    pack = _valid_pack_dict()
+    revision = _validated_revision(app, csrf, session, pack)
+    store = StrategyDraftService(home)
+    folder = store.revision_path(revision).parent
+    details = json.loads((folder / f"{revision}.meta.json").read_bytes())
+    details = json.dumps({**details, "state": state, "runnable": state == "validated"}).encode()
+    # A revision's bytes and details outside the drafts folder, and in it under a name that is no digest. Read,
+    # either would answer otherwise: a validated one starts or is approved, a draft one is refused as not runnable.
+    (home / "x.json").write_bytes(_canonical(pack))
+    (home / "x.meta.json").write_bytes(details)
+    not_a_digest = hashlib.sha256(b"never saved").hexdigest().upper()
+    (folder / f"{not_a_digest}.json").write_bytes(_canonical(pack))
+    (folder / f"{not_a_digest}.meta.json").write_bytes(details)
+    before = _files(home)
+
+    status, body = _arm_by_rev(app, csrf, session, "../../x")
+    started = json.loads(body)
+    assert (status, started["code"], started["effect"]) == (404, "draft_not_found", "refused"), body
+    status, opened = _get(app, f"/api/v1/strategies/drafts/{not_a_digest}", csrf, session)
+    assert (status, opened["code"]) == (404, "draft_not_found"), opened
+    status, body = _validate_draft(app, csrf, session, not_a_digest)
+    assert (status, json.loads(body)["code"]) == (404, "draft_not_found"), body
+    assert load_config(home).armed == [] and not (home / "agent-packs").exists()
+    assert _drafts(home) == {name: data for name, data in before.items() if name.startswith("drafts/")}
+    for other in ("../../x", not_a_digest):
+        assert store.get(other, checked=True) is None
+        with pytest.raises(FileNotFoundError):
+            store.checked_revision(other)
 
 
 # ---------------------------------------------------------------------------
@@ -556,8 +725,8 @@ def test_the_live_reads_refuse_a_revision_whose_file_changed(home: Path, change,
         assert (status, decoded["ok"], decoded["code"], decoded["message"]) == (
             409,
             False,
-            CHANGED["code"],
-            CHANGED["message"],
+            CHANGED,
+            revision_changed_message(revision),
         ), name
     assert load_config(home).armed == []
 
@@ -567,7 +736,11 @@ def test_a_live_preflight_refuses_a_revision_whose_file_changed(home: Path, pref
     revision = _preflight_revision(home)
     change(StrategyDraftService(home).revision_path(revision))
     answer, _body, checks, _candles = preflight(revision)
-    assert (answer["ok"], answer["code"], answer["message"]) == (False, "preflight_blocked", REVISION_CHANGED_MESSAGE)
+    assert (answer["ok"], answer["code"], answer["message"]) == (
+        False,
+        "preflight_blocked",
+        revision_changed_message(revision),
+    )
     assert checks == []  # no order check was sent for the changed rules
 
 
@@ -601,12 +774,14 @@ def test_a_research_run_refuses_a_revision_whose_file_changed(home: Path, change
     store = StrategyDraftService(home)
     change(store.revision_path(revision))
     outcome = _research(home, revision)
-    assert (outcome["ok"], outcome["code"], outcome["message"]) == (False, CHANGED["code"], CHANGED["message"])
-    # Both steps the words give: other rules saved from it run as a new revision, its own rules put it back.
+    words = revision_changed_message(revision)
+    assert (outcome["ok"], outcome["code"], outcome["message"]) == (False, CHANGED, words)
+    # Other rules saved from it run as a new revision.
     other = store.edit(revision, _other_rules(_pack(strategy_id="synthetic-checked-revision")))
     assert other["outcome"] == "created" and _research(home, other["revision_id"])["ok"] is True
-    # As the workstation saves (``put_back``).
-    assert store.create(_pack(strategy_id="synthetic-checked-revision"), put_back=True)["outcome"] == "existing"
+    # The steps the words give: with its file moved out, its rules saved again run as the revision they were.
+    _move_out(home, store.revision_path(revision))
+    assert store.create(_pack(strategy_id="synthetic-checked-revision"))["outcome"] == "created"
     assert _research(home, revision)["ok"] is True
 
 
@@ -639,7 +814,11 @@ def test_research_on_a_revision_file_that_cannot_be_read_is_refused_in_plain_wor
     path = StrategyDraftService(home).revision_path(revision)
     kept = _make_unreadable(path)
     outcome = _research(home, revision)
-    assert (outcome["ok"], outcome["code"], outcome["message"]) == (False, "missing_pack", UNREADABLE["message"])
+    assert (outcome["ok"], outcome["code"], outcome["message"]) == (
+        False,
+        "missing_pack",
+        revision_unreadable_message(revision),
+    )
     # A sweep or walk-forward is refused before a job exists, as an unreadable pack always was.
     csv_path = str(home / "inputs" / "bars.csv")
     payload = {"revision_id": revision, "dataset_csv": csv_path, "venue": "kraken"}
@@ -649,18 +828,19 @@ def test_research_on_a_revision_file_that_cannot_be_read_is_refused_in_plain_wor
         "code": "invalid_pack",
         "message": WALK_FORWARD_PACK_UNREADABLE_MESSAGE,
     }
-    _put_back(path, kept)
+    _restore(path, kept)
     assert _research(home, revision)["ok"] is True
 
 
 def test_a_sweep_walk_forward_or_batch_member_on_a_changed_revision_runs_nothing(home: Path) -> None:
     revision = _saved_research_revision(home)
     _replace_with_other_rules(StrategyDraftService(home).revision_path(revision))
-    words = sweep_message(CHANGED["code"])
-    # The steps the research refusal gives (both followed in the test above).
+    words = sweep_message(CHANGED)
+    # The steps the research refusal gives (followed in the test above), with the file named by its kind.
     assert words == (
-        "The saved revision's file has changed since it was saved, so no trial ran. "
-        "Save the rules it was saved with again to put it back, or save the strategy as a new revision and run that."
+        "The saved revision's file has changed since it was saved, so no trial ran. Move <revision SHA-256>.json out "
+        "of the drafts folder in the Krellbot home (keep it if you want to look at it), then save it again as a new "
+        "draft and run that."
     )
     sweep = _research(
         home,
@@ -671,7 +851,7 @@ def test_a_sweep_walk_forward_or_batch_member_on_a_changed_revision_runs_nothing
         fee_bps=None,
         slippage_bps=None,
     )
-    assert (sweep["ok"], sweep["code"], sweep["message"]) == (False, CHANGED["code"], words)
+    assert (sweep["ok"], sweep["code"], sweep["message"]) == (False, CHANGED, words)
     walk = _research(
         home,
         revision,
@@ -680,14 +860,15 @@ def test_a_sweep_walk_forward_or_batch_member_on_a_changed_revision_runs_nothing
         in_sample_bars=2,
         out_of_sample_bars=1,
     )
-    assert (walk["ok"], walk["code"], walk["message"]) == (False, CHANGED["code"], words)
+    assert (walk["ok"], walk["code"], walk["message"]) == (False, CHANGED, words)
     member = JobManager(home=home)._run_batch_member(
         {"revision_id": revision, "dataset_csv": str(home / "inputs" / "bars.csv"), "venue": "kraken"}
     )
-    assert (member.ok, member.code) == (False, CHANGED["code"])
+    assert (member.ok, member.code) == (False, CHANGED)
     assert member_message(member.code) == (
-        "The saved revision's file has changed since it was saved. Save the rules it was saved with again to put "
-        "it back, or save the strategy as a new revision and run that."
+        "The saved revision's file has changed since it was saved. Move <revision SHA-256>.json out of the drafts "
+        "folder in the Krellbot home (keep it if you want to look at it), then save it again as a new draft and run "
+        "that."
     )
 
 
@@ -763,10 +944,11 @@ def test_a_portfolio_names_the_pack_whose_revision_changed(home: Path) -> None:
             "to_ms": 5 * HOUR_MS,
         }
     )
-    assert outcome["ok"] is False and outcome["code"] == CHANGED["code"], outcome
+    assert outcome["ok"] is False and outcome["code"] == CHANGED, outcome
     assert outcome["message"].startswith(
-        "Pack 2: its saved revision's file has changed since it was saved. Save the rules it was saved with again to "
-        "put it back, or save that strategy as a new revision and add that."
+        "Pack 2: its saved revision's file has changed since it was saved. Move <revision SHA-256>.json out of the "
+        "drafts folder in the Krellbot home (keep it if you want to look at it), then save it again as a new draft "
+        "and add that."
     ), outcome
 
 
@@ -778,33 +960,39 @@ def test_krell_research_tools_refuse_a_revision_whose_file_changed(home: Path) -
     csv_path = str(_write_csv(home / "cache", "kraken__SUIUSD__1h.csv"))
     tools = McpTools(home, actor=CURSOR)
     backtest = tools.call("backtest", revision_id=changed, dataset_csv=csv_path, venue="kraken")
-    assert (backtest["ok"], backtest["message"]) == (False, REVISION_CHANGED_MESSAGE), backtest
+    assert (backtest["ok"], backtest["message"]) == (False, revision_changed_message(changed)), backtest
     core = AgentToolCore(home, clock=lambda: 1_700_000_000)
     register_research_tools(core)
     params = {"revision_ids": [intact, changed], "dataset_csv": csv_path, "venue": "kraken"}
     compare = core.call(CURSOR, "compare", params)
-    assert compare["ok"] is False and REVISION_CHANGED_MESSAGE in json.dumps(compare), compare
+    assert compare["ok"] is False and revision_changed_message(changed) in json.dumps(compare), compare
     assert tools.call("backtest", revision_id=intact, dataset_csv=csv_path, venue="kraken")["ok"] is True
 
 
-def test_krell_validate_refuses_a_revision_whose_file_changed_and_its_draft_tool_puts_it_back(home: Path) -> None:
+@pytest.mark.parametrize("parent", [False, True], ids=["as a new draft", "from the revision it has open"])
+def test_krell_refuses_a_revision_whose_file_changed_and_saves_it_again_once_it_is_moved_out(
+    home: Path, parent
+) -> None:
     store = StrategyDraftService(home)
     pack = _valid_pack_dict()
     revision = store.create(pack)["revision_id"]
     path = store.revision_path(revision)
     _replace_with_other_rules(path)
+    changed = path.read_bytes()
     tools = McpTools(home, actor=CURSOR)
+    words = revision_changed_message(revision)
     answer = tools.call("validate", revision_id=revision)
-    assert (answer["ok"], answer["message"]) == (False, REVISION_CHANGED_MESSAGE), answer
+    assert (answer["ok"], answer["message"]) == (False, words), answer
     assert store.get(revision)["state"] == "draft"  # nothing was approved
-    # Krell saving the rules the revision was saved with is the first step the words give, as a new draft or
-    # from the revision it has open.
-    for params in ({"pack": pack}, {"pack": pack, "parent_revision_id": revision}):
-        _replace_with_other_rules(path)
-        answer = tools.call("draft", **params)
-        assert answer["ok"] is True, (params, answer)
-        assert path.read_bytes() == _canonical(pack)
-        assert store.checked_revision(revision)[2] == pack
+    params = {"pack": pack, **({"parent_revision_id": revision} if parent else {})}
+    answer = tools.call("draft", **params)
+    assert (answer["ok"], answer["message"]) == (False, words), answer
+    assert path.read_bytes() == changed  # nothing is written over the file, for Krell either
+    # The steps the words give: with the file moved out, Krell saves the same rules again (and validates them).
+    _move_out(home, path)
+    answer = tools.call("draft", **params)
+    assert answer["ok"] is True, answer
+    assert store.checked_revision(revision)[2] == pack
 
 
 # ---------------------------------------------------------------------------
@@ -831,14 +1019,22 @@ def test_an_import_names_a_changed_local_copy_and_saves_it_once_that_copy_is_mov
     ]
     words = review["revisions"][0]["message"]
     assert words.startswith("Its copy on this computer has changed since it was saved, so Krellbot won't use")
-    assert "Move that copy's file out of the drafts folder in the Krellbot home" in words
-    # What the words say: with that copy's file moved out, an import of this file saves it as it was saved.
-    path.rename(home / "moved-out.json")
+    # The same file and step the Strategies refusal names (revision_changed_message), and nothing is written.
+    assert f"Move {revision}.json out of the drafts folder in the Krellbot home" in revision_changed_message(revision)
+    assert f"Move {revision}.json out of the drafts folder in the Krellbot home" in words
+    assert words.endswith("then import this file again to save it as a new draft.")
+    before = _drafts(home)
+    committed = strategy_bundle.commit(home, source, plan_sha256=review["plan_sha256"])
+    assert (committed["ok"], committed["created"]) == (True, []), committed
+    assert _drafts(home) == before
+    # What the words say: with that copy's file moved out, an import of this file saves it as a new draft.
+    _move_out(home, path)
     review = strategy_bundle.dry_run(home, source)
     assert [row["action"] for row in review["revisions"]] == ["create"]
     committed = strategy_bundle.commit(home, source, plan_sha256=review["plan_sha256"])
     assert (committed["ok"], committed["created"]) == (True, [revision]), committed
     assert StrategyDraftService(home).checked_revision(revision)[1] == _canonical(_valid_pack_dict())
+    assert StrategyDraftService(home).get(revision)["state"] == "draft"
 
 
 def test_an_import_leaves_out_the_child_of_a_changed_local_copy_until_that_copy_is_moved_out(home: Path) -> None:
@@ -874,10 +1070,12 @@ def test_a_local_copy_that_cannot_be_read_keeps_its_import_words(home: Path) -> 
     assert [(row["action"], row["reason"]) for row in review["revisions"]] == [("left_out", "not_usable_here")]
 
 
-@pytest.mark.parametrize("step", ["save its rules again", "move its file out"])
-def test_an_export_refuses_a_strategy_with_a_revision_whose_file_changed(home: Path, step) -> None:
+@pytest.mark.parametrize("then", ["export the other revisions", "save it again first"])
+def test_an_export_refuses_a_strategy_with_a_revision_whose_file_changed(home: Path, then) -> None:
     revision, _source = _bundle_revision(home)
     path = StrategyDraftService(home).revision_path(revision)
+    if then == "export the other revisions":
+        kept = StrategyDraftService(home).create({**_valid_pack_dict(), "label": "Kept"})["revision_id"]
     _replace_with_other_rules(path)
     with pytest.raises(strategy_bundle.BundleRefused) as refused:
         strategy_bundle.export_bundle(home, "trend-follow", jobs=None)
@@ -885,15 +1083,11 @@ def test_an_export_refuses_a_strategy_with_a_revision_whose_file_changed(home: P
     assert refused.value.message.startswith(f"Revision {revision[:12]} saved ")
     assert "has changed since it was saved, so this strategy is not exported." in refused.value.message
     assert str(home) not in refused.value.message
-    # Each step the words give, then export again.
-    if step == "save its rules again":
-        assert "Save the rules it was saved with again to put it back" in refused.value.message
-        StrategyDraftService(home).create(_valid_pack_dict(), put_back=True)  # as the workstation saves
-        exported = [revision]
-    else:
-        assert "move its file out of the drafts folder in the Krellbot home" in refused.value.message
-        path.rename(home / "moved-out.json")
-        StrategyDraftService(home).create({**_valid_pack_dict(), "label": "Kept"})
-        exported = [StrategyDraftService(home).list_owned_summaries()[0]["revision_id"]]
+    # What the words say: move <id>.json out of the drafts folder, then export again.
+    assert f"Move {revision}.json out of the drafts folder in the Krellbot home" in refused.value.message
+    _move_out(home, path)
+    if then == "save it again first":
+        assert StrategyDraftService(home).create(_valid_pack_dict())["outcome"] == "created"
+        kept = revision
     bundle = json.loads(strategy_bundle.export_bundle(home, "trend-follow", jobs=None))
-    assert [item["revision_id"] for item in bundle["revisions"]] == exported
+    assert [item["revision_id"] for item in bundle["revisions"]] == [kept]

@@ -9,14 +9,15 @@ import { createLibraryClient } from "./libraryClient";
  * alone: no status, no code.
  */
 
+const REVISION = "a".repeat(64);
 const WORDS =
   "This saved revision's file has changed since it was saved, so Krellbot won't use it. " +
-  "Save the rules it was saved with again to put it back, or save your strategy as a new revision " +
-  "and validate it.";
+  `Move ${REVISION}.json out of the drafts folder in the Krellbot home (keep it if you want to look at it), ` +
+  "then save it again as a new draft.";
 const UNREADABLE_WORDS =
-  "Krellbot could not read this saved revision's file, so it was not used. " +
-  "If another program is using the file, try again once it is done.";
-const REVISION = "a".repeat(64);
+  "Krellbot couldn't read this saved revision's file, so it wasn't used. The file may be open in another " +
+  `program, or it may not be a normal file. Check ${REVISION}.json in the drafts folder in the Krellbot home, ` +
+  "then try again.";
 
 afterEach(() => {
   vi.unstubAllGlobals();

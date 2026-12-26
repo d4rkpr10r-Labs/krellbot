@@ -3607,21 +3607,21 @@ class JobManager:
         if not pack_path and isinstance(revision_id, str) and revision_id:
             from krellbot.application.strategy import (
                 REVISION_CHANGED,
-                REVISION_CHANGED_MESSAGE,
-                REVISION_UNREADABLE_MESSAGE,
                 RevisionChanged,
                 RevisionNotFound,
                 StrategyDraftService,
+                revision_unreadable_message,
             )
 
             try:
                 path, _raw, pack = StrategyDraftService(home=self._home).checked_revision(revision_id)
-            except RevisionChanged:
-                return "", None, {"ok": False, "code": REVISION_CHANGED, "message": REVISION_CHANGED_MESSAGE}
+            except RevisionChanged as exc:
+                return "", None, {"ok": False, "code": REVISION_CHANGED, "message": exc.message}
             except RevisionNotFound:
                 return "", None, {"ok": False, "code": JOB_ERROR_NOT_FOUND, "message": "revision not found"}
             except OSError:
-                return "", None, {"ok": False, "code": "missing_pack", "message": REVISION_UNREADABLE_MESSAGE}
+                message = revision_unreadable_message(revision_id)
+                return "", None, {"ok": False, "code": "missing_pack", "message": message}
             return str(path), pack, None
         return pack_path, None, None
 

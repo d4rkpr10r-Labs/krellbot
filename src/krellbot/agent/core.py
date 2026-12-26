@@ -116,13 +116,14 @@ from krellbot.application.paper import (
     parse_daily_loss_limit_pct,
 )
 from krellbot.application.strategy import (
-    REVISION_CHANGED_MESSAGE,
+    REVISION_TOO_LARGE_FOR_PAPER_MESSAGE,
     STATE_DRAFT,
     DraftNotRunnable,
     RevisionChanged,
     RevisionNotFound,
     StrategyDraftService,
     StrategyIdMismatch,
+    revision_changed_message,
 )
 from krellbot.application.user_policy import PolicyDecision
 from krellbot.config import ArmedPack, load_config
@@ -143,6 +144,8 @@ CODE_INVALID_REQUEST = "mcp_invalid_request"
 CODE_POLICY_DENIED = "user_policy_denied"
 CODE_SECRET_PARAM_REFUSED = "agent_secret_param_refused"
 CODE_TOOL_ERROR = "agent_tool_error"
+# A saved revision a paper run could not read back on each check (``run.arm_pack`` refuses it).
+CODE_REVISION_TOO_LARGE_FOR_PAPER = "revision_too_large_for_paper"
 
 MESSAGE_LIVE_ARM_REFUSED = "MCP refuses live arm; paper-arm only"
 MESSAGE_KEY_READ_REFUSED = "MCP refuses key read or key export"
@@ -1172,9 +1175,9 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
     moved = False
     try:
         if parent_revision_id:
-            summary = service.edit(str(parent_revision_id), pack, origin=ctx.actor.label, put_back=True)
+            summary = service.edit(str(parent_revision_id), pack, origin=ctx.actor.label)
         else:
-            summary = service.create(pack, origin=ctx.actor.label, put_back=True)
+            summary = service.create(pack, origin=ctx.actor.label)
         if english and summary.get("state") != STATE_DRAFT:
             reviewed = f"Not saved. This strategy already has a reviewed revision: {summary['revision_id']}."
             return invalid_request("draft", reviewed).to_dict()
@@ -1183,8 +1186,8 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
             summary = service.validate(str(summary["revision_id"]))
             summary["outcome"] = outcome
             moved = summary.get("state") != STATE_DRAFT
-    except RevisionChanged:
-        return invalid_request("draft", REVISION_CHANGED_MESSAGE).to_dict()
+    except RevisionChanged as exc:
+        return invalid_request("draft", exc.message).to_dict()
     except RevisionNotFound as exc:
         return invalid_request("draft", f"revision not found: {exc}").to_dict()
     except StrategyIdMismatch as exc:
@@ -1209,8 +1212,8 @@ def _validate(ctx: ToolContext, params: dict) -> dict:
     service = StrategyDraftService(ctx.home, clock=ctx.clock)
     try:
         summary = service.validate(str(revision_id))
-    except RevisionChanged:
-        return invalid_request("validate", REVISION_CHANGED_MESSAGE).to_dict()
+    except RevisionChanged as exc:
+        return invalid_request("validate", exc.message).to_dict()
     except RevisionNotFound as exc:
         return invalid_request("validate", f"revision not found: {exc}").to_dict()
     return {
@@ -1231,6 +1234,7 @@ class _ChangedDraft:
     Nothing is snapshotted, so nothing can be armed.
     """
 
+    revision_id: str
     digest: str
 
 
@@ -1341,6 +1345,9 @@ def _arm_request(ctx: ToolContext, params: dict) -> _ArmRequest | dict:
         ).to_dict()
     pack_bytes = _read_pack_bytes(resolved_path)
     if pack_bytes is None:
+        if revision_id and drafts.too_large_for_paper(str(revision_id)):
+            message = REVISION_TOO_LARGE_FOR_PAPER_MESSAGE
+            return ToolRefusal(CODE_REVISION_TOO_LARGE_FOR_PAPER, message, "paper_arm").to_dict()
         return invalid_request("paper_arm", MESSAGE_PACK_UNREADABLE).to_dict()
 
     paper_balance = params.get("paper_balance")
@@ -1415,7 +1422,7 @@ def _prepare_paper_arm(ctx: ToolContext, params: dict) -> _ArmRequest | _Changed
     digest = hashlib.sha256(request.pack_bytes).hexdigest()
     if request.revision_id is not None and digest != request.revision_id:
         # Whenever the file changed, these are the bytes read: they never become a snapshot that could arm.
-        return _ChangedDraft(digest)
+        return _ChangedDraft(request.revision_id, digest)
     return replace(request, snapshot=arm_registry.snapshot_pack(ctx.home, request.pack_bytes))
 
 
@@ -1567,7 +1574,7 @@ def _paper_arm(ctx: ToolContext, params: dict) -> dict:
         if isinstance(prepared, dict):
             return prepared
     if isinstance(prepared, _ChangedDraft):
-        return ToolRefusal(CODE_INVALID_PACK, REVISION_CHANGED_MESSAGE, "paper_arm").to_dict()
+        return ToolRefusal(CODE_INVALID_PACK, revision_changed_message(prepared.revision_id), "paper_arm").to_dict()
     correlation_id = params.get("correlation_id", "") or ""
 
     # An arm that must not stand is undone by this service; the undo's receipt names the agent whose arm it was.
