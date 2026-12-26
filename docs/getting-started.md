@@ -255,6 +255,14 @@ Run Krellbot in a container or on DigitalOcean, paper only and with no exchange 
 - Terminal commands: [CLI commands](cli.md).
 - Security: [SECURITY.md](../SECURITY.md).
 
+### If a pack file cannot be read
+
+Krellbot skips unreadable pack files in Packs. **More → Operations → Alerts**
+shows **Pack file skipped** with the file's path inside your workstation home.
+Replace the damaged file with a known good copy. Other readable runs keep
+checking. If an affected run cannot read its rules or a saved copy, it cannot
+evaluate new signals. An existing exchange stop stays in place.
+
 ### Report a bug
 
 1. Open **Settings → This computer** and find **Diagnostic report**. Press
