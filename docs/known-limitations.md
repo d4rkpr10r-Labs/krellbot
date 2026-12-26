@@ -111,6 +111,13 @@ carries the strategy's fingerprint, the price data's fingerprint, and the fee
 and slippage settings. It records the start and end of the test as dates
 only, in UTC.
 
-If your test started or ended partway through a day, the file alone does not
-give the exact window. A rerun from it can cover more bars and give a
-different result. Keep a note of the exact start and end times.
+If your test started or ended partway through a day, use **Export exact
+window** beside it. That file is the same receipt with the opening times of
+the first and last bars the test scored, in UTC. Krellbot does not export
+the exact window of a test that scored bars of a holdout, such as a
+confirmation run. For such a test the file alone does not give the exact
+window, and a rerun from it can cover more bars and give a different result.
+Keep a note of its exact start and end times. A test saved before
+the v0.9.9 release (3 December 2026) kept no run record, so its exact window cannot be confirmed: run
+it again to export the window. Krellbot does not read an exact-window file
+back yet: enter its two times yourself when you rerun.

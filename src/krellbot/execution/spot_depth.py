@@ -1,8 +1,31 @@
 """Depth-constrained spot orders against one supplied snapshot, without any wallet access."""
 
-from decimal import Decimal, localcontext
+from decimal import (
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    DivisionByZero,
+    Inexact,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 
 from krellbot.data.spot_books import _AMOUNT, DEPTH
+
+# Never the caller's context, so its rounding cannot turn 2 - 2 into -0 or shorten a product.
+# Amounts have at most 30 digits and fees at most 5, so 72 digits hold every result exactly.
+# Inexact is trapped: a result that would need rounding raises instead.
+_DEPTH_CONTEXT = Context(
+    prec=72,
+    rounding=ROUND_HALF_EVEN,
+    Emin=-999999,
+    Emax=999999,
+    capitals=1,
+    clamp=0,
+    flags=[],
+    traps=[InvalidOperation, DivisionByZero, Overflow, Inexact],
+)
 
 
 def _positive(number: Decimal) -> bool:
@@ -52,8 +75,7 @@ def walk(book: dict, *, side: str, quantity: Decimal, limit: Decimal | None, fee
     legs = []
     left = quantity
     fee = total = Decimal(0)
-    with localcontext() as ctx:
-        ctx.prec = 72  # Up to 30 digits per factor plus fees and 50 levels.
+    with localcontext(_DEPTH_CONTEXT):
         residual[take] = []
         for p, q in book[take]:
             price, size = Decimal(p), Decimal(q)
@@ -69,12 +91,19 @@ def walk(book: dict, *, side: str, quantity: Decimal, limit: Decimal | None, fee
             if size:
                 residual[take].append([p, format(size, "f")])
         filled = quantity - left
+        # Size left over stopped at the limit when the last recorded level is at or beyond the limit, since
+        # any deeper level is beyond it too. Otherwise the recorded levels ran out first, and liquidity past
+        # them is unknown. Neither is filled.
+        last = Decimal(book[take][-1][0]) if book[take] else None
+        limited = limit is not None and last is not None and (last >= limit if buy else last <= limit)
+        because = None if not left else "limit_price" if limited else "end_of_recorded_depth"
         return {
             "side": side,
             "status": "unfilled" if not legs else "partial" if left else "filled",
             "requested": format(quantity, "f"),
             "filled": format(filled, "f"),
             "remaining": format(left, "f"),
+            "unfilled_because": because,
             "limit": format(limit, "f") if limit is not None else None,
             "fee_bps": fee_bps,
             "fee": format(fee, "f"),
@@ -113,15 +142,27 @@ def walk_queue(
         residual = order.pop("remaining_depth")
         legs.extend({**leg, "order": position} for leg in order["legs"])
         orders.append(order)
-    with localcontext() as ctx:
-        ctx.prec = 72
+    # Earlier orders can take every recorded level, so the residual no longer shows where the recorded
+    # levels ended. Size left over is judged against the snapshot's own last level, as one order would be.
+    shown = book["asks" if side == "buy" else "bids"]
+    last = Decimal(shown[-1][0]) if shown else None
+    limited = limit is not None and last is not None and (last >= limit if side == "buy" else last <= limit)
+    because = "limit_price" if limited else "end_of_recorded_depth"
+    for order in orders:
+        if order["unfilled_because"] is not None:
+            order["unfilled_because"] = because
+    # The same fixed context as each walk, never the caller's. The orders share one book, so the sums stay
+    # within what a single walk of the whole book could reach, and stay exact.
+    with localcontext(_DEPTH_CONTEXT):
         totals = {
             key: format(sum(Decimal(o[key]) for o in orders), "f")
             for key in ("requested", "filled", "remaining", "notional", "fee", "quantity_delta", "cash_delta")
         }
+    left = Decimal(totals["remaining"])
     return {
         **totals,
-        "status": "unfilled" if not legs else "partial" if Decimal(totals["remaining"]) else "filled",
+        "status": "unfilled" if not legs else "partial" if left else "filled",
+        "unfilled_because": because if left else None,
         "side": side,
         "limit": orders[0]["limit"],
         "fee_bps": fee_bps,

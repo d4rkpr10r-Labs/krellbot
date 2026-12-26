@@ -4,13 +4,18 @@
 // one indicator or a two-average crossover (indicator names kept as the pack
 // has them), optional single-level all/any
 // nesting with a close-vs-threshold confirm leaf, percentage or ATR protective
-// stops, and one or two kraken|coinbase|binance|gate|pionex|okx|bybit|kucoin|ourbit|toobit|xt|mexc|deepcoin|lbank|bitget|htx|btcc|cryptocom markets (paper-capable). Anything else
+// stops, and one or two kraken|coinbase|binance|gate|pionex|okx|bybit|kucoin|ourbit|toobit|xt|mexc|deepcoin|lbank|bitget|htx|btcc|cryptocom markets (paper-capable),
+// or one registry v2 public paper market (hyperliquid UBTC-USDC or hollaex
+// BTC-USDT, with `"venue_registry_version": 2`). Anything else
 // — deeper nesting, extra indicator params (power_mean / roofing), more than
 // two markets, unknown keys — returns null from `readOwnedStrategy` so the
 // editor never silently rewrites or strips it.
+//
+// Imports name their `.ts` files so plain Node ESM can load this builder.
 
 import type { Pack } from "./client";
 import { KRAKEN_BTC_USD_VENUE_SYMBOL } from "../../markets/krakenBtcUsd.ts";
+import { publicPair, publicVenue, type PublicVenue } from "../paper/marketAvailability.ts";
 
 export const INDICATOR_NAME = "ma";
 export const FAST_INDICATOR_NAME = "fast";
@@ -49,7 +54,7 @@ export const COMPARISONS = [
 export type Comparison = (typeof COMPARISONS)[number];
 
 export const VENUES = ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom", "binanceus", "phemex", "bingx", "coinex", "bitmart", "weex"] as const;
-export type Venue = (typeof VENUES)[number];
+export type Venue = (typeof VENUES)[number] | PublicVenue;
 
 /** Canonical Binance-class paper wave pair (concatenated BASEQUOTE). */
 export const BINANCE_PAPER_WAVE_PAIR = "BTCUSDT";
@@ -258,7 +263,7 @@ function isComparison(value: unknown): value is Comparison {
 }
 
 function isVenue(value: unknown): value is Venue {
-  return typeof value === "string" && (VENUES as readonly string[]).includes(value);
+  return publicVenue(value) || (typeof value === "string" && (VENUES as readonly string[]).includes(value));
 }
 
 function isStopKind(value: unknown): value is StopKind {
@@ -561,6 +566,17 @@ export function readOwnedStrategy(pack: Pack | null): OwnedStrategyFormState | n
     "risk",
     "markets",
   ]);
+  // A registry v2 public market is the pack's one market, under the integer
+  // selector and on that venue's one pair. It never joins another market.
+  const [first] = parsedMarkets;
+  if (publicVenue(first.venue)) {
+    if (pack.venue_registry_version !== 2 || parsedMarkets.length !== 1 || first.pair !== publicPair(first.venue)) {
+      return null;
+    }
+    allowedKeys.add("venue_registry_version");
+  } else if (parsedMarkets.some((row) => publicVenue(row.venue))) {
+    return null;
+  }
   for (const key of Object.keys(pack)) {
     if (!allowedKeys.has(key)) {
       return null;
@@ -746,6 +762,13 @@ export function buildOwnedStrategyPack(
             mult: Number(state.atrMult),
           },
         };
+  // A public market stands alone, on its one pair, and writes the registry v2 selector.
+  if (publicVenue(state.venue) && (state.pair !== publicPair(state.venue) || state.secondPair.trim() !== "")) {
+    return null;
+  }
+  if (publicVenue(state.secondVenue) && state.secondPair.trim() !== "") {
+    return null;
+  }
   const markets: { venue: Venue; pair: string }[] = [
     { venue: state.venue, pair: state.pair },
   ];
@@ -761,6 +784,7 @@ export function buildOwnedStrategyPack(
     exitLeaf: LeafCondition,
   ): Pack => ({
     schema_version: 1,
+    ...(publicVenue(state.venue) ? { venue_registry_version: 2 } : {}),
     id: state.id,
     version,
     label: state.name,

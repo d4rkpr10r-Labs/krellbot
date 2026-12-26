@@ -27,6 +27,7 @@ Test layout:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -105,9 +106,7 @@ def asgi_call(
         "root_path": "",
     }
 
-    from tests.asgi_loop import run_request
-
-    run_request(app, scope, receive, send)
+    asyncio.run(app(scope, receive, send))
 
     flat: list[tuple[str, str]] = []
     set_cookies: list[str] = []

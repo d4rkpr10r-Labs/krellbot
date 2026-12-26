@@ -1,8 +1,8 @@
-import { SpotIntrabar } from "./SpotIntrabar";
 import { useEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { readJson } from "../markets/client";
 import type { PaperRun } from "./client";
+import { SpotIntrabar } from "./SpotIntrabar";
 import { SpotSensitivity } from "./SpotSensitivity";
 
 type Outcome = {

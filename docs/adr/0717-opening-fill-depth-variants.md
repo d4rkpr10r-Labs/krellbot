@@ -1,40 +1,50 @@
-# 0717. Keep the selected opening fill when testing depth and delay
+# 0717. Study a checked Research fill's depth, delay and queue
+
+## Context
+
+The Research check (ADR 0715) walks one fill on one recorded book. The
+depth study (ADR 0714) varies depth, delay and queue, but only for an
+order typed against one of the pair's newest snapshots, at the paper
+venue's fee. Retyping a checked fill loses its exact quantity and the
+run's fee, and the book it used may no longer be among the latest 64.
 
 ## Decision
 
-Reference a Research comparison by job, opening timestamp and study
-digest. Include the job in that digest. Before each simulation, reload
-the recorded fills and receipt, repeat the as-of lookup and require the
-same comparison digest, venue, pair, side, quantity and sequence. Compare
-the selected book digest and observed time again inside the simulation.
-Preserve the original price, quantity, fee, timestamp, receipt and run
-identity in the simulation receipt. A different as-of book, changed
-fill or gap at the selected observation invalidates the selection.
+A depth-fill request may carry a `research` reference: job ID, bar time,
+run ID, receipt digest and the checked book's digest. The route refuses a
+malformed reference, or one sent with a limit, before it reads anything,
+as it refuses its other fields. Before each estimate the server runs the
+bar's check again from the run's own records, with every ADR 0715 refusal
+(a confirmation run, a declared holdout, records that do not check out).
+The check must still compare exactly the requested side, quantity text,
+book sequence and book digest, for that run, receipt and market. Only then
+is the book read by its sequence, whatever its age, and its digest must
+still match. A book replaced or removed since is refused, never swapped.
 
-Read one observation for an immediate simulation. For sensitivity, read
-at most 64 consecutive local observations starting with the requested
-sequence on the specified provider and market. Never replace a missing
-anchor with a later observation. Historical snapshots can outlive a
-watch or leave the recent list.
+The fee is the run's rate. The zero-delay rows use the checked book, and a
+delay counts from the bar's open, so a delayed row's recorded delay is
+measured from the open. The reference sits inside the receipt and its
+digest. Nothing is written. The workstation shows an answer only when it
+echoes the reference, the book digest and the run's fee.
 
-## Alternatives and consequences
+An order typed by hand still uses only the pair's latest 64 recordings.
+`GET /api/v1/paper/depth-fill/snapshots?venue=&pair=` lists them oldest
+first, with sequence, recorded time and gap kind: one read through the
+primary key, at most 64 rows, off the event loop, behind the read gate,
+`no-store`. Any other query or a body is refused. An unreadable archive
+answers 409, and so does one that is not a regular file, which is never
+opened, as in ADR 0715. Times stay as recorded, so a clock that stepped back
+shows an earlier time on a later row. A failed read is listed but cannot
+be chosen. A listed snapshot that has left the latest 64 is refused.
 
-Passing editable amounts through a link would lose the run identity
-and silently substitute the venue's current paper fee. Research keeps
-the recorded fee and starts its delay at the order's bar open. A book
-observed 500 ms before that open may have a successor 14,500 ms after
-it. A requested 15,000 ms delay must skip that successor and show the
-actual longer wait. Check every intervening sequence for gaps. The
-zero-delay baseline uses only the original as-of observation.
+## Consequences and reversal
 
-Manual simulations keep the paper venue fee and measure delay from
-the explicitly selected observation. Both modes use isolated orders
-and optional FIFO stress. Neither changes the backtest or paper wallet.
-The hashes check consistency of local records, without authenticating
-the workstation or establishing real fills.
-
-## Reversal
-
-Remove the Research handoff and its optional request field. Keep
-historical comparison receipts as evidence. The underlying archive,
-backtest receipts and manual depth simulation format do not change.
+Research opens the existing study under a compared check, with the fill,
+book and fee fixed. It keeps them, and anything typed, while the panel
+checks again. A reload closes it. A quantity with more digits than the
+study takes is not carried, so nothing is rounded. Each result walks
+recorded books for that order alone or, with depth shared in arrival
+order, for identical copies of it after a hypothetical order ahead. It is
+never a real fill and changes no backtest, balance, run or order.
+Removing the field, the listing route and the opener reverses the change.
+Receipts without the field are unchanged.

@@ -29,8 +29,11 @@ import jsonschema
 
 from . import indicators as ind
 from . import parameters as sweep
-from .formats import EVENT_ARM_REFUSAL, UNKNOWN_REFUSAL, pack_format
+from .event_contract import check_event
+from .formats import EVENT_ARM_REFUSAL, JOINT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL, pack_format
+from .joint import check_joint
 from .modes import check_mode_contract
+from .spot_plan import check_execution
 
 _MAX_DEPTH = 3
 _MAX_LOOKBACK = 600
@@ -72,9 +75,19 @@ def check(pack: Any, *, expand_parameters: bool = True) -> list[dict]:
         return []
     if kind == "event_contract":
         return [{"field": "asset_class", "message": EVENT_ARM_REFUSAL}]
+    if kind == "joint":
+        return [{"field": "asset_class", "message": JOINT_ARM_REFUSAL}]
+    if kind == "spot_plan":
+        return [{"field": "execution", "message": PLAN_ARM_REFUSAL}]
     if kind == "unknown" and "schema_version" in pack:
         return [{"field": "schema_version", "message": UNKNOWN_REFUSAL}]
     schema = _schema()
+    if "venue_registry_version" in pack:
+        from .venue_registry import extension_schema
+
+        if type(pack["venue_registry_version"]) is not int or pack["venue_registry_version"] != 2:
+            return [{"field": "venue_registry_version", "message": "Expected the integer registry version 2."}]
+        schema = extension_schema(schema)
     validator = jsonschema.Draft202012Validator(schema)
     seen: set[tuple] = set()
     for err in validator.iter_errors(pack):
@@ -135,6 +148,9 @@ def _format_path(path) -> str:
 
 def _semantic_checks(pack: dict) -> list[dict]:
     errors: list[dict] = []
+    guard = pack["risk"].get("protections", {}).get("stoploss_guard")
+    if guard and guard["stops"] > guard["trades"]:
+        errors.append({"field": "risk.protections.stoploss_guard.stops", "message": "must fit the trade window"})
     errors.extend(_check_indicators(pack))
     errors.extend(_check_operands(pack))
     for kind in ("entry", "exit"):
@@ -441,7 +457,24 @@ def _and(parts: list[str]) -> str:
     return f"{', '.join(parts[:-1])} and {parts[-1]}"
 
 
+def check_document(pack: object) -> list[dict]:
+    """Lint for inspection and distribution. Execution keeps the original check() gate."""
+    kind = pack_format(pack)
+    if kind == "event_contract":
+        return check_event(pack)
+    if kind == "joint":
+        return check_joint(pack)
+    if kind != "spot_plan":
+        return check(pack)
+
+    # Reuse all v1 semantic checks and sweep validation. This temporary copy is
+    # never persisted, hashed or sent to the evaluator.
+    base = {**pack, "schema_version": 1}
+    base.pop("execution", None)
+    return check_execution(pack) + check(base)
+
+
 def lint_pack(path) -> list[dict]:
     """Load a pack from `path` and validate it. Returns [] if valid or legacy."""
     data = json.loads(path.read_text(encoding="utf-8"))
-    return check(data)
+    return check_document(data)

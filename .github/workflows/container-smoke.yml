@@ -1,0 +1,32 @@
+name: Cloud container smoke
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/container-smoke.yml"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "deploy/**"
+      - "scripts/ci_smoke_container.sh"
+      - "frontend/**"
+      - "src/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "README.md"
+      - "LICENSE"
+      - "docs/cloud.md"
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exercise the paper workstation and scheduler without publishing
+        run: bash scripts/ci_smoke_container.sh
