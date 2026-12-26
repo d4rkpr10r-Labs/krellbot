@@ -3,7 +3,10 @@ import { plainTime } from "../../components/format/timeFormat";
 import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
-import { ALL_HELD, evidenceOf, heldParams, reason, RefusalInspector, type Held } from "./RefusalInspector";
+import {
+  ALL_HELD, evidenceOf, heldParams, JournalRefusals, journalEvidenceOf, journalWithheld, reason, RefusalInspector,
+  type Held,
+} from "./RefusalInspector";
 import { RerunDecision, type ReplayReference } from "./RerunDecision";
 import { ScheduledDecisions } from "./ScheduledDecisions";
 import { SynchronizedModes, type BacktestBar, type BacktestLane } from "./SynchronizedModes";
@@ -38,6 +41,8 @@ type Answer = {
   venue: string; pair: string; pack_id: string; label: string;
   unavailable?: { message: string; code?: string };
   scheduled?: unknown;
+  journal_refusals?: unknown;
+  journal_withheld?: unknown;
   window: { from_bar_ms: number; to_bar_ms: number };
   replay: ReplayReference;
   research_run: { run_id: string; same_dataset: boolean } | null;
@@ -181,7 +186,24 @@ function Window({ market, request, open, prefix, announce, held, change }: {
         ...(view.code ? { refusal_code: view.code } : {}),
       })} />;
   }
-  if (data.status === "unavailable") return say(undefined, "Unavailable · " + (data.unavailable?.message ?? "Unknown reason"));
+  if (data.status === "unavailable") {
+    const unavailable = say(undefined, "Unavailable · " + (data.unavailable?.message ?? "Unknown reason"));
+    // Without candles no replay runs, so Why different? lists the blocks paper's own journal recorded instead. Only
+    // its own read shows them: a comparison's link or page never opens as that list.
+    if (link || request.identity || data.unavailable?.code !== "no_covering_dataset") return unavailable;
+    // A locked holdout hides the list, and the answer says only why.
+    const withheld = journalWithheld(data.journal_withheld);
+    if (withheld) return <>{unavailable}<p>{withheld}</p></>;
+    if (data.journal_refusals === undefined) return unavailable;
+    return <>
+      {unavailable}
+      <JournalRefusals served={data.journal_refusals} asked={asked} held={held} change={change} market={market}
+        identity={journalEvidenceOf(data)} announce={announce}
+        read={blocks => "/api/v1/paper/replay-compare?" + new URLSearchParams({
+          venue: market.venue, pair: market.pair, start: "0", limit: "1", ...heldParams(blocks),
+        })} />
+    </>;
+  }
   const info = data.comparison;
   if (data.status !== "compared" || typeof data.label !== "string" || info?.version !== "1" ||
       !info.attribution?.coverage || !info.page || !info.rules || !Array.isArray(data.bars) || (!data.bars.length && !link) ||
