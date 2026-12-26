@@ -12,8 +12,10 @@ filters classify records for the Operations journal panel (M20.5).
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import hashlib
+import io
 import json
 import os
 import sys
@@ -40,6 +42,11 @@ BROWSE_MODES = frozenset({"paper", "live"})
 
 # Live refuse / fence reasons journalled by the live tick path (no ``detail.mode``).
 _LIVE_REASON_MARKERS = frozenset({"live_refused", "live_fenced"})
+
+# ``run.RULES_KEPT_COPY``: the hold of a paper run that follows the copy of its
+# rules kept when it started. Unlike other holds it is recorded on every bar
+# the copy decides, a sale's or a stop fill's included.
+_KEPT_COPY_HOLD = "strategy_file_unreadable"
 
 DEFAULT_TAIL = 5
 
@@ -118,7 +125,9 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
         code = detail.get("code") or "store_refused"
         return f"refused: {code}" + (f" ({pair})" if pair else "")
     intent = detail.get("intent_refused")
-    if intent:
+    traded = any(qty(key) not in ("0", "0.0") for key in ("entry_qty", "exit_qty", "stop_qty"))
+    # A bar the kept copy decided that traded says what it traded, below.
+    if intent and not (intent == _KEPT_COPY_HOLD and traded):
         return f"refused: {intent}" + (f" ({pair})" if pair else "")
     if kind == "user_policy" and detail.get("event") == "refused":
         code = detail.get("code") or reason or "refused"
@@ -133,9 +142,14 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
             price = limit.get("price") if isinstance(limit, dict) else None
             return f"{head} waiting for limit {price or 'unknown'}"
         if isinstance(slot, dict) and slot.get("reason") == "time_exit":
+            if qty("exit_qty") in ("0", "0.0"):
+                # The tick held the exit, for example while an earlier one is unsettled.
+                return f"{head} time exit due, holding {qty('owned_qty_after')}"
             return f"{head} time exit, sold {qty('exit_qty')}, remaining {qty('owned_qty_after')}"
         if isinstance(slot, dict) and slot.get("reason") == "take_profit":
-            return f"{head} take-profit sale {qty('exit_qty')}, remaining {qty('owned_qty_after')}"
+            # A sale reconciled from the wallet's receipt has no remaining quantity on record.
+            rest = f", remaining {qty('owned_qty_after')}" if "owned_qty_after" in detail else ""
+            return f"{head} take-profit sale {qty('exit_qty')}{rest}"
         if isinstance(slot, dict) and slot.get("outcome") == "filled":
             return f"{head} recurring buy {qty('entry_qty')}, spent {slot.get('debit', '?')}, allocated {slot.get('allocated', '?')} of {slot.get('cap', '?')}"
         if (
@@ -198,7 +212,7 @@ def _save_model(path: Path, fd: int, line: bytes, model: dict) -> None:
             return
         end = os.lseek(fd, 0, os.SEEK_CUR)
         target = _model_path(path)
-        paths.ensure_directory(target.parent, mode=0o700, parents=False)
+        target.parent.mkdir(mode=0o700, exist_ok=True)
         data = json.dumps([end, model, _model_digest(end, line, model)], separators=(",", ":"))
         dest = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
         try:
@@ -210,14 +224,20 @@ def _save_model(path: Path, fd: int, line: bytes, model: dict) -> None:
         return
 
 
+_MODEL_MONTH_BYTES = 8 * 1024 * 1024
+_MODEL_MONTH_RECORDS = 32_768
+
+
 def _models(path: Path) -> dict:
     """Read a month once. Ambiguous, torn and unknown declarations stay unavailable."""
-    try:
-        data = _model_path(path).read_bytes()
-    except OSError:
+    from krellbot.application.strategy import _read_regular_file
+
+    data = _read_regular_file(_model_path(path), _MODEL_MONTH_BYTES)
+    # Never trust a prefix. A later declaration can invalidate an earlier offset.
+    if data is None or data.count(b"\n") > _MODEL_MONTH_RECORDS:
         return {}
     models = {}
-    for line in data.splitlines(keepends=True):
+    for line in io.BytesIO(data):
         if not line.endswith(b"\n"):
             continue
         try:
@@ -277,13 +297,26 @@ def drop_export_secret_fields(record: Any) -> Any:
     return record
 
 
-def read_records_lenient(home: Path) -> list[dict]:
+@dataclasses.dataclass
+class Skipped:
+    """What ``read_records_lenient`` skipped: lines that are not a JSON object, by file name, and files it could not read.
+
+    A blank line holds no record, so it is not counted.
+    """
+
+    lines: dict[str, int] = dataclasses.field(default_factory=dict)
+    files: list[str] = dataclasses.field(default_factory=list)
+
+
+def read_records_lenient(home: Path, skipped: Skipped | None = None) -> list[dict]:
     """Return valid dict journal records under ``home/journal``, oldest first.
 
     Malformed lines and unreadable files are skipped (API/history style),
     never fatal: a torn last line must not take the browse panel down.
-    Non-dict JSON values are skipped. For paper ticks, attach only a
-    verified model declaration. Never expose sidecar offsets or digests.
+    Non-dict JSON values are skipped. ``skipped``, when given, counts what
+    was skipped, for a reader that must say its records may be incomplete.
+    For paper ticks, attach only a verified model declaration. Never
+    expose sidecar offsets or digests.
     """
 
     journal_dir = Path(home) / "journal"
@@ -294,16 +327,20 @@ def read_records_lenient(home: Path) -> list[dict]:
         try:
             data = path.read_bytes()
         except OSError:
+            if skipped is not None:
+                skipped.files.append(path.name)
             continue
         models = _models(path)
         end = 0
-        for line in data.splitlines(keepends=True):
+        for line in io.BytesIO(data):
             end += len(line)
             try:
                 record = json.loads(line.decode("utf-8"))
             except (ValueError, RecursionError):
-                continue
+                record = None
             if not isinstance(record, dict):
+                if skipped is not None and line.strip():
+                    skipped.lines[path.name] = skipped.lines.get(path.name, 0) + 1
                 continue
             detail = record.get("detail")
             if record.get("kind") == "tick" and isinstance(detail, dict) and detail.get("mode") == "paper":

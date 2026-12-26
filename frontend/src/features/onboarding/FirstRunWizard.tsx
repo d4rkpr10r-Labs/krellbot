@@ -56,6 +56,9 @@ import { SpotStartContract } from "../paper/PaperContract";
  * again (each open has its own token). The connect wizard removes any
  * connection it stored but did not finish.
  */
+import { SavedRunSummary } from "../paper/RunSummary";
+import { StarterRunSlot, StarterRunToggle } from "./StarterRunExample";
+import type { OwnedRevisionBytes } from "../strategies/libraryClient";
 import {
   useCallback,
   useEffect,
@@ -69,6 +72,7 @@ import { releaseCopy } from "../../release/releaseCopy";
 import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
 import type {
+  FleetArmedClient,
   PaperClient,
   PaperCommandResult,
   PaperStatus,
@@ -150,6 +154,8 @@ export const DEFAULT_FIRST_RUN_WIZARD_STEPS: ReadonlyArray<FirstRunWizardStep> =
 
 /** Same initial paper-arm defaults as the Run panel. Paper mode only. */
 const WIZARD_MARKETS = { kraken: "XXBTZUSD", coinbase: "BTC-USD" } as const;
+/** Where a starter's example run opens on the choose step: under the tiles, across the step. */
+const WIZARD_EXAMPLE_ID = "first-run-wizard-example";
 const WIZARD_PAPER_BALANCE = "1000";
 
 /** The status chip in the paper-only build; the release copy has both forms. */
@@ -441,6 +447,7 @@ export type FirstRunWizardProps = {
   onMeetKrell?: () => void;
   /** Open the prediction browser directly, without a crypto starter. */
   onBrowseMarkets?: () => void;
+  onOpenPaperRuns?: () => void;
   /**
    * Fired when the step primary is pressed. Return false to keep the step.
    */
@@ -460,7 +467,7 @@ export type FirstRunWizardProps = {
   /** Catalogue loader. Defaults to the session starter fetch when saving. */
   loadStarters?: () => Promise<StarterCatalogue>;
   /** Existing paper client. Omit to advance Start paper run without arming. */
-  paperClient?: PaperClient;
+  paperClient?: PaperClient & Partial<FleetArmedClient>;
   /**
    * Loopback session started by App. Real starter and paper calls wait
    * for it so a fast Try click is not refused with 403.
@@ -561,7 +568,7 @@ async function validateStarter(
   loadStarters: () => Promise<StarterCatalogue>,
   starterId: string,
   venue: keyof typeof WIZARD_MARKETS,
-): Promise<{ revisionId: string } | { message: string }> {
+): Promise<{ revisionId: string; revision: OwnedRevisionBytes } | { message: string }> {
   let catalogue: StarterCatalogue;
   try {
     catalogue = await loadStarters();
@@ -588,7 +595,10 @@ async function validateStarter(
           .join("; ") || `validation left state ${validated.state}`;
       return { message: `Could not save that strategy: ${detail}` };
     }
-    return { revisionId: validated.revision_id };
+    return {
+      revisionId: validated.revision_id,
+      revision: { revision_id: validated.revision_id, state: validated.state, bytes: JSON.stringify(validated.pack) },
+    };
   } catch (error) {
     return { message: `Could not save that strategy: ${errorText(error)}` };
   }
@@ -734,6 +744,7 @@ export function FirstRunWizard({
   onShowMeAround,
   onMeetKrell,
   onBrowseMarkets,
+  onOpenPaperRuns,
   onPrimaryAction,
   onSelectStarter,
   syncKey = 0,
@@ -752,6 +763,10 @@ export function FirstRunWizard({
   const [enterKey, setEnterKey] = useState(0);
   const [chooseBusyId, setChooseBusyId] = useState<string | null>(null);
   const [chooseError, setChooseError] = useState<string | null>(null);
+  // The starter whose example run is open on the choose step, if any, and the step entry it opened
+  // on (enterKey): any step change closes it, so it never reopens on a later visit. In memory only.
+  const [example, setExample] = useState<{ id: string; entry: number } | null>(null);
+  const [validated, setValidated] = useState<OwnedRevisionBytes>();
   const [armBusy, setArmBusy] = useState(false);
   const [armError, setArmError] = useState<string | null>(null);
   // The last arm's outcome is unknown: offer Check status, and check
@@ -780,6 +795,11 @@ export function FirstRunWizard({
   const dialog = useRef<HTMLDivElement>(null);
   const stepPrompt = useRef<HTMLHeadingElement>(null);
   const session = useRef(sessionReady);
+  const readSummary = useCallback(async (revisionId: string) => {
+    if (sessionReady && !await sessionReady) throw new Error("Local session unavailable");
+    if (!paperClient?.readRunSummary) throw new Error("Revision unavailable");
+    return paperClient.readRunSummary(revisionId);
+  }, [paperClient, sessionReady]);
   const assumptionsLoader = useRef(loadPaperAssumptions ?? fetchPaperAssumptions);
 
   useEffect(() => {
@@ -948,10 +968,6 @@ export function FirstRunWizard({
     };
   }, [activeStep.id, assumptionsVenue, paperClient, visible]);
 
-  if (!visible) {
-    return null;
-  }
-
   /** The open connect frame's token; the frame shows on the welcome step only. */
   const connectGen = activeStep.id === "welcome" ? meetKrellGen : null;
   const connecting = connectGen !== null;
@@ -966,6 +982,30 @@ export function FirstRunWizard({
   const stepNumber = stepIndexOf(steps, activeStep.id) + 1;
   const isWin = activeStep.id === "win";
   const showPaths = activeStep.id === "welcome" && !connecting && onBrowseMarkets !== undefined;
+  // A new loopback port gets fresh browser storage, even for a returning home.
+  const [hasSavedPaper, setHasSavedPaper] = useState(false);
+  useEffect(() => {
+    setHasSavedPaper(false);
+    if (!visible || !showPaths || !onOpenPaperRuns || !paperClient?.listFleet || !sessionReady) return;
+    let active = true;
+    const listFleet = paperClient.listFleet;
+    void sessionReady.then(async (ready) => {
+      if (!ready || !active) return;
+      const fleet = await listFleet();
+      if (active && fleet.armed === true && fleet.deployments.some((row) => row.mode === "paper")) {
+        setHasSavedPaper(true);
+      }
+    }).catch(() => {
+      // A failed read leaves the normal first-run choices available.
+    });
+    return () => { active = false; };
+  }, [visible, showPaths, onOpenPaperRuns, paperClient, sessionReady]);
+
+
+  if (!visible) {
+    return null;
+  }
+
   const statusWired = activeStep.id === "status" && paperClient !== undefined;
   const assumptions = statusWired ? assumptionRows(assumptionsPhase) : [];
   const inDetails = (row: AssumptionRow) => row.id === "stop" || row.id === "slippage";
@@ -1114,6 +1154,7 @@ export function FirstRunWizard({
         setChooseError(saved.message);
         return;
       }
+      setValidated(saved.revision);
       persist({ ...persisted("active", "start_paper", starterId, saved.revisionId), marketVenue: state.marketVenue ?? "kraken" });
     } finally {
       inFlight.current = false;
@@ -1219,6 +1260,7 @@ export function FirstRunWizard({
           setArmError(saved.message);
           return;
         }
+        setValidated(saved.revision);
         revisionId = saved.revisionId;
         persist(
           persisted(
@@ -1228,6 +1270,9 @@ export function FirstRunWizard({
             revisionId,
           ),
         );
+        // A resumed choice without a revision has never shown the validated
+        // rules. Return to the review before a separate Start press.
+        return;
       }
       const arm = paperClient.arm;
       if (arm === undefined) {
@@ -1371,6 +1416,8 @@ export function FirstRunWizard({
     if (gate === false) {
       return;
     }
+    // Trying a starter closes its example at once, not only once the step moves.
+    setExample(null);
     void saveStarter(starterId);
   }
 
@@ -1389,9 +1436,12 @@ export function FirstRunWizard({
   const primaryLabel =
     activeStep.id === "start_paper" && armBusy
       ? "Starting…"
-      : activeStep.primaryLabel;
+      : activeStep.id === "start_paper" && paperClient && strategyClient && !state.revisionId
+        ? "Review paper setup"
+        : activeStep.primaryLabel;
 
   const isChoose = activeStep.id === "choose";
+  const exampleId = isChoose && example?.entry === enterKey ? example.id : null;
   const wizardClassName = isWin
     ? "kbot-first-run-wizard kbot-first-run-wizard--win"
     : isChoose
@@ -1507,6 +1557,18 @@ export function FirstRunWizard({
                     </button>
                   </section>
                 </div>
+                {hasSavedPaper && onOpenPaperRuns ? (
+                  <button
+                    type="button"
+                    className="kbot-first-run-wizard__secondary"
+                    onClick={() => {
+                      persist(persisted("skipped", "welcome", null));
+                      onOpenPaperRuns();
+                    }}
+                  >
+                    Open saved paper runs
+                  </button>
+                ) : null}
               </>
             ) : null}
 
@@ -1651,6 +1713,12 @@ export function FirstRunWizard({
                             {card.description}
                           </p>
                         </div>
+                        <StarterRunToggle
+                          title={card.title}
+                          open={exampleId === id}
+                          controls={WIZARD_EXAMPLE_ID}
+                          onToggle={() => setExample(exampleId === id ? null : { id, entry: enterKey })}
+                        />
                         <button
                           type="button"
                           className={
@@ -1669,6 +1737,13 @@ export function FirstRunWizard({
                     );
                   })}
                 </ul>
+                {exampleId !== null ? (
+                  <StarterRunSlot
+                    domId={WIZARD_EXAMPLE_ID}
+                    id={exampleId}
+                    title={CONSUMER_STARTER_CARDS[exampleId]!.title}
+                  />
+                ) : null}
                 {chooseError !== null ? (
                   <p
                     className="kbot-first-run-wizard__alert"
@@ -1693,6 +1768,10 @@ export function FirstRunWizard({
                 <SpotStartContract wizard venue={state.marketVenue} pair={WIZARD_MARKETS[state.marketVenue]} timeframe="1h" />
               </div>
             ) : null}
+            {activeStep.id === "start_paper" && state.revisionId && (
+              <SavedRunSummary read={paperClient?.readRunSummary ? readSummary : undefined} revisionId={state.revisionId} validated={validated}
+                market={{ venue: state.marketVenue ?? "kraken", pair: WIZARD_MARKETS[state.marketVenue ?? "kraken"] }} />
+            )}
           </WizardScrollBody>
 
           <div className="kbot-first-run-wizard__actions" data-testid="first-run-wizard-actions">

@@ -61,16 +61,6 @@
   max-width: 62ch;
 }
 
-.kbot-ops .kbot-ops__head {
-  align-items: flex-start;
-}
-
-.kbot-ops .kbot-ops__head-titles {
-  display: grid;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
 .kbot-ops .kbot-ops__read-age {
   font-size: var(--font-size-sm);
   line-height: 1.55;
@@ -178,7 +168,9 @@
   padding: 0;
 }
 
-.kbot-ops .kbot-disclosure__body > section {
+/* The shell paints every `section.kbot-…` as a panel and loads after this
+   file, so the shell prefix is what lets this rule win. */
+.kbot-shell .kbot-shell__main .kbot-ops .kbot-disclosure__body > section {
   background: none;
   border: 0;
   border-radius: 0;
@@ -378,6 +370,18 @@
   color: var(--caution-text, #e2c193);
 }
 
+/* The row's new-buys state and its last check, each a sentence on its own line (M41.17). */
+.kbot-ops .kbot-ops__entries-state,
+.kbot-ops .kbot-ops__last-check {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  color: var(--text, #e9f0f5);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
 .kbot-ops .kbot-ops__row-actions {
   display: flex;
   gap: 8px;
@@ -444,10 +448,13 @@
   align-items: start;
   align-content: start;
   min-width: 0;
-  padding: 9px 12px;
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-control, 7px);
-  background: color-mix(in srgb, var(--navy, #0e1c29) 30%, var(--surface, #14222e));
+  /* The alerts panel is the panel: each alert is a row marked by a rule on
+     its left, not a box inside it (docs/design-system.md, Surfaces). */
+  padding: var(--space-2) 0 var(--space-2) var(--space-3);
+  border: 0;
+  border-left: 3px solid var(--line, #22465d);
+  border-radius: 0;
+  background: none;
   color: var(--text, #e9f0f5);
   font-size: var(--font-size-sm);
 }
@@ -456,8 +463,7 @@
    carries the state, the color only reinforces it. The row keeps base text
    color so target/count/ts stay readable; only kind + severity go danger. */
 .kbot-ops .kbot-ops__alert--critical {
-  border-color: var(--danger-border, #7a5348);
-  background: color-mix(in srgb, var(--coral, #cc9689) 10%, var(--surface, #14222e));
+  border-left-color: color-mix(in srgb, var(--coral, #cc9689) 70%, var(--danger-border, #7a5348));
   color: var(--text, #e9f0f5);
 }
 
@@ -467,8 +473,7 @@
 }
 
 .kbot-ops .kbot-ops__alert--warning {
-  border-color: color-mix(in srgb, var(--caution-text, #e2c193) 45%, var(--line, #22465d));
-  background: color-mix(in srgb, var(--caution-bg, #2b271f) 40%, var(--surface, #14222e));
+  border-left-color: color-mix(in srgb, var(--caution-text, #e2c193) 60%, var(--line, #22465d));
 }
 
 .kbot-ops .kbot-ops__alert--warning .kbot-ops__alert-severity {
@@ -648,10 +653,8 @@
   gap: var(--space-2);
   margin: 0;
   min-width: 0;
-  padding: 8px 12px;
-  background: color-mix(in srgb, var(--navy, #0e1c29) 40%, var(--surface, #14222e));
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-control, 7px);
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  border-left: 2px solid var(--line, #22465d);
 }
 
 .kbot-ops .kbot-ops__history-facts dt {
@@ -784,11 +787,6 @@
     gap: 12px;
   }
 
-  .kbot-ops .kbot-ops__head {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
   .kbot-ops .kbot-ops__status {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -846,29 +844,51 @@
   }
 }
 
-.kbot-ops .ops-paper-health {
-  overflow-wrap: anywhere;
-  color: var(--text);
-  font-size: var(--font-size-sm);
-  line-height: 1.55;
-}
+/* ============ paper run health ============ */
 
-.ops-paper-health ul {
+.kbot-ops .kbot-ops__health-connection,
+.kbot-ops .kbot-ops__health-summary {
   margin: 0;
-  padding: 0;
-  list-style: none;
+  font-size: var(--font-size-sm);
+  color: var(--muted, #abc4d8);
+  overflow-wrap: anywhere;
 }
 
-.ops-paper-health li:has(strong) {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-2);
-  padding: var(--space-2) 0;
-  border-top: 1px solid var(--line);
+.kbot-ops .kbot-ops__health {
+  position: relative;
 }
 
-@container operations (max-width: 600px) {
-  .ops-paper-health li:has(strong) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.kbot-ops .kbot-ops__health-alert {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--caution-text, #e2c193);
+}
+
+/* Empty until updates stop. It stays in the page, out of the layout, so the
+   change is heard when it comes. */
+.kbot-ops .kbot-ops__health-alert:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Read once keeps focus while it reads, so it is marked, not disabled. */
+.kbot-ops .kbot-ops__health button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.kbot-ops .kbot-ops__health caption {
+  padding: 0 0 var(--space-2);
+  text-align: left;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label, 600);
+  color: var(--text);
+}
+
+.kbot-ops .kbot-ops__health time {
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-size: var(--font-size-xs);
 }

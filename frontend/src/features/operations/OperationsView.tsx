@@ -1,22 +1,27 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type JSX,
 } from "react";
-import { samePaperFreeze, useEntryFreeze } from "./EntryFreeze";
+import { useEntryFreeze } from "./EntryFreeze";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import { formatMarket } from "../../components/format/marketName";
 import { NameDetails } from "../../components/format/NameDetails";
-import { formatStrategyName } from "../../components/format/strategyName";
+import {
+  savedStrategyName,
+  useSavedStrategies,
+  type SavedStrategiesReader,
+} from "../../components/format/savedStrategyNames";
 import { releaseCopy, type ReleaseCopy } from "../../release/releaseCopy";
 import { ReleasePolicyScope, useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import "./OperationsView.signal.css";
 import { ALERTS_FILTER_STORAGE_KEY, AlertsFilter, unreadAlertCount } from "./AlertsFilter";
 import { DeploymentHistory } from "./DeploymentHistory";
+import { DeploymentLastCheck, type PaperHealthReader } from "./DeploymentLastCheck";
 import { summarizeOperationMode } from "./operationModeLabel";
 import { OperationsHealth } from "./OperationsHealth";
 import { summarizeDeploymentRefused } from "./deploymentRefusedSummary";
@@ -26,7 +31,13 @@ import { AcknowledgedAlertsList } from "./AcknowledgedAlertsList";
 import { summarizeAlertKind } from "./alertKindLabel";
 import { useOperationsRefresh } from "./useOperationsRefresh";
 import { summarizeAlertCode } from "./alertCodeLabel";
-import type { AlertRow, DeploymentRow, OperationsClient, OperationsViewModel } from "./client";
+import type {
+  AlertRow,
+  DeploymentRow,
+  OperationsClient,
+  OperationsViewModel,
+  SettleStopCancelResult,
+} from "./client";
 import { summarizeAlertSeverity } from "./alertSeverityLabel";
 import { LiveAuthorizationPanel } from "./LiveAuthorizationPanel";
 import { LiveSection, liveSectionPosture, type LiveSectionPosture } from "./LiveSection";
@@ -45,9 +56,15 @@ import {
   createHomeRestoreHttpClient,
   type HomeRestoreClient,
 } from "./homeRestoreClient";
+import { RestoredHomePanel } from "./RestoredHomePanel";
+import {
+  createRestoredHomeHttpClient,
+  type RestoredHomeClient,
+} from "./restoredHomeClient";
 import { SchedulerPanel } from "./SchedulerPanel";
 import { clearSchedulerFocus, schedulerFocusRequested } from "./schedulerFocus";
 import { UnresolvedOrdersList } from "./UnresolvedOrdersList";
+import { StopCancelHoldsList } from "./StopCancelHoldsList";
 import { JournalBrowsePanel } from "./JournalBrowsePanel";
 import { AgentActivity } from "./AgentActivity";
 import {
@@ -69,6 +86,8 @@ const KILL_HELPER =
   "Engaging stops new entries. Strategy exits and protective stops keep running. Engaging it does not sell or disarm.";
 const NO_ALERTS_TEXT =
   "No alerts. Refresh after a refusal or pause if you expect one.";
+// The alert `application/alerts.py` raises while a stop cancel record holds a run (M46.K7).
+const STOP_CANCEL_HELD_KIND = "stop_cancel_held";
 const NO_DEPLOYMENTS_TEXT =
   "No deployments. Start a paper run from Run.";
 const PROMO_REVISION_ID = "deployment";
@@ -80,8 +99,8 @@ const UNKNOWN_OUTCOME_TEXT =
 const LAST_READ_NEVER_TEXT =
   "Last successful read from this dashboard server: never — nothing has been read yet";
 const LAST_READ_PREFIX = "Last successful read from this dashboard server:";
-const LAST_READ_QUALIFIER =
-  "local server read age only — not exchange-candle freshness and not proof the bot is trading";
+// Each paper run's last check, on its row, is what shows it is working (M41.17).
+const LAST_READ_QUALIFIER = "local server read age only — not exchange-candle freshness";
 const MANUAL_REFRESH_LABEL = "Refresh now";
 const MANUAL_REFRESH_BUSY_LABEL = "Refreshing…";
 const LOADING_TEXT = "Loading operations…";
@@ -89,7 +108,12 @@ const LOAD_FAILURE_PREFIX = "Failed to load operations view: ";
 const PACK_LABEL = "Strategy";
 const MARKET_LABEL = "Market";
 const MODE_LABEL = "Mode";
-const ENTRIES_LABEL = "Entries";
+// The row's new-buys state, in words. With no state read, only Pause, the
+// protective control, is offered: pausing again changes nothing.
+const ENTRIES_ACTIVE_WORD = "active";
+const ENTRIES_PAUSED_WORD = "paused";
+const ENTRIES_UNKNOWN_TEXT =
+  "Krellbot could not read whether new buys are on. Pause is still offered; Resume stays off until it can. Refresh to read it again.";
 function operationsSubtitle(liveInPlace: boolean, hasFreezeControl: boolean): string {
   const control = hasFreezeControl ? "entry freeze" : "kill switch";
   const advanced = liveInPlace ? "journal, and live authorization" : "and journal";
@@ -100,6 +124,8 @@ const PROMOTE_LABEL = "Promote to live candidate";
 const LIVE_SECTION_CONTENTS = "Promote to live candidate, Live authorization and the link to Deploy.";
 const LIVE_SECTION_CONTENTS_WITHOUT_DEPLOY = "Promote to live candidate and Live authorization.";
 const NO_PROMOTE_ROWS_TEXT = "No deployments to promote.";
+/** The deployments before the first operations read: none, so nothing names them yet. */
+const NO_DEPLOYMENTS: readonly DeploymentRow[] = [];
 
 export type { OperationsClient } from "./client";
 export type OperationsViewProps = {
@@ -110,12 +136,21 @@ export type OperationsViewProps = {
   homeExportClient?: HomeExportClient;
   /** Local home restore with fence honesty (M16.6). Defaults to HTTP client. */
   homeRestoreClient?: HomeRestoreClient;
+  /** A restored home's hold on live runs, and its confirmation (M46). Defaults to HTTP client. */
+  restoredHomeClient?: RestoredHomeClient;
   /** Agent tool-call activity (M38.21). Defaults to HTTP client. */
   agentActivityClient?: AgentActivityClient;
   /** Optional navigation hook to open the Deploy view (preflight, guardrails, live arm). */
   onOpenDeploy?: () => void;
   /** Opens Run for setup without arming a strategy. */
   onOpenRun?: () => void;
+  /**
+   * Reads the saved strategies (`listOwnedDrafts`), so each deployment's
+   * strategy reads by the name Run gives it (M41.15); without it, by its id
+   * alone. Its paper health read (`getHealth`) gives each paper run's last
+   * check (M41.17); without it, no row says one.
+   */
+  paperClient?: SavedStrategiesReader & PaperHealthReader;
 };
 
 function rowId(venue: string, pair: string): string {
@@ -140,6 +175,14 @@ function pauseButtonId(venue: string, pair: string): string {
 
 function resumeButtonId(venue: string, pair: string): string {
   return `ops-resume-${venue}-${pair}`.replace(/\//g, "-");
+}
+
+function entriesStateId(venue: string, pair: string): string {
+  return `ops-entries-state-${venue}-${pair}`.replace(/\//g, "-");
+}
+
+function lastCheckId(venue: string, pair: string): string {
+  return `ops-last-check-${venue}-${pair}`.replace(/\//g, "-");
 }
 
 function pauseResultId(venue: string, pair: string): string {
@@ -351,9 +394,11 @@ export function OperationsView({
   notificationsClient,
   homeExportClient,
   homeRestoreClient,
+  restoredHomeClient,
   agentActivityClient,
   onOpenDeploy,
   onOpenRun,
+  paperClient,
 }: OperationsViewProps): JSX.Element {
   const defaultNotificationsClient = useMemo(
     () => createNotificationsHttpClient(),
@@ -364,6 +409,8 @@ export function OperationsView({
   const homeExport = homeExportClient ?? defaultHomeExportClient;
   const defaultHomeRestoreClient = useMemo(() => createHomeRestoreHttpClient(), []);
   const homeRestore = homeRestoreClient ?? defaultHomeRestoreClient;
+  const defaultRestoredHomeClient = useMemo(() => createRestoredHomeHttpClient(), []);
+  const restoredHome = restoredHomeClient ?? defaultRestoredHomeClient;
   const defaultAgentActivityClient = useMemo(
     () => createAgentActivityHttpClient(),
     [],
@@ -405,22 +452,40 @@ export function OperationsView({
     setSchedulerFocus(false);
   }, []);
 
-  const { view, viewSession, viewFreezeGeneration, fetchError, refreshing, lastSuccessAgeMs, refresh } =
-    useOperationsRefresh(client, { session: outerRelease.session, freezeGeneration: freeze?.state?.generation });
+  const { view, viewSession, fetchError, refreshing, lastSuccessAgeMs, refresh } =
+    useOperationsRefresh(client, { session: outerRelease.session });
+  // Each deployment's strategy by the name Run gives it (M41.15): the label
+  // it was saved with, read again only when another strategy is deployed.
+  const savedStrategies = useSavedStrategies(paperClient, view?.deployments ?? NO_DEPLOYMENTS);
+
+  // Check the stop (M46.K7) can leave a stop that sold before it left the
+  // book held in Unresolved orders: that list reads again whenever the answer
+  // may have written something ("changed", or "unknown" when the engine
+  // cannot say what it wrote), when no answer arrived (null: the check may
+  // still have written it), and when no stop cancel holds the run any more
+  // ("nothing_held": a tick or an earlier check settled it, and may have held
+  // a sale). It does not read again when the answer says nothing was written
+  // ("refused" or "unchanged"), so a resolve form open there stays as it is.
+  // The view reads again too, as its alerts say whether a stop cancel still
+  // holds a run.
+  const [unresolvedEpoch, setUnresolvedEpoch] = useState(0);
+  const handleStopCancelChecked = useCallback(
+    (result: SettleStopCancelResult | null): void => {
+      if (
+        result === null ||
+        result.code === "nothing_held" ||
+        (result.effect !== "refused" && result.effect !== "unchanged")
+      ) {
+        setUnresolvedEpoch((epoch) => epoch + 1);
+      }
+      void refresh();
+    },
+    [refresh],
+  );
 
   // A scheduler or another tab can change the gate between Operations polls.
   // Refresh the reason and age too, even if a freeze was released and re-engaged.
-  const paperRelease = view?.live.release_policy === "paper_only";
   const generation = freeze?.state?.generation;
-  const freezeCurrent = !freeze || (
-    !freeze.stale && typeof generation === "number" && generation === viewFreezeGeneration &&
-    freeze.state?.engaged === view?.live.kill_switch.engaged && !fetchError
-  );
-  const reviewedGeneration = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    reviewedGeneration.current = freezeCurrent ? generation ?? null : null;
-    return () => { reviewedGeneration.current = null; };
-  }, [freezeCurrent, generation]);
   const previousGeneration = useRef(generation);
   useEffect(() => {
     if (previousGeneration.current !== generation) {
@@ -551,17 +616,9 @@ export function OperationsView({
     setKillPending(true);
     setKillFeedback(null);
     try {
-      if (action === "release" && (
-        (paperRelease && (!freeze || typeof generation !== "number" || !Number.isSafeInteger(generation) || generation <= 0)) ||
-        (freeze && (!freezeCurrent || !(await samePaperFreeze(freeze)) || reviewedGeneration.current !== generation))
-      )) {
-        setKillFeedback("No command sent. Review the current freeze before releasing it.");
-        await refresh();
-        return;
-      }
       const result = action === "engage"
         ? await client.engageKill(reason.trim())
-        : paperRelease ? await client.releaseKill(generation ?? undefined) : await client.releaseKill();
+        : await client.releaseKill();
       if (result?.ok === true) {
         if (action === "engage") {
           setKillReason((current) => current === reason ? "" : current);
@@ -584,7 +641,7 @@ export function OperationsView({
       killInFlight.current = false;
       setKillPending(false);
     }
-  }, [client, freeze, freezeCurrent, generation, killReason, paperRelease, refresh, refreshFreeze]);
+  }, [client, killReason, refresh, refreshFreeze]);
 
   const handleAck = useCallback(
     async (alertId: string): Promise<void> => {
@@ -608,7 +665,7 @@ export function OperationsView({
   if (view === null && fetchError === null) {
     return (
       <section className="kbot-ops" data-testid="operations-view">
-        <h1 className="kbot-shell__heading">Operations</h1>
+        <PageHeader title="Operations" />
         <p className="kbot-ops__empty" role="status">{LOADING_TEXT}</p>
       </section>
     );
@@ -617,7 +674,7 @@ export function OperationsView({
   if (view === null) {
     return (
       <section className="kbot-ops" data-testid="operations-view">
-        <h1 className="kbot-shell__heading">Operations</h1>
+        <PageHeader title="Operations" />
         <p className="kbot-ops__empty" role="alert">
           {LOAD_FAILURE_PREFIX}
           {fetchError}
@@ -664,6 +721,15 @@ export function OperationsView({
   const liveSectionHoldsError = view.deployments.some((deployment: DeploymentRow) =>
     Boolean(promoteErrors[promoteButtonId(deployment.venue, deployment.pair)]),
   );
+  // A run a stop cancel record holds keeps Unresolved orders open, where it is
+  // listed and checked; a new hold, or one written again, reads the list again.
+  const stopCancelAlerts = view.alerts.filter(
+    (alert: AlertRow) => alert.kind === STOP_CANCEL_HELD_KIND,
+  );
+  const stopCancelKey = stopCancelAlerts
+    .map((alert: AlertRow) => `${alert.id}:${alert.first_ts}`)
+    .sort()
+    .join(",");
 
   const promoteButton = (deployment: DeploymentRow, describedBy?: string): JSX.Element => {
     const promoKey = promoteButtonId(deployment.venue, deployment.pair);
@@ -727,18 +793,11 @@ export function OperationsView({
 
   return (
     <section className="kbot-ops" data-testid="operations-view">
-      <header className="kbot-shell__pagehead kbot-ops__head">
-        <div className="kbot-shell__pagehead-copy kbot-ops__head-titles">
-          <h1 className="kbot-shell__heading">Operations</h1>
-          <p className="kbot-shell__pagesub kbot-ops__pagesub">
-            {operationsSubtitle(liveInPlace, Boolean(freeze))}
-          </p>
-          <p className="kbot-ops__read-age" data-testid="ops-last-read-age">
-            {lastSuccessAgeMs === null
-              ? LAST_READ_NEVER_TEXT
-              : `${LAST_READ_PREFIX} ${formatReadAge(lastSuccessAgeMs)} (${LAST_READ_QUALIFIER})`}
-          </p>
-        </div>
+      <PageHeader
+        title="Operations"
+        subtitle={operationsSubtitle(liveInPlace, Boolean(freeze))}
+        subtitleClassName="kbot-ops__pagesub"
+        actions={
         <div className="kbot-ops__head-actions">
           <button
             type="button"
@@ -763,7 +822,14 @@ export function OperationsView({
             {fetchError === null ? `Alerts · ${unreadAlertCount(view.alerts)} unread` : "View alerts"}
           </button>
         </div>
-      </header>
+        }
+      >
+        <p className="kbot-ops__read-age" data-testid="ops-last-read-age">
+          {lastSuccessAgeMs === null
+            ? LAST_READ_NEVER_TEXT
+            : `${LAST_READ_PREFIX} ${formatReadAge(lastSuccessAgeMs)} (${LAST_READ_QUALIFIER})`}
+        </p>
+      </PageHeader>
       {fetchError !== null ? (
         <p className="kbot-ops__stale" role="alert" data-testid="ops-stale-warning">
           {STALE_PREFIX} — refresh failed: {fetchError}; {STALE_SUFFIX}.
@@ -791,10 +857,9 @@ export function OperationsView({
           >
             <h2 className="kbot-ops__panel-title">{freeze ? "Freeze new entries" : "Kill switch"}</h2>
             <p className="kbot-ops__kill-state" data-testid="ops-kill-state">
-              {freezeCurrent ? killStateText(view.live.kill_switch.engaged, view.live.kill_switch.reason)
-                : "Waiting for the current freeze details."}
+              {killStateText(view.live.kill_switch.engaged, view.live.kill_switch.reason)}
             </p>
-            {freezeCurrent && view.live.kill_switch.engaged && typeof view.live.kill_switch.engaged_at === "number" ? (
+            {view.live.kill_switch.engaged && typeof view.live.kill_switch.engaged_at === "number" ? (
               <p className="kbot-ops__kill-since" data-testid="ops-kill-engaged-since">
                 Engaged for: {formatEngagedAge(Date.now() / 1000 - view.live.kill_switch.engaged_at)}
               </p>
@@ -829,7 +894,7 @@ export function OperationsView({
                 <button
                   type="button"
                   data-testid="ops-kill-release"
-                  disabled={killPending || !freezeCurrent}
+                  disabled={killPending}
                   aria-busy={killPending || undefined}
                   onClick={() => {
                     void handleKill("release");
@@ -845,7 +910,7 @@ export function OperationsView({
               </p>
             ) : null}
             <p className="kbot-ops__kill-helper">{freeze
-              ? "Blocks arms, resumes and new exposure across spot, Kalshi and Polymarket. Strategy and protective exits, short covers, manual close, settlement, reconciliation, recording and research continue. Earlier fills stand."
+              ? "Blocks arms, resumes and buys across spot, Kalshi and Polymarket. Protective exits, manual close, settlement, reconciliation, recording and research continue. Earlier fills stand."
               : KILL_HELPER}</p>
           </section>
         </div>
@@ -888,7 +953,10 @@ export function OperationsView({
                   const resumeResult = resumeResults[resumeKey];
                   const pausePending = pending.has(pauseKey);
                   const resumePending = pending.has(resumeKey);
-                  const strategyName = formatStrategyName(deployment.pack_id);
+                  // Only the control that changes the state the engine reported is offered.
+                  const entriesPaused = deployment.entries_paused;
+                  const stateId = entriesStateId(deployment.venue, deployment.pair);
+                  const strategyName = savedStrategyName(savedStrategies, deployment);
                   // With no name but its slug, the slug is shown once, as the name.
                   const slugOnly = strategyName === deployment.pack_id;
                   return (
@@ -922,30 +990,48 @@ export function OperationsView({
                         />
                       </div>
                       <div className="kbot-ops__deployment-facts">
-                        <div className="kbot-ops__deployment-fact">
-                          <span className="kbot-ops__fact-label">{MODE_LABEL}</span>
-                          <span className="kbot-ops__deployment-mode">
-                            {summarizeOperationMode(deployment.mode).label}
-                          </span>
-                        </div>
-                        <div className="kbot-ops__deployment-fact">
-                          <span className="kbot-ops__fact-label">{ENTRIES_LABEL}</span>
-                          <span
-                            className={`kbot-ops__deployment-entries${
-                              deployment.entries_paused
-                                ? " kbot-ops__deployment-entries--paused"
-                                : ""
-                            }`}
-                          >
-                            {deployment.entries_paused ? "paused" : "active"}
-                          </span>
-                        </div>
+                        {/* The mode badge above names one mode for every row (M41.17). */}
+                        {modes.length > 1 ? (
+                          <div className="kbot-ops__deployment-fact">
+                            <span className="kbot-ops__fact-label">{MODE_LABEL}</span>
+                            <span className="kbot-ops__deployment-mode">
+                              {summarizeOperationMode(deployment.mode).label}
+                            </span>
+                          </div>
+                        ) : null}
+                        <p className="kbot-ops__entries-state" id={stateId} data-testid={stateId}>
+                          {entriesPaused === null ? (
+                            ENTRIES_UNKNOWN_TEXT
+                          ) : (
+                            <>
+                              New buys are{" "}
+                              <span
+                                className={`kbot-ops__deployment-entries${
+                                  entriesPaused ? " kbot-ops__deployment-entries--paused" : ""
+                                }`}
+                              >
+                                {entriesPaused ? ENTRIES_PAUSED_WORD : ENTRIES_ACTIVE_WORD}
+                              </span>
+                              .
+                            </>
+                          )}
+                        </p>
+                        {deployment.mode === "paper" ? (
+                          <DeploymentLastCheck
+                            reader={paperClient}
+                            venue={deployment.venue}
+                            pair={deployment.pair}
+                            onOpenRun={onOpenRun}
+                            testId={lastCheckId(deployment.venue, deployment.pair)}
+                          />
+                        ) : null}
                       </div>
                       <div className="kbot-ops__row-actions">
                         <button
                           type="button"
                           data-testid={pauseButtonId(deployment.venue, deployment.pair)}
-                          disabled={pausePending}
+                          disabled={pausePending || entriesPaused === true}
+                          aria-describedby={stateId}
                           onClick={() => {
                             void handlePause(deployment.venue, deployment.pair);
                           }}
@@ -955,7 +1041,8 @@ export function OperationsView({
                         <button
                           type="button"
                           data-testid={resumeButtonId(deployment.venue, deployment.pair)}
-                          disabled={resumePending || killEngaged}
+                          disabled={resumePending || entriesPaused !== true || killEngaged}
+                          aria-describedby={stateId}
                           onClick={() => {
                             void handleResume(deployment.venue, deployment.pair);
                           }}
@@ -1107,6 +1194,10 @@ export function OperationsView({
         </section>
         </div>
 
+        <RestoredHomePanel
+          client={restoredHome}
+          initialReadError="Krellbot could not check whether a restored home is holding live runs. Read again to check."
+        />
         <OperationsHealth />
 
         <h2 className="kbot-ops__group-heading">Advanced</h2>
@@ -1197,10 +1288,16 @@ export function OperationsView({
           title="Unresolved orders"
           summary="Review orders with an unknown outcome. Krellbot checks their status before taking further action."
           defaultOpen={false}
+          forceOpen={stopCancelAlerts.length > 0}
           storageKey="krellbot.disclosure.ops.unresolved"
           data-testid="ops-unresolved-orders-panel"
         >
-          <UnresolvedOrdersList client={client} />
+          <StopCancelHoldsList
+            client={client}
+            refreshKey={stopCancelKey}
+            onChecked={handleStopCancelChecked}
+          />
+          <UnresolvedOrdersList key={unresolvedEpoch} client={client} />
         </DisclosureSection>
 
         {liveInPlace ? (
