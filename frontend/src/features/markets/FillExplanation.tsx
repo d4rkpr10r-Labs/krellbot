@@ -1,45 +1,101 @@
-/** Decision evidence belongs to the saved request, not the latest quote. */
-export type PaperDecision = {
-  status: string; reason?: string; decision_book_ms?: number;
-  pack_revision?: string; request_id?: string; intent?: string;
-  edge_per_contract?: string; forecast?: { minimum_edge?: string };
-  order?: {
-    book_observed_ms?: number; created_ms?: number; status?: string;
-    filled?: string; intent?: string;
-    provenance?: { pack_id?: string; pack_revision?: string; intent_id?: string };
-  };
+import { exact, PLACES } from "./EventWaitGuide";
+
+/** What a run card knows about its run. Every field is read as untrusted until checked here. */
+type RunEvidence = {
+  run_id: string; provider: string; pack_revision?: string; minimum_edge: string;
+  last_decision: unknown; account: { orders: readonly unknown[] };
 };
+type Fact = Record<string, unknown>;
+
+const ONE = 10n ** BigInt(PLACES);
+
+function record(value: unknown): Fact | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fact : null;
+}
 
 function stamp(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function decimal(value: unknown): value is string {
-  return typeof value === "string" && /^\d{1,7}(\.\d{1,8})?$/.test(value);
+/** Exact units at `places` decimal places, as plain decimal text without trailing zeros. */
+function plain(units: bigint, places = PLACES): string {
+  const digits = units.toString().padStart(places + 1, "0");
+  const fraction = digits.slice(-places).replace(/0+$/, "");
+  return digits.slice(0, -places) + (fraction ? "." + fraction : "");
 }
 
-export function FillExplanation({ run }: {
-  run: { run_id: string; pack_revision?: string; last_decision: PaperDecision | null };
-}) {
-  const d = run.last_decision;
-  if (d?.status !== "filled") return null;
-  const receipt = d.order;
-  const ref = receipt?.provenance;
-  const edge = d.edge_per_contract;
-  const minimum = d.forecast?.minimum_edge;
-  if (!run.pack_revision || !/^[0-9a-f]{64}$/.test(run.pack_revision) ||
-      d.pack_revision !== run.pack_revision || ref?.pack_revision !== d.pack_revision ||
-      !d.request_id || ref.intent_id !== d.request_id || ref.pack_id !== run.run_id ||
-      receipt?.status !== "filled" || receipt.intent !== d.intent ||
-      (d.intent !== "buy_yes" && d.intent !== "buy_no") ||
-      !stamp(d.decision_book_ms) || !stamp(receipt.created_ms) || !stamp(receipt.book_observed_ms) ||
-      d.decision_book_ms > receipt.created_ms || receipt.created_ms >= receipt.book_observed_ms ||
-      !decimal(receipt.filled) || Number(receipt.filled) <= 0 ||
-      !decimal(minimum) || !decimal(edge) || Number(edge) <= 0 || Number(edge) > 1 ||
-      Number(minimum) >= 1 || Number(edge) < Number(minimum)) {
-    return <p>Fill explanation unknown. Check the saved decision and paper receipt.</p>;
+/**
+ * The receipt's own amounts, added exactly: what was bought, its cost and fees, and the most it can lose.
+ * Null when the receipt is not this run's buy or its amounts and times do not agree with each other.
+ */
+function readFill(run: RunEvidence, order: Fact) {
+  const provenance = record(order.provenance);
+  const side = order.intent === "buy_yes" ? "YES" : order.intent === "buy_no" ? "NO" : null;
+  const [requested, filled, unfilled, fee] = [order.requested, order.filled, order.unfilled, order.fee].map(exact);
+  const fills = Array.isArray(order.fills) ? order.fills.map(record) : [];
+  const cash = order.cash_change;
+  const loss = typeof cash === "string" && cash.startsWith("-") ? exact(cash.slice(1)) : null;
+  if (!provenance || typeof run.run_id !== "string" || provenance.pack_id !== run.run_id || typeof order.coid !== "string" ||
+      typeof provenance.intent_id !== "string" || !side || (order.status !== "filled" && order.status !== "partial") || requested === null || filled === null ||
+      unfilled === null || fee === null || loss === null || filled <= 0n || filled + unfilled !== requested ||
+      (order.status === "filled") !== (unfilled === 0n) || fills.length === 0 ||
+      !stamp(order.created_ms) || !stamp(order.book_observed_ms) || order.created_ms >= order.book_observed_ms) return null;
+  let [size, cost, fees] = [0n, 0n, 0n];
+  for (const fill of fills) {
+    const [price, quantity, charge] = [fill?.price, fill?.quantity, fill?.fee].map(exact);
+    if (price === null || quantity === null || charge === null || price <= 0n || price >= ONE || quantity <= 0n) return null;
+    size += quantity;
+    cost += quantity * price;
+    fees += charge;
   }
-  return <p>The estimated advantage after fees was {edge} per contract against a minimum of {minimum}.
-    A later book had enough depth to fill {receipt.filled} {d.intent === "buy_yes" ? "YES" : "NO"} contracts.
-    The estimate does not predict settlement.</p>;
+  // The cash the buy took is its cost plus its fees, the most it can lose if its side pays nothing.
+  if (size !== filled || fees !== fee || loss * ONE !== cost + fee * ONE) return null;
+  return { provenance, side, requested, filled, cost, fee, loss, delay: order.book_observed_ms - order.created_ms };
+}
+
+/**
+ * The run's minimum edge, when its saved strategy made this order, and the estimate of the check that filled it
+ * while that check is still the run's last decision. Null when the saved strategy or decision contradicts the fill.
+ */
+function readReason(run: RunEvidence, order: Fact, provenance: Fact) {
+  const revision = run.pack_revision;
+  const minimum = exact(run.minimum_edge);
+  if (typeof revision !== "string" || !/^[0-9a-f]{64}$/.test(revision) || provenance.pack_revision !== revision ||
+      minimum === null || minimum >= ONE) return null;
+  const decision = record(run.last_decision);
+  const sameRequest = decision !== null && decision.request_id === provenance.intent_id;
+  const sameOrder = decision !== null && record(decision.order)?.coid === order.coid;
+  if (sameRequest !== sameOrder) return null;
+  if (!decision || !sameRequest) return { minimum, edge: null };
+  const forecast = record(decision.forecast);
+  const recorded = forecast?.minimum_edge === undefined ? minimum : exact(forecast.minimum_edge);
+  const edge = decision.edge_per_contract === undefined ? null : exact(decision.edge_per_contract);
+  if (decision.pack_revision !== revision || (decision.intent !== undefined && decision.intent !== order.intent) ||
+      recorded !== minimum || (decision.edge_per_contract !== undefined &&
+        (edge === null || edge <= 0n || edge > ONE || edge < minimum))) return null;
+  return { minimum, edge };
+}
+
+/** The run's first fill, explained from its own receipt. Later quotes never enter it. */
+export function FillExplanation({ run }: { run: RunEvidence }) {
+  const orders = Array.isArray(run.account.orders) ? run.account.orders : [];
+  const order = orders.map(record).find(entry => entry !== null && (entry.status === "filled" || entry.status === "partial"
+    || (exact(entry.filled) ?? 0n) > 0n));
+  if (!order) return null;
+  const unit = run.provider === "kalshi" ? "USD" : run.provider === "polymarket" ? "pUSD" : null;
+  const fill = unit ? readFill(run, order) : null;
+  if (!fill) return <p>First fill · unknown. The paper receipt is incomplete or inconsistent.</p>;
+  const reason = readReason(run, order, fill.provenance);
+  const size = plain(fill.filled) + (fill.filled === fill.requested ? "" : " of " + plain(fill.requested));
+  const seconds = fill.delay / 1000;
+  return <>
+    <p>{`First fill · ${size} ${fill.side} contracts for ${plain(fill.cost, 2 * PLACES)} ${unit} plus ${plain(fill.fee)} `
+      + `${unit} in fees, from a book observed ${seconds} ${seconds === 1 ? "second" : "seconds"} after the decision.`}</p>
+    <p>{reason
+      ? `Why it bought · its estimated edge after fees had to be ${reason.minimum === 0n ? "above" : "at least"} `
+        + `${plain(reason.minimum)} per contract.`
+        + (reason.edge === null ? "" : ` This decision estimated ${plain(reason.edge)}.`)
+      : "Why it bought · unknown. The saved strategy or decision does not match this fill."}</p>
+    <p>{`Maximum loss · ${plain(fill.loss)} ${unit}, the cost plus fees, if ${fill.side} pays nothing.`}</p>
+  </>;
 }

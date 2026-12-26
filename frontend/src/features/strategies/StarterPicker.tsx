@@ -1,6 +1,6 @@
-import { PinnedStarterRun } from "../onboarding/PinnedStarterRun";
 import { useEffect, useRef, useState, type JSX } from "react";
 import { formatStrategyName } from "../../components/format/strategyName";
+import { StarterRunSlot, StarterRunToggle } from "../onboarding/StarterRunExample";
 import type { StarterCatalogue, StarterExample } from "./StarterPicker.client";
 import { fetchStarters } from "./StarterPicker.client";
 import {
@@ -40,10 +40,11 @@ type LoadState =
  * Free starter examples section.
  *
  * Fetches the shipped read-only catalogue from the backend and offers
- * each example as a one-click pick. Editor variant hands pack bytes to
- * the raw JSON field; consumer variant presents three plain cards and
- * leaves save/validate/arm to the home chooser handoff. Picking never
- * opens an existing revision by itself.
+ * each example as a one-click pick, with its example run beside it.
+ * Editor variant hands pack bytes to the raw JSON field; consumer variant
+ * presents three plain cards and leaves save/validate/arm to the home
+ * chooser handoff. Picking never opens an existing revision by itself;
+ * looking at an example run picks nothing.
  *
  * The catalogue request is lazy on visibility: the strategies view must
  * not perform network I/O merely because the editor mounted (the pack
@@ -68,6 +69,8 @@ export function StarterPicker({
   // is the only way a second load ever happens; a successful load
   // never bumps it, so nothing refetches on its own.
   const [retryTrigger, setRetryTrigger] = useState(0);
+  // The starter whose example run is open, if any. In memory only.
+  const [exampleId, setExampleId] = useState<string | null>(null);
   const consumer = variant === "consumer";
 
   useEffect(() => {
@@ -212,9 +215,8 @@ export function StarterPicker({
                   description: card.description,
                 }
               : example;
-            return (
-              <li
-                key={example.id}
+            const item = (
+              <div
                 className="kbot-starter-picker__item"
                 data-testid={`starter-picker-item-${example.id}`}
               >
@@ -237,7 +239,24 @@ export function StarterPicker({
                 >
                   {compact ? card.title : "Use"}
                 </button>
-                {consumer && <PinnedStarterRun id={example.id} pack={example.pack} />}
+              </div>
+            );
+            // Each starter is its list row: the starter with its one Use, then its example run. The example
+            // only shows saved answers, so above a draft in progress it leaves the draft as it is.
+            const open = exampleId === example.id;
+            const slot = `starter-picker-example-${example.id}`;
+            return (
+              <li key={example.id} className="kbot-starter-picker__row">
+                {item}
+                <StarterRunToggle
+                  title={card.title}
+                  open={open}
+                  controls={slot}
+                  onToggle={() => setExampleId(open ? null : example.id)}
+                />
+                {open ? (
+                  <StarterRunSlot domId={slot} id={example.id} title={card.title} pack={example.pack} level={3} />
+                ) : null}
               </li>
             );
           })}

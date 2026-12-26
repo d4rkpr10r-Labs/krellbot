@@ -1,128 +1,95 @@
-/** Three fresh homes. Public responses are fixtures. Only the local paper engines execute. */
-import { readFileSync, writeFileSync } from "node:fs";
+/**
+ * A fresh home at 390×844 with dated public venue fixtures (docs/prediction-markets.md, ADR 0818).
+ *
+ * An event setup offers its own venue's made-up example before a pack starts a run. Both replay steps reach only
+ * the isolated replay route and leave the setup as it was. The started run's card then explains its first fill
+ * from its own receipt: side, size, cost, fees, the later book, the minimum edge and the maximum loss. Only the
+ * local paper engine executes, behind the journey's network and command guards. Every wait is an auto-waiting
+ * assertion; no step sleeps on time.
+ */
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { test, expect, runGuardedCli } from "./journey-harness/journey-harness";
+import { test, expect } from "./journey-harness/journey-harness";
 import { REPO_ROOT } from "./journey-harness/spawn-layer";
 import { clickNav } from "../journeys/helpers/journey-steps";
 
-test.use({ wizardColdOpen: "fresh" });
+test.use({ predictionVenueFixtures: true });
 
-test("inspect the pinned starter before starting an independent Coinbase paper account", async ({journey}) => {
-  const { page, workstation } = journey;
-  await page.setViewportSize({width:390, height:844});
-  await page.goto(workstation.baseURL);
-  const next = page.getByTestId("first-run-wizard-primary");
-  await next.click();
-  await page.getByTestId("first-run-wizard-market").selectOption("coinbase");
-  const starter = "starter-dual-ma-crossover";
-  const tile = page.getByTestId("first-run-wizard-tile-" + starter);
-  await expect(page.getByText("Explore a pinned run")).toHaveCount(3);
-  await tile.getByText("Explore a pinned run").click();
-  await expect(tile).toContainText("Kraken SUI/USD");
-  await tile.getByLabel("Example allocation").selectOption("5");
-  await expect(tile).toContainText("Example variant · Limit 5%");
-  await expect(tile).toContainText("signaled a buy");
-  await tile.getByText("Reproduction hashes").click();
-  await expect(tile.locator("code")).toHaveCount(5);
-  expect(journey.guards.commands.records).toEqual([]);
-  await tile.getByText("Explore a pinned run").click();
-  await page.getByTestId("first-run-wizard-use-" + starter).click();
-  const review = page.getByTestId("paper-run-summary");
-  await expect(review).toContainText("Coinbase");
-  await expect(review).toContainText("BTC/USD");
-  await expect(review).toContainText("crosses above");
-  await expect(review).toContainText("At most 25%");
-  await expect(review).toContainText("whole paper balance");
-  await expect(review).toContainText("Too few closed bars");
-  await expect(page.getByTestId("spot-contract")).toContainText("1.2% fee and 0.05% price adjustment");
-  await expect(next).toHaveText("Start paper run");
-  expect(journey.guards.commands.records.some(record => record.commandName === "paper.arm")).toBe(false);
-  await next.click();
-  await expect(page.getByTestId("first-run-wizard")).toHaveAttribute("data-wizard-step","status");
-  await next.click();
-  await next.click();
-  await journey.waitForSessionReady(page);
+// The fixture books: Kalshi YES asks 0.50, Polymarket NO asks 0.40, 20 contracts each.
+const VENUES = {
+  kalshi: {
+    name: "Kalshi", unit: "USD", probability: "0.90", example: "97.4125 USD",
+    fill: "First fill · 5 YES contracts for 2.5 USD plus 0.0875 USD in fees, from a book observed ",
+    estimate: "This decision estimated 0.3825.",
+    loss: "Maximum loss · 2.5875 USD, the cost plus fees, if YES pays nothing.",
+  },
+  polymarket: {
+    name: "Polymarket", unit: "pUSD", probability: "0.10", example: "97.4375 pUSD",
+    fill: "First fill · 5 NO contracts for 2 pUSD plus 0.06 pUSD in fees, from a book observed ",
+    estimate: "This decision estimated 0.488.",
+    loss: "Maximum loss · 2.06 pUSD, the cost plus fees, if NO pays nothing.",
+  },
+} as const;
 
-  // Supply only the same public input fixtures used by first-run-btc-markets.
-  const source = {endpoint:"fixture://wave", retrieved_at:"2020-01-01T00:00:00Z", source_version:"test", payload_sha256:"0".repeat(64)};
-  const rules = {schema_version:"1", venue:"coinbase", canonical_pair:"BTC-USD", venue_symbol:"BTC-USD",
-    base_asset:"BTC", quote_asset:"USD", min_quantity:"0.000001", min_notional:"1", quantity_increment:"0.000001",
-    price_increment:"0.01", source, usable_until:"2099-01-01T00:00:00Z"};
-  const home = workstation.homeDir;
-  writeFileSync(join(home,"run","instrument-rules.json"), JSON.stringify({schema_version:"1", records:{coinbase:{"BTC-USD":rules}}}));
-  const csv = join(home,"data","btc-wave.csv");
-  const rows = Array.from({length:30}, (_, i) => [i*3600000,10,11,9,10,100].join(","));
-  rows.push([30*3600000,20,21,19,20,100].join(","));
-  writeFileSync(csv,"ts_ms,open,high,low,close,volume\n" + rows.join("\n") + "\n");
-  const tick = runGuardedCli(["-m","krellbot","tick","--venue","coinbase","--offline-candles",csv],
-    {home, commandLog:workstation.commandLog});
-  expect(tick.status, tick.stderr + tick.stdout).toBe(0);
-  await clickNav(page,"Run");
-  await expect(page.getByTestId("run-guided-watch-market")).toContainText("BTC/USD");
-  await expect(page.getByTestId("run-guided-watch-position")).toContainText(/Holding .* BTC, with .*pretend cash left/);
-  const history = await page.evaluate(async () => (await fetch("/api/v1/paper/history")).json());
-  expect(history.runs[0].recent_fills[0].side).toBe("buy");
-  journey.assertGuards();
-});
+for (const provider of ["kalshi", "polymarket"] as const) {
+  test(`a ${provider} setup offers its own example before a pack starts, and the card explains the first fill`, async ({ journey }) => {
+    const { page, workstation } = journey;
+    const venue = VENUES[provider];
+    const predictionWrites = () => journey.guards.commands.records
+      .map(record => new URL(record.url).pathname).filter(path => path.startsWith("/api/v1/prediction"));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(workstation.baseURL);
+    await journey.waitForSessionReady(page);
+    await clickNav(page, "Markets");
+    await page.getByLabel("Provider").selectOption(provider);
+    await page.locator(".market-list a").first().click();
+    await expect(page.getByRole("row", { name: /Buy YES/ })).toBeVisible();
+    const market = new URL(page.url()).searchParams.get("market");
+    expect(market).toBeTruthy();
+    await page.getByRole("button", { name: "Paper trade this market" }).click();
+    await expect(page.getByTestId("event-contract")).toContainText(market!);
 
-test.describe("first event decision", () => {
-  test.use({ predictionVenueFixtures:true });
-
-  for (const provider of ["kalshi","polymarket"] as const) {
-    test("inspect the pinned " + provider + " example before a distinct paper fill", async ({journey}) => {
-      const { page, workstation } = journey;
-      await page.setViewportSize({width:390, height:844});
-      await page.goto(workstation.baseURL);
-      await expect(page.getByTestId("first-run-wizard")).toBeVisible();
-      await journey.waitForSessionReady(page);
-      await clickNav(page,"Markets");
-      await page.getByLabel("Provider").selectOption(provider);
-      await page.locator(".market-list a").first().click();
-      await expect(page.getByRole("row",{name:/Buy YES/})).toBeVisible();
-      await page.getByRole("button",{name:"Paper trade this market"}).click();
-      const market = new URL(page.url()).searchParams.get("market");
-      const contract = page.getByTestId("event-contract");
-      await expect(contract).toContainText(market!);
-      await expect(contract).toContainText(provider === "kalshi" ? "series and event taker schedule" : "market taker rate");
-      await expect(contract).toContainText("Unknown fees block entry");
-      const guide = page.locator("details").filter({has:page.locator("summary").filter({hasText:/Try the pinned/})}).last();
-      await guide.locator("summary").click();
-      await expect(guide).toContainText(provider === "kalshi" ? "2.5875 USD" : "2.5625 pUSD");
-      await expect(guide).toContainText("at least 0.02 per contract");
-      await guide.getByRole("button",{name:"Replay the repeated book"}).click();
-      await expect(guide.getByRole("status")).toContainText("Both books have the same timestamp");
-      await guide.getByRole("button",{name:"Replay a later book"}).click();
-      await expect(guide.getByRole("status")).toContainText("5 YES contracts filled");
-      await expect(guide.getByRole("status")).toContainText(provider === "kalshi" ? "97.4125 USD" : "97.4375 pUSD");
-      await expect(page.getByLabel("YES probability")).toHaveValue("");
-      expect(journey.guards.commands.records.map(record => new URL(record.url).pathname))
-        .toEqual(["/api/v1/prediction-replay","/api/v1/prediction-replay"]);
-      await guide.locator("summary").click();
-      await page.getByLabel("Strategy setup").selectOption("pack");
-      const pack = JSON.parse(readFileSync(join(REPO_ROOT,"tests/fixtures/predictions/probability-edge-v2.json"),"utf8"));
-      pack.market = {provider, market_id:market};
-      pack.forecast.probability_yes = provider === "kalshi" ? "0.90" : "0.10";
-      pack.risk.per_order_contracts = "5";
-      await page.getByLabel("Strategy pack JSON").setInputFiles({
-        name:"strategy.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify(pack)),
-      });
-      const review = page.getByTestId("paper-run-summary");
-      await expect(review).toContainText(market!);
-      await expect(review).toContainText("at least 0.04 per contract");
-      await expect(review).toContainText("Up to 5 contracts");
-      await expect(review).toContainText("12 in paper funds");
-      await expect(review).toContainText("No fill without a newer book");
-      await page.getByRole("button",{name:"Start paper run from pack"}).click();
-      const card = page.getByRole("article",{name:pack.id});
-      await expect(card).toContainText("Waiting for the first paper check");
-      await card.getByRole("button",{name:"Check market now"}).click();
-      await expect(card).toContainText("Last decision · filled");
-      await expect(card).toContainText("estimated advantage after fees");
-      await expect(card).toContainText("minimum of 0.04.");
-      await expect(card).toContainText(provider === "kalshi" ? "fill 5 YES" : "fill 5 NO");
-      await card.getByText("Paper order receipts (1)").click();
-      await expect(card).toContainText("Filled 5 of 5");
-      journey.assertGuards();
+    const guide = page.locator("details", {
+      has: page.locator("summary", { hasText: `Try a made-up ${venue.name} example first` }),
     });
-  }
-});
+    await guide.locator("summary").click();
+    await expect(guide.getByLabel("Example venue")).toHaveCount(0);
+    await guide.getByRole("button", { name: "Replay the repeated book" }).click();
+    await expect(guide.getByRole("status")).toContainText("Both books have the same timestamp");
+    await guide.getByRole("button", { name: "Replay a later book" }).click();
+    await expect(guide.getByRole("status")).toContainText("5 YES contracts filled");
+    await expect(guide.getByRole("status")).toContainText("Remaining cash " + venue.example);
+    await expect(page.getByRole("group", { name: "Your estimate" }).getByLabel(/YES probability/)).toHaveValue("");
+    expect(predictionWrites()).toEqual(["/api/v1/prediction-replay", "/api/v1/prediction-replay"]);
+    await guide.locator("summary").click();
+
+    const pack = JSON.parse(readFileSync(join(REPO_ROOT, "tests/fixtures/predictions/probability-edge-v2.json"), "utf8"));
+    pack.id = "first-fill-" + provider;
+    pack.market = { provider, market_id: market };
+    pack.forecast.probability_yes = venue.probability;
+    pack.risk.per_order_contracts = "5";
+    await page.getByLabel("Strategy setup").selectOption("pack");
+    await page.getByLabel("Strategy pack JSON").setInputFiles({
+      name: "strategy.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(pack)),
+    });
+    const review = page.getByTestId("paper-run-summary");
+    await expect(review).toContainText("at least 0.04 per contract");
+    await expect(review).toContainText("Up to 5 contracts");
+    await expect(review).toContainText("No fill without a newer book");
+    await page.getByRole("button", { name: "Start paper run from pack" }).click();
+
+    const card = page.getByRole("article", { name: pack.id });
+    await card.getByRole("button", { name: "Check market now" }).click();
+    await expect(card).toContainText("Last decision · filled");
+    await expect(card.getByText(/^First fill/)).toContainText(venue.fill);
+    await expect(card.getByText(/^First fill/)).toContainText(/ after the decision\.$/);
+    await expect(card.getByText(/^Why it bought/)).toHaveText(
+      "Why it bought · its estimated edge after fees had to be at least 0.04 per contract. " + venue.estimate);
+    await expect(card.getByText(/^Maximum loss/)).toHaveText(venue.loss);
+    await card.getByText("Paper order receipts (1)").click();
+    await expect(card).toContainText("Filled 5 of 5");
+    expect(predictionWrites()).toEqual(["/api/v1/prediction-replay", "/api/v1/prediction-replay",
+      "/api/v1/prediction-paper/arm", "/api/v1/prediction-paper/tick"]);
+    journey.assertGuards();
+  });
+}
