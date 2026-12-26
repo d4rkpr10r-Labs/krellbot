@@ -25,6 +25,7 @@ from krellbot.domain.event_contract import (
 )
 from krellbot.domain.event_prices import EventContractBook
 from krellbot.domain.paper_actions import transition
+from krellbot.execution import family_risk
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
 from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
 from krellbot.predictions.comparison import observe_book, observe_market
@@ -141,6 +142,41 @@ def _record_bid(home, run, market, book, stamp, side, trace=None):
     except ValueError:
         if global_loss.enabled(home):
             raise
+
+
+def _terms_error(market, *reads):
+    """Why a new paper buy cannot rest on this market record and these read times, or None (ADR 1168).
+
+    The contract must settle in its venue's own unit, and every read must be taken at or after this
+    record's opening. A read exactly at the opening counts.
+    """
+    if market.payoff.currency != family_risk.UNITS[market.id.provider]:
+        return "settlement_unit_mismatch"
+    if any(type(read) is not int or read < 0 for read in reads):
+        return "invalid_observation_time"
+    if min(reads) < market.open_ts_ms:
+        return "before_open_time"
+    return None
+
+
+def _retained_error(market, signal):
+    """Why a decision kept from an earlier check cannot fill under this market record, or None (ADR 1168).
+
+    It must meet the same terms from the reads it was made from. A decision saved without a readable choice is
+    invalid market data, as before.
+    """
+    choice = signal.get("choice")
+    if not isinstance(choice, dict):
+        return "invalid_market_data"
+    return _terms_error(market, choice.get("market_observed_ms"), choice.get("decision_book_ms"))
+
+
+def _lapsed(signal, fees, fee_key, now):
+    """Whether a kept decision lapsed: the fee model or schedule changed, or it is older than MAX_AGE_MS."""
+    choice = signal.get("choice")
+    if isinstance(fees, FeeSchedule) and isinstance(choice, dict) and choice.get("fee_model") != fees.model_version:
+        return True
+    return signal["fee_schedule"] != fee_key or now() - signal["created_ms"] > MAX_AGE_MS
 
 
 class _RunBusy(ValueError):
@@ -398,6 +434,12 @@ class PredictionRuns:
             # any read observed at or before this one, so it fills only on a strictly newer coherent
             # open read, as after any other run's non-open read.
             run.pop("signal", None)
+        retained = run.get("signal")
+        # A retained decision never fills once a record settles in another unit or opens after its reads. It is
+        # dropped now, so the first refusal that applies covers it, and refused below only if it had not lapsed.
+        dropped = _retained_error(market, retained) if retained else None
+        if dropped:
+            run.pop("signal")
         if not eligible.eligible:
             return {"status": "refused", "reason": eligible.reasons[0]}
         if problem:
@@ -413,16 +455,21 @@ class PredictionRuns:
         signal = run.get("signal")
         terms = fees.terms() if isinstance(fees, FeeSchedule) else asdict(fees)
         fee_key = {k: str(v) for k, v in terms.items()}
-        if isinstance(fees, FeeSchedule) and signal and signal["choice"].get("fee_model") != fees.model_version:
+        if signal and _lapsed(signal, fees, fee_key, self.now):
             run.pop("signal")
             signal = None
-        if signal and (signal["fee_schedule"] != fee_key or self.now() - signal["created_ms"] > MAX_AGE_MS):
-            run.pop("signal")
-            signal = None
+        if dropped and _lapsed(retained, fees, fee_key, self.now):
+            # A lapsed decision is dropped without a refusal, and this check decides again.
+            dropped = None
         book, stamp = _book(client, run, self.now, trace)
         account = ledger.snapshot(owner)
         if account["orders"] and any(o["status"] in ("reserved", "needs_reconcile") for o in account["orders"]):
             return {"status": "refused", "reason": "previous_order_needs_reconciliation"}
+        # A new decision rests on this record and this book, and a retained one fills only from them. Neither may
+        # be read before the opening. A retained decision whose own reads count waits for later ones.
+        unusable = dropped or _terms_error(market, market.observed_at_ms, stamp)
+        if unusable:
+            return {"status": "refused", "reason": unusable}
         if signal is None:
             choice = decide(
                 run["pack"],

@@ -54,6 +54,8 @@ Check the timestamp alongside the source. A stale snapshot or an empty side offe
 
 The normal unfiltered scheduler tick checks up to two prediction runs per invocation, starting with the least recently checked. You can also check a run from the workstation. An expired forecast must be replaced by a new run before opening new exposure.
 
+A run buys only from a market update and a book read at or after the market's opening time, for a contract that settles in its venue's own cash: USD on Kalshi, pUSD on Polymarket. A check that fails this shows **before open time** or **settlement unit mismatch** and buys nothing. A waiting decision is dropped when a later update names another unit or moves the opening past the reads behind it, or when its saved read times are damaged. That check shows **settlement unit mismatch**, **before open time** or **invalid observation time**. When an earlier refusal applies, such as a closed market or a stale book, the check shows that refusal's reason instead, and the decision is dropped all the same. The next check decides again from fresh reads. A decision that has already lapsed, after 60 seconds or a change of fees, is dropped without a refusal as before, and the same check decides again. When only the check's own update or book was read before the opening, the decision keeps waiting. These refusals reserve no cash and use no depth. The rule covers new buys only: a position the run already holds is still watched. See [ADR 1168](adr/1168-paper-execution-window.md).
+
 ## Read the timing estimate
 
 A quote’s age starts at its book observation. A run’s last check is when
