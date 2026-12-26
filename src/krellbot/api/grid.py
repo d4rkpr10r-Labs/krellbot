@@ -1,7 +1,7 @@
 """Replay a saved, validated grid, basket or margin revision over a recording sent in the request.
 
-A replay saves nothing, arms nothing and sends nothing to a venue. A validated grid or basket can also open a
-forward paper account (``application.forward``), advanced one closed bar at a time.
+A replay saves nothing, arms nothing and sends nothing to a venue. A validated grid, basket or margin plan can also
+open a forward paper account (``application.forward``), advanced one closed bar at a time.
 """
 
 from __future__ import annotations
@@ -92,7 +92,8 @@ _FORWARD_REFUSALS = {
         400,
         (
             "Start with 2 to 2,048 bars of each market that end with the latest closed bar. Then send exactly the "
-            "next bar of every market once it has closed."
+            "next bar of every market once it has closed, and for a margin plan its mark and any rate due at its "
+            "open."
         ),
     ),
     "forward_plan_refused": (
@@ -188,7 +189,8 @@ def _too_deep(pack: object) -> bool:
 def _plan(drafts: StrategyDraftService, revision_id: str, kind: str | None) -> dict | JSONResponse:
     """The saved revision this id names if it is a validated plan of this kind, or the refusal.
 
-    A forward account's start names no kind: a saved basket is checked as a basket and anything else as a grid.
+    A forward account's start names no kind: a saved basket or margin plan is checked as one, and anything else as a
+    grid.
     """
     not_validated, unreadable, _invalid = _REFUSALS[kind or "grid"]
     try:
@@ -200,7 +202,8 @@ def _plan(drafts: StrategyDraftService, revision_id: str, kind: str | None) -> d
     pack = draft["pack"]
     if kind is None:
         execution = pack.get("execution") if isinstance(pack, dict) else None
-        kind = "basket" if isinstance(execution, dict) and "basket" in execution else "grid"
+        named = [name for name in ("basket", "margin") if isinstance(execution, dict) and name in execution]
+        kind = named[0] if named else "grid"
         not_validated = _REFUSALS[kind][0]
     # The id is the SHA-256 of the pack's canonical JSON. A saved state can be edited by hand or predate a
     # lint rule, so the document is checked again, as the engine will check it, before any replay.

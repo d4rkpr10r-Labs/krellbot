@@ -1,11 +1,13 @@
-"""Forward paper accounts: one validated grid or basket revision, advanced one closed observation at a time.
+"""Forward paper accounts: one validated grid, basket or margin revision, advanced one closed observation at a time.
 
 An account is one file, ``run/forward-v1/<revision_id>.json``. Its first line is a small head: the account's
 pool, as paper risk reads it, and the size and SHA-256 of the second line. The second line holds what every step
 replays from the first bar: the plan, the bars, the bars that placed no new buy, the close, the freeze snapshots a
 later bar may rely on and the earlier fills' digest. The head's own digest is the receipt the next step must present.
 A basket's observation holds the next bar of every market, and its bars with the ones that placed no new buy are the
-recording its one-shot replay takes.
+recording its one-shot replay takes. A margin plan's observation holds the next trade bar, its mark bar and the
+carry rate due at its open, if any. There a bar that "placed no new buy" opened no new short or long, and where a
+bar "only sells" it only reduces, buying a short back included.
 
 A step replays in a worker thread with no lock held and writes its candidate files beside the account. Only then
 does it take the entry-freeze lock, check that the account still holds the receipt and rename the candidate in which
@@ -27,7 +29,7 @@ from collections import deque
 from contextlib import suppress
 from decimal import Decimal, Inexact, localcontext
 
-from krellbot.application import basket, global_loss, live_gate
+from krellbot.application import basket, global_loss, live_gate, margin_replay
 from krellbot.application.research_portfolio import market_identity
 from krellbot.backtest.receipt import pack_sha256 as digest
 from krellbot.data.candles import TF_MS
@@ -36,7 +38,8 @@ from krellbot.execution import grid
 MAX_WARMUP = 2048
 MAX_BARS = 100_000  # The engines refuse a longer recording of any market.
 # The engines' bounds keep the largest account near 85 MB: a grid's 100,000 bars and 1,000,000 book rows. A basket's
-# four markets of 100,000 bars each came to 62 MB.
+# four markets of 100,000 bars each came to 62 MB, and a margin plan's 100,000 trade and mark bars, with a carry rate
+# on each, to about 22 MB.
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_HEAD_BYTES = 64 * 1024
 _NAME = re.compile(r"[0-9a-f]{64}\.json")
@@ -48,8 +51,9 @@ _POSITION = {"market", "owner", "side", "quantity", "cost_basis", "status", "mar
 _AMOUNT = re.compile(r"-?(?:0|[1-9][0-9]{0,127})(?:\.[0-9]{1,128})?")
 _OBSERVATION = {"venue", "pair", "timeframe", "frames"}
 _BASKET_OBSERVATION = {"venue", "timeframe", "series"}
-_POSITIONS = {"grid": 1, "basket": 4}  # A basket plan names at most four markets, each its own asset.
-_MAX_FILLS = {"grid": grid.MAX_FILLS, "basket": basket.MAX_FILLS}
+_MARGIN_OBSERVATION = {*_OBSERVATION, "marks", "rates"}
+_POSITIONS = {"grid": 1, "basket": 4, "margin": 1}  # A basket plan names at most four markets, each its own asset.
+_MAX_FILLS = {"grid": grid.MAX_FILLS, "basket": basket.MAX_FILLS, "margin": margin_replay.MAX_FILLS}
 
 
 class Refusal(Exception):
@@ -92,13 +96,16 @@ def _check_pool(pool, revision_id, kind):
         or len(pool["positions"]) > _POSITIONS[kind]
     ):
         raise ValueError("invalid pool")
+    # A margin position is valued at its isolated collateral on its last mark: a size and price alone cannot say
+    # what a short is worth.
+    fields = _POSITION | {"collateral"} if kind == "margin" else _POSITION
     for position in pool["positions"]:
         mark = position["mark"]
         if (
-            set(position) != _POSITION
+            set(position) != fields
             or position["status"] != "open"
             or not all(isinstance(position[key], str) for key in ("market", "owner", "side"))
-            or not all(_amount(position[key]) for key in ("quantity", "cost_basis"))
+            or not all(_amount(position[key]) for key in fields & {"quantity", "cost_basis", "collateral"})
             or set(mark) != {"price", "observed_ms"}
             or not _amount(mark["price"])
             or type(mark["observed_ms"]) is not int
@@ -120,7 +127,7 @@ def _check_head(revision_id, line: bytes, size: int) -> dict:
     if (
         head["receipt"] != digest({key: value for key, value in head.items() if key != "receipt"})
         or head["version"] != 1
-        or head["kind"] not in ("grid", "basket")
+        or head["kind"] not in ("grid", "basket", "margin")
         or head["revision_id"] != revision_id
         or set(body) != {"bytes", "sha256"}
         or type(body["bytes"]) is not int
@@ -186,6 +193,8 @@ def valuation(pool, now_ms, age):
         if price is None:
             if state != "unknown":
                 state = mark
+        elif "collateral" in position:  # Only a margin position has one. It holds only while its mark is fresh.
+            total += Decimal(position["collateral"])
         else:
             total += Decimal(position["quantity"]) * price
     if state != "fresh":
@@ -269,7 +278,9 @@ def _kind(pack) -> str:
         return "basket"
     if "grid" in pack["execution"]:
         return "grid"
-    raise ValueError("neither a grid nor a basket")
+    if "margin" in pack["execution"]:
+        return "margin"
+    raise ValueError("neither a grid, a basket nor a margin plan")
 
 
 def _markets(tape) -> dict:
@@ -283,23 +294,26 @@ def _last(tape) -> int:
 
 
 def _run(pack, tape, frozen, close_ms):
-    if _kind(pack) == "basket":
-        # A basket's frozen bars are part of its recording, so its answer is the one-shot replay's.
-        return basket.replay_basket(pack, {**tape, "frozen_ms": sorted(frozen)}, close_ms=close_ms)
-    return grid.replay_grid(pack, tape, frozen=frozenset(frozen), close_ms=close_ms)
+    kind = _kind(pack)
+    if kind == "grid":
+        return grid.replay_grid(pack, tape, frozen=frozenset(frozen), close_ms=close_ms)
+    # A basket's or margin plan's frozen bars are part of its recording, so its answer is the one-shot replay's.
+    engine = basket.replay_basket if kind == "basket" else margin_replay.replay_margin
+    return engine(pack, {**tape, "frozen_ms": sorted(frozen)}, close_ms=close_ms)
 
 
 def _replay(pack, tape, frozen, close_ms, *, new=False):
     """Replay committed inputs. A refusal means this build no longer replays them, or they reached a bound.
 
-    ``new`` inputs end with the bar a step adds. A bar whose amounts an exact basket ledger cannot hold is refused.
+    ``new`` inputs end with the bar a step adds. A bar whose amounts an exact basket or margin ledger cannot hold is
+    refused.
     """
     try:
         return _run(pack, tape, frozen, close_ms)
     except ValueError as exc:
         if str(exc) == f"expected at most {_MAX_FILLS[_kind(pack)]} fills":
             raise Refusal("forward_history_full") from None
-        if new and str(exc) == basket.TOO_PRECISE:
+        if new and str(exc) in (basket.TOO_PRECISE, margin_replay.TOO_PRECISE):
             raise Refusal("invalid_forward_observation") from None
         raise Refusal("forward_replay_changed") from None
     except (TypeError, KeyError, ArithmeticError):
@@ -364,6 +378,23 @@ def _basket_holdings(pack, result):
     return result["quote"], rows, cost, Decimal(0)
 
 
+def _margin_holdings(tape, result):
+    """The quote currency, the open position at the margin it posted, that margin, and nothing held back.
+
+    A short shows its size, never a negative one, with its side. Its collateral is valued at the last mark, so a
+    short's borrowed proceeds are never cash.
+    """
+    market = market_identity(tape["venue"], tape["pair"])
+    if market is None:
+        raise ValueError("unknown market")
+    quantity = abs(Decimal(result["signed_quantity"]))
+    if not quantity:
+        return market[1], [], Decimal(0), Decimal(0)
+    entry = result["fills"][-1]  # Any later fill would have closed the position.
+    margin = Decimal(entry["collateral"])
+    return market[1], [(tape["pair"], f"{market[0]} {result['side']}", quantity, margin)], margin, Decimal(0)
+
+
 def _pool(revision_id, pack, tape, result) -> dict:
     """The account as paper risk sees it. Open cost leaves out fees; the result after fees includes them all."""
     kind = _kind(pack)
@@ -372,23 +403,27 @@ def _pool(revision_id, pack, tape, result) -> dict:
         context.traps[Inexact] = True
         if kind == "grid":
             currency, held, cost, reserved = _grid_holdings(tape, result)
-        else:
+        elif kind == "basket":
             currency, held, cost, reserved = _basket_holdings(pack, result)
+        else:
+            currency, held, cost, reserved = _margin_holdings(tape, result)
         cash = Decimal(result["cash"])
         positions = []
         for market, asset, quantity, basis in held:
-            last = _markets(tape)[market][-1]  # Each asset is marked at its own market's last close.
-            positions.append(
-                {
-                    "market": market,
-                    "owner": pack["id"],
-                    "side": asset,
-                    "quantity": _text(quantity),
-                    "cost_basis": _text(basis),
-                    "status": "open",
-                    "mark": {"price": last["close"], "observed_ms": last["ts_ms"] + TF_MS[tape["timeframe"]]},
-                }
-            )
+            # Each asset is marked at its own market's last close, and a margin position at its last mark.
+            last = (tape["marks"] if kind == "margin" else _markets(tape)[market])[-1]
+            position = {
+                "market": market,
+                "owner": pack["id"],
+                "side": asset,
+                "quantity": _text(quantity),
+                "cost_basis": _text(basis),
+                "status": "open",
+                "mark": {"price": last["close"], "observed_ms": last["ts_ms"] + TF_MS[tape["timeframe"]]},
+            }
+            if kind == "margin":
+                position["collateral"] = result["collateral"]
+            positions.append(position)
         return {
             "pool_id": f"forward:{kind}:{revision_id}",
             "venue": tape["venue"],
@@ -537,7 +572,7 @@ def _check_loss(home):
 
 
 def start(home, revision_id, pack, observation):
-    """Open an account on a validated grid or basket. Its warm-up bars never buy.
+    """Open an account on a validated grid, basket or margin plan. Its warm-up bars never buy.
 
     Nor does the bar open now, unless the start falls in that bar's first millisecond.
     """
@@ -639,13 +674,44 @@ def _fresh(home, currency, closed_ms) -> bool:
     return currency not in policy["limits"] or _now() - closed_ms <= policy["max_age_seconds"] * 1000
 
 
+def _extend_margin(pack, tape, observation):
+    """A margin plan's bars with the next trade bar, its mark bar and the carry rate due at its open, if any.
+
+    The check replays the last bar and the new one on the carry times from the last bar's open on. A rate due at the
+    last bar is already saved, so the observation must hold exactly the rate due at the new bar, or none.
+    """
+    keys = ("venue", "pair", "timeframe")
+    if set(observation) != _MARGIN_OBSERVATION or any(observation[key] != tape[key] for key in keys):
+        raise ValueError("another market")
+    if type(observation["rates"]) is not list:  # Anything else could add no rate and pass for none.
+        raise ValueError("expected a list of rates")
+    (bar,) = observation["frames"]
+    (mark,) = observation["marks"]
+    terms, last = tape["instrument"], tape["frames"][-1]["ts_ms"]
+    first, step = terms["first_rate_ms"], terms["rate_period_bars"] * TF_MS[tape["timeframe"]]
+    due = first + -(-(last - first) // step) * step  # The first carry time at or after the last bar opened.
+    window = {
+        **tape,
+        "frames": [tape["frames"][-1], bar],
+        "marks": [tape["marks"][-1], mark],
+        "instrument": {**terms, "first_rate_ms": due},
+        "rates": [*(row for row in tape["rates"][-1:] if row["ts_ms"] == last), *observation["rates"]],
+    }
+    # Both bars are frozen, as a basket's are, so the check opens nothing. A validated plan could not open there
+    # anyway: every indicator needs at least two bars, so the new bar's signal, read from one bar, is warming up.
+    _run(pack, window, (last, bar["ts_ms"]), None)
+    return {**tape, **{key: [*tape[key], *observation[key]] for key in ("frames", "marks", "rates")}}, bar["ts_ms"]
+
+
 def _extend(pack, tape, observation):
     """The account's bars with the observation's next bar of every market, and when that bar opened.
 
     The engine checks each new bar against its market's last one: fields, prices, book and the next time. A
     basket's check also needs every market's bar at that time. It freezes both bars and starts with no holding, so
-    it trades nothing and refuses only the bars.
+    it trades nothing and refuses only the bars. A margin plan's check also takes the mark and the carry rate.
     """
+    if _kind(pack) == "margin":
+        return _extend_margin(pack, tape, observation)
     if "series" not in tape:
         if set(observation) != _OBSERVATION or any(observation[key] != tape[key] for key in _OBSERVATION - {"frames"}):
             raise ValueError("another market")
@@ -710,8 +776,9 @@ def advance(home, revision_id, receipt, observation):
     if eligible:
         results["entries"] = _replay(pack, candidate, body["frozen_ms"], None, new=True)
         # A grid's frozen bars stay out of its answer, so freezing a bar that buys nothing changes nothing. A
-        # basket's recording holds them, so each candidate needs its own replay.
-        if "frames" in candidate and not any(
+        # basket's or margin plan's recording holds them, so each candidate needs its own replay. A margin plan's
+        # buy can be a short's cover and its sale a new short, so the side never decides there.
+        if _kind(pack) == "grid" and not any(
             fill["bar"] == index and fill["side"] == "buy" for fill in results["entries"]["fills"]
         ):
             results["reductions"] = results["entries"]

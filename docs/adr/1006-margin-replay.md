@@ -28,20 +28,23 @@ order. At the open, carry settles on the opening mark for a position held
 before it, positive funding from long to short and borrow interest from
 the short. Then an opening mark at or past the liquidation price
 liquidates there, a trade open at or past the stop closes there, and an
-exit signal closes at the trade open. A frozen bar, or an opening mark
-that would put a new position at or below maintenance, refuses the entry.
-During the bar, a mark extreme at or past the liquidation price liquidates
-at that price before a trade extreme at or past the stop closes at the
-stop. Stops follow trades, as in the grid and basket replays. A
-liquidation pays the trading fee and the liquidation fee. Every close,
-whether a liquidation, a stop or an exit, charges fees only from what the
-collateral holds at the fill price. Only a loss beyond the collateral is
-reported as uncovered, and it is never taken from cash. A venue that keeps
-the remaining collateral is stated with a liquidation fee of at least the
-maintenance rate, which the allowed terms always permit: a liquidation
-fills where the collateral is at most the maintenance margin, so that fee
-takes all that is left. A liquidated strategy can enter again on a later
-signal.
+exit signal closes at the trade open. A forward paper account's close
+([1011](1011-forward-paper.md)) takes the exit's place at the first open
+after the request: carry, then liquidation, then the stop, then
+`manual_exit` at the trade open, and nothing opens from then on. A frozen
+bar, or an opening mark that would put a new position at or below
+maintenance, refuses the entry. During the bar, a mark extreme at or past
+the liquidation price liquidates at that price before a trade extreme at
+or past the stop closes at the stop. Stops follow trades, as in the grid
+and basket replays. A liquidation pays the trading fee and the liquidation
+fee. Every close, whether a liquidation, a stop or an exit, charges fees
+only from what the collateral holds at the fill price. Only a loss beyond
+the collateral is reported as uncovered, and it is never taken from cash.
+A venue that keeps the remaining collateral is stated with a liquidation
+fee of at least the maintenance rate, which the allowed terms always
+permit: a liquidation fills where the collateral is at most the
+maintenance margin, so that fee takes all that is left. A liquidated
+strategy can enter again on a later signal.
 
 **Consequences** The sign, timing and cost of carry, margin and
 liquidation are inspectable bar by bar, and cash rebuilds exactly from the

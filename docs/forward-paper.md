@@ -1,10 +1,11 @@
 # Forward paper accounts
 
-A forward paper account runs one validated grid or basket revision on bars you send, one closed
-bar at a time. It has its own quote cash and holdings, apart from every paper wallet and from the
-paper engine's forward paper ledger. A basket's markets all share that one cash balance. There is
-no timer, venue, key, order or real money: the account moves only when you send the next bar. See
-[ADR 1011](adr/1011-forward-paper.md) for the design.
+A forward paper account runs one validated grid, basket or isolated margin revision on bars you
+send, one closed bar at a time. It has its own quote cash and holdings, apart from every paper
+wallet and from the paper engine's forward paper ledger. A basket's markets all share that one
+cash balance. A margin account holds at most one short or long position, with its collateral kept
+apart from its cash. There is no timer, venue, key, order or real money: the account moves only
+when you send the next bar. See [ADR 1011](adr/1011-forward-paper.md) for the design.
 
 ## Review the plan first
 
@@ -22,34 +23,44 @@ Send each command as a JSON `POST` of at most 1 MiB to
 `/api/v1/strategies/drafts/{revision_id}/forward-paper`, with the workstation session, its CSRF
 token and its own origin, like every other change. Each command has exactly these fields:
 
-1. `{"action": "start", "observation": ...}` opens the account on a validated grid or basket
-   revision. For a grid the observation has the grid replay's recording shape: `venue`, `pair`,
-   `timeframe`, `cash`, `fee_bps` and 2 to 2,048 consecutive `frames` that end with the latest
-   closed bar. For a basket it has the [basket replay](basket-replay.md)'s shape without
+1. `{"action": "start", "observation": ...}` opens the account on a validated grid, basket or
+   margin revision. For a grid the observation has the grid replay's recording shape: `venue`,
+   `pair`, `timeframe`, `cash`, `fee_bps` and 2 to 2,048 consecutive `frames` that end with the
+   latest closed bar. For a basket it has the [basket replay](basket-replay.md)'s shape without
    `frozen_ms`: `venue`, `timeframe`, `cash`, `fee_bps` and `series`, with 2 to 2,048 bars of
-   every market at the same times, within the 1 MiB limit. The account decides which bars are
-   frozen. Cash and fees are fixed from then on. None of these bars buys, and neither does the
-   bar open at the start unless you start in its first millisecond. One revision has one
-   account. Starting is refused while entries are frozen.
+   every market at the same times, within the 1 MiB limit. For a margin plan it has the
+   [margin replay](margin-replay.md)'s shape without `frozen_ms`: `venue`, `pair`, `timeframe`,
+   `cash`, `fee_bps`, 2 to 2,048 consecutive trade `frames` that end with the latest closed bar,
+   a mark bar at each of their times in `marks`, the contract terms in `instrument` and one
+   funding or borrow rate for each carry time in `rates`. The account decides which bars are
+   frozen. Cash, fees and contract terms are fixed from then on. None of these bars buys, and
+   neither does the bar open at the start unless you start in its first millisecond. One
+   revision has one account. Starting is refused while entries are frozen.
 2. `{"action": "read"}` returns the account. Keep its `receipt`. `next_close_ms` says when the
    next bar closes.
 3. `{"action": "advance", "receipt": "...", "observation": ...}` adds that bar once it has
    closed. For a grid send `venue`, `pair`, `timeframe` and `frames` holding just that bar, with
    its book for a depth-limited grid. For a basket send `venue`, `timeframe` and `series`, with
    just that bar of every market, each in a list of one. A basket observation that misses a
-   market, adds one, sends two bars or bars from different times is refused. Times are bar
-   openings in milliseconds.
+   market, adds one, sends two bars or bars from different times is refused. For a margin plan
+   send `venue`, `pair`, `timeframe`, `frames` and `marks`, each holding just that bar, and
+   `rates`, holding the rate due at that bar's open or nothing when none is due. A missing,
+   early, late, repeated or extra mark or rate is refused, so each carry time is charged once.
+   Times are bar openings in milliseconds.
 4. `{"action": "close", "receipt": "..."}` stops buying. Each holding sells from the first bar
    that opens after the request. A basket sells every asset at that bar's open, as `manual_exit`,
-   except one that opens at or below its stop, which sells there as `stop`. Keep sending bars
-   until the account reads `closed`: a depth-limited sale waits for bids that were not there
-   before.
+   except one that opens at or below its stop, which sells there as `stop`. A margin position
+   pays or receives any carry due at that open, then closes at the trade open as `manual_exit`,
+   buying a short back or selling a long, unless its opening mark liquidates it or the open
+   passes its stop first. Keep sending bars until the account reads `closed`: a depth-limited
+   sale waits for bids that were not there before.
 
 Every answer has `revision_id`, `status` (`active`, `closing` or `closed`), `receipt`,
-`next_close_ms`, `blocked` (the last bar could not buy) and `result`, the grid or basket
+`next_close_ms`, `blocked` (the last bar could not buy) and `result`, the grid, basket or margin
 replay's result over every bar so far. Until a close sells, a basket's result is exactly the
 basket replay of the account's bars with the bars that could not buy as `frozen_ms`, with `mode`
-reading `forward_paper`. A close has no one-shot equivalent: the bar it sells on reads `close`.
+reading `forward_paper`. A margin account's result is the margin replay of its bars, marks and
+rates in the same way. A close has no one-shot equivalent: the bar it sells on reads `close`.
 A receipt is good for one change. After a refusal or a conflict, read the account again before
 the next step.
 
@@ -78,6 +89,12 @@ and stops still fill, but it buys nothing. In practice:
   the check from the step you sent a minute after the bar before it opened, so a freeze engaged
   and released within one bar's time stops the buys of at most three bars.
 - A bar sent after downtime can only sell.
+
+For a margin plan, these rules decide whether a bar may open a new short or long. Buying a short
+back or selling a long only reduces the position, so carry, liquidation at the mark, the stop,
+the exit signal and a close happen on every bar, frozen, late or closing. Where this guide says a
+bar can only sell, a margin bar can only reduce. A liquidated account stays open, and a later
+entry signal may open a new position under these same rules.
 
 These rules trust this computer's clock. A clock that runs behind lets a bar rely on a check
 taken after it opened, by as much as the clock is behind. A clock set back between steps never
@@ -114,6 +131,21 @@ amount, each valued at its own market's last close. Open cost is what the units 
 cost, the oldest sold first, without fees. Every market's bar closes at the same time, so the
 prices go stale together. If any of them is stale or unknown, the whole pool has no value and
 reads stale or unknown: gains in one asset are never counted without the others.
+
+A margin account is one pool with at most one position. Its quantity is the position's size,
+never negative, and its side says which way it faces, such as `BTC short`. Cash is what the
+account holds apart from its collateral, so a short's borrowed proceeds are never cash. Open cost
+is the margin the position posted, without fees. The position is worth its isolated collateral
+at the last mark you sent: what a close there would return before fees. The paper result is
+therefore the account's equity less its starting cash.
+
+A liquidation, or a stop or close filled at a price past the collateral, can leave a loss
+beyond it. That loss shows only in the account's result, as `uncovered`, and never in paper risk: the account never pays it, so it is not in cash,
+the open value or the paper result, as in the one-shot replay. The account has then lost the
+margin the position posted and its opening fee. A loss limit in that currency counts this loss
+less any earlier gain of the same account. A gain elsewhere in that currency, such as a paper
+wallet's, also offsets it, though another forward account's gain never does, so the limit trips
+only if what remains reaches it.
 
 Paper risk reads only an account's first line, its head, and checks it against the file's
 size. If a head cannot be read, paper risk says forward paper accounts are unavailable and
@@ -153,22 +185,22 @@ then start a new, flat account.
 The grid routes' shared checks answer first, in this order: 403 for a foreign host or origin or
 a missing session or CSRF token; 404 `draft_not_found` for a malformed revision id; 400
 `invalid_request` for query parameters or a body that is not `application/json`; and 413
-`recording_too_large` past 1 MiB. A start also needs the saved revision to be a validated grid
-or basket (`draft_not_found`, `grid_not_validated`, `basket_not_validated`, or
-`grid_revision_unreadable` when the saved revision cannot be read at all). A basket must also be
-one the engine can run, whatever its bars: `forward_plan_refused` when its markets, targets and
-account cap do not fit together. After the start the account keeps its own copy of the plan, so
-editing or deleting the draft changes nothing.
+`recording_too_large` past 1 MiB. A start also needs the saved revision to be a validated grid,
+basket or margin plan (`draft_not_found`, `grid_not_validated`, `basket_not_validated`,
+`margin_not_validated`, or `grid_revision_unreadable` when the saved revision cannot be read at
+all). A basket must also be one the engine can run, whatever its bars: `forward_plan_refused`
+when its markets, targets and account cap do not fit together. After the start the account keeps
+its own copy of the plan, so editing or deleting the draft changes nothing.
 
 Every refusal leaves the account as it was and carries a fixed code:
 
 | Status | Code | Meaning |
 | --- | --- | --- |
 | 400 | `invalid_forward_command` | Not one of the four commands with exactly its fields |
-| 400 | `invalid_forward_observation` | Not a valid recording, the wrong market, not exactly the next bar of every market, not closed yet, a start that does not end at the latest closed bar, or a basket bar whose amounts need more digits than its exact ledger holds |
+| 400 | `invalid_forward_observation` | Not a valid recording, the wrong market, not exactly the next bar of every market, a margin bar without exactly its mark and the rate due at its open, not closed yet, a start that does not end at the latest closed bar, or a basket or margin bar whose amounts need more digits than its exact ledger holds |
 | 404 | `forward_account_not_found` | This revision has no account |
 | 409 | `forward_account_exists` | This revision already has one |
-| 409 | `forward_plan_refused` | A basket whose markets, targets and account cap do not fit together: markets in two quote currencies or naming one asset twice, a target with no market, or asset weights over the cap |
+| 409 | `forward_plan_refused` | A basket whose markets, targets and account cap do not fit together: markets in two quote currencies or naming one asset twice, a target with no market, a market with no target, a pair the engine cannot read, or asset weights over the cap |
 | 409 | `forward_entries_frozen` | A start while entries are frozen |
 | 409 | `forward_receipt_stale` | The account changed since that receipt |
 | 409 | `forward_close_requested` | A close was already requested |
@@ -188,7 +220,7 @@ holds the file open when the step's buying version replaces the one that only se
 selling version stays and the answer reads `blocked`. A read-only account file answers
 `forward_busy` to every step until you clear its read-only attribute.
 
-A basket bar whose amounts need more digits than the exact ledger holds is refused. Sent again
-once it is no longer the latest closed bar, it can only sell, which may need fewer digits. If it
-is still refused, the account cannot move past that bar: retire it as described in
-[Retiring an account by hand](#retiring-an-account-by-hand).
+A basket or margin bar whose amounts need more digits than the exact ledger holds is refused.
+Sent again once it is no longer the latest closed bar, it can only sell, or reduce a margin
+position, which may need fewer digits. If it is still refused, the account cannot move past that
+bar: retire it as described in [Retiring an account by hand](#retiring-an-account-by-hand).
