@@ -2630,6 +2630,29 @@ def create_app(
                     status_code=200,
                 )
             return arm_refused(venue_mode_refusal(s.home, venue, "live") or "live arm refused")
+        if command in {"live.pause_entries", "live.resume_entries"}:
+            from krellbot.application.live_pause import set_live_pause
+
+            venue, pair, run_ref = inner.get("venue"), inner.get("pair"), inner.get("live_run_ref")
+            if (
+                not isinstance(venue, str)
+                or not venue
+                or not isinstance(pair, str)
+                or not pair
+                or not isinstance(run_ref, str)
+                or re.fullmatch(r"[0-9a-f]{64}", run_ref) is None
+            ):
+                return JSONResponse({"detail": "invalid body"}, status_code=400)
+            changed = await asyncio.to_thread(
+                set_live_pause,
+                s.home,
+                venue=venue,
+                pair=pair,
+                expected_run_ref=run_ref,
+                paused=command == "live.pause_entries",
+                correlation_id=correlation_id if isinstance(correlation_id, str) else "",
+            )
+            return JSONResponse(changed.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
         if command == "live.disarm":
             # Run's Stop on a live arm: the engine removes the stored live
             # record as ``run.disarm_pack`` does, under the venue's tick lock,
@@ -5171,13 +5194,20 @@ def create_app(
             },
             armed_count,
         )
-        # The body keeps its closed shape. The paper arm's number lets the
-        # panel tell a re-arm of the same market and pack from a refresh, so
-        # a Close receipt never outlives its arm, and Close sends it back so
-        # it never closes another run than the one shown (``positions.close``).
+        # Keep both status body shapes stable. The command echoes the arm
+        # reference it saw in this response, so a stale screen cannot alter a
+        # replacement run.
         headers = {"Cache-Control": "no-store"}
         if armed.mode == "paper" and armed.arm_id and re.fullmatch(r"[1-9][0-9]{0,63}", armed.arm_id):
             headers["X-Krellbot-Paper-Arm"] = armed.arm_id
+        if armed.mode == "live":
+            from krellbot.application import live_pause
+
+            run_ref, operator_held = live_pause.status(s.home, armed)
+            headers["X-Krellbot-Live-Run"] = run_ref
+            headers["X-Krellbot-Live-Arm"] = live_pause.run_ref(armed)
+            headers["X-Krellbot-Live-Operator-Held"] = "1" if operator_held else "0"
+            body["entries_paused"] = body["entries_paused"] or operator_held
         return JSONResponse(body, status_code=200, headers=headers)
 
     @app.get("/api/v1/paper/health")

@@ -97,7 +97,7 @@ from krellbot import journal as kb_journal
 from krellbot import paths as kb_paths
 from krellbot import secrets as kb_secrets
 from krellbot.application import entitlements as kb_entitlements
-from krellbot.application import live_gate
+from krellbot.application import live_gate, live_pause
 from krellbot.data.instruments import InstrumentMetadataError
 from krellbot.domain import paper_actions
 from krellbot.domain import trace as kb_trace
@@ -1811,6 +1811,7 @@ def tick(
                     armed.entries_paused
                     or kill_engaged
                     or armed.closed_by_operator_at is not None
+                    or live_pause.paused(home, armed)
                     or restore_state is not None
                 )
             )
@@ -3201,7 +3202,7 @@ def close_position(
     The marker is not ``entries_paused``, so the restore fence never reads it
     and a live close under the kill switch leaves the venue's next tick, its
     exits, stops and reconcile running. Entries come back when the arm is
-    disarmed and armed again, or, on paper, with ``paper.resume_entries``.
+    explicitly resumed by the operator or replaced with a new arm.
 
     A paper close that changed something then runs the tick's paper loss
     check before it answers, still under the tick lock

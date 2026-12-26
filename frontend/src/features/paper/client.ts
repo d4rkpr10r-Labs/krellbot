@@ -21,6 +21,10 @@ export type PaperStatus = {
    * backend never closes another run than the one shown.
    */
   paperArmId?: string;
+  /** The arm owns receipts. The command reference also binds the current hold. */
+  live_arm_ref?: string;
+  live_run_ref?: string;
+  live_operator_held?: boolean;
 };
 
 export type PaperCommandResult = {
@@ -574,6 +578,16 @@ async function getJson(url: string): Promise<PaperStatus> {
   const arm = response.headers?.get?.("X-Krellbot-Paper-Arm");
   if (status.armed && status.mode === "paper" && arm && /^[1-9][0-9]{0,63}$/.test(arm)) {
     status.paperArmId = arm;
+  }
+  if (status.armed && status.mode === "live" && raw.schema_version === "1") {
+    const liveArm = response.headers?.get?.("X-Krellbot-Live-Arm");
+    const ref = response.headers?.get?.("X-Krellbot-Live-Run");
+    const held = response.headers?.get?.("X-Krellbot-Live-Operator-Held");
+    if (liveArm && /^[0-9a-f]{64}$/.test(liveArm)) status.live_arm_ref = liveArm;
+    if (status.live_arm_ref && ref && /^[0-9a-f]{64}$/.test(ref) && (held === "1" || held === "0")) {
+      status.live_run_ref = ref;
+      status.live_operator_held = held === "1";
+    }
   }
   return status;
 }
