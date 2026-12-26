@@ -33,7 +33,7 @@ from .event_contract import check_event
 from .formats import EVENT_ARM_REFUSAL, JOINT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL, pack_format
 from .joint import check_joint
 from .modes import check_mode_contract
-from .spot_plan import check_basket_allocation, check_execution
+from .spot_plan import check_execution
 
 _MAX_DEPTH = 3
 _MAX_LOOKBACK = 600
@@ -471,10 +471,7 @@ def check_document(pack: object) -> list[dict]:
     # never persisted, hashed or sent to the evaluator.
     base = {**pack, "schema_version": 1}
     base.pop("execution", None)
-    errors = check_execution(pack) + check(base)
-    if not errors and "basket" in pack["execution"]:
-        return check_basket_allocation(pack)
-    return errors
+    return check_execution(pack) + check(base)
 
 
 def lint_pack(path) -> list[dict]:

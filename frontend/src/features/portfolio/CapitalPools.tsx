@@ -4,7 +4,7 @@ import { useDisclosureOpen } from "./AssetExposurePanel";
 import "./CapitalPools.css";
 
 type Mark = {
-  state: "fresh" | "stale" | "unknown"; source: "closed_candle" | "held_bid" | "submitted_close" | "submitted_mark" | "spot_bid";
+  state: "fresh" | "stale" | "unknown"; source: "closed_candle" | "held_bid";
   price: string | null; observed_ms: number | null; fresh_for_ms: number;
 };
 type Position = { valuation?: Mark; owner: string; market: string; quantity: string | null; side: string; status: string };
@@ -14,7 +14,8 @@ type Pool = {
   positions: Position[];
   valuation?: { state: string; open_value: string | null; net_after_fees: string | null };
 };
-type Exposure = { requested: number; sources: { spot: string; events: string }; pools: Pool[] };
+// A home with forward paper accounts also reports them as a source.
+type Exposure = { requested: number; sources: { spot: string; events: string; forward?: string }; pools: Pool[] };
 
 function amount(value: string | null, unit: string) {
   return typeof value === "string" && /^\d+(\.\d+)?$/.test(value) ? value + " " + unit : "Unknown";
@@ -26,14 +27,26 @@ function current(mark: Mark | undefined, age: number) {
     typeof mark.observed_ms === "number" && Number.isSafeInteger(mark.observed_ms) && mark.observed_ms > 0;
 }
 
-function Observation({ mark, unit, age }: { mark?: Mark; unit: string; age: number }) {
-  const source = mark?.source === "spot_bid" ? "Recorded spot bid" : mark?.source === "held_bid" ? "Bid" : mark?.source === "submitted_close" ? "Submitted close"
-    : mark?.source === "submitted_mark" ? "Submitted mark" : "Closed candle";
-  if (!current(mark, age)) {
-    return <span>{mark?.state === "stale" || mark?.state === "fresh"
-      ? "Stale observation · refresh after a new market check" : source + " unknown"}</span>;
+function expired(mark: Mark | undefined, age: number) {
+  return mark?.state === "stale" ||
+    (mark?.state === "fresh" && Number.isSafeInteger(mark.fresh_for_ms) && age >= mark.fresh_for_ms);
+}
+
+function Observation({ mark, spot, forward, unit, age }: {
+  mark?: Mark; spot: boolean; forward: boolean; unit: string; age: number;
+}) {
+  // Without a valuation the pool decides, so an event row never reads as a closed candle.
+  const bid = mark?.source === "held_bid" || (mark?.source !== "closed_candle" && !spot);
+  const source = bid ? "Bid" : "Closed candle";
+  if (current(mark, age)) {
+    return <span>{source} · {amount(mark!.price, unit)} · {new Date(mark!.observed_ms!).toLocaleString()}</span>;
   }
-  return <span>{source} · {amount(mark!.price, unit)} · {new Date(mark!.observed_ms!).toLocaleString()}</span>;
+  if (!expired(mark, age)) return <span>{source} unknown</span>;
+  const from = Number.isSafeInteger(mark!.observed_ms) && mark!.observed_ms! > 0
+    ? " · " + source.toLowerCase() + " from " + new Date(mark!.observed_ms!).toLocaleString() : "";
+  // A forward paper account is priced only by the bars sent to it.
+  const next = bid ? "a new market check" : forward ? "the next bar is sent" : "the next bar closes";
+  return <span>Stale observation{from} · refresh after {next}</span>;
 }
 
 function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
@@ -41,43 +54,43 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
   const age = Math.max(0, Date.now() - requested);
   const valid = pool.valuation?.state === "fresh" && pool.positions.every(row => current(row.valuation, age));
   useEffect(() => {
-    // Expire quotes in an open panel even if no other command arrives.
+    // Expire quotes in an open panel even if no other command arrives. Timers can stop while the
+    // computer sleeps, so the wall clock is read again each second and when the page returns.
     const future = pool.positions.flatMap(row => current(row.valuation, age) ? [row.valuation!.fresh_for_ms] : []);
     if (!future.length) return;
     const check = () => refresh(n => n + 1);
-    const timer = window.setTimeout(check, Math.min(...future) - age);
+    const timer = window.setTimeout(check, Math.min(1000, Math.min(...future) - age));
     document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    window.addEventListener("pageshow", check);
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("pageshow", check);
     };
   }, [pool, age]);
 
   const spot = pool.pool_id.startsWith("spot:");
-  const forward = pool.pool_id.startsWith("forward:");
-  const margin = pool.pool_id.startsWith("forward:margin:");
-  const label = forward ? pool.venue + " · " + pool.pool_id.split(":")[1] + " · " + pool.pool_id.split(":")[2]?.slice(0,12)
-    : spot ? pool.venue + " wallet" : pool.venue + " · " + pool.pool_id.split(":").slice(2).join(":");
+  const label = spot ? pool.venue + " wallet" : pool.venue + " · " + pool.pool_id.split(":").slice(2).join(":");
   return <article className="kbot-pools__row" aria-label={label + " · " + pool.currency}>
     <h3>{label} · {pool.currency}</h3>
     <dl>
       <div><dt>Available</dt><dd>{amount(pool.available, pool.currency)}</dd></div>
       {!spot && <div><dt>Reserved for orders</dt><dd>{amount(pool.reserved, pool.currency)}</dd></div>}
-      <div><dt>{margin ? "Isolated collateral" : "Open cost"}</dt><dd>{amount(pool.open_cost, pool.currency)}</dd></div>
+      <div><dt>Open cost</dt><dd>{amount(pool.open_cost, pool.currency)}</dd></div>
       <div><dt>Observed open value</dt><dd>{amount(valid ? pool.valuation!.open_value : null, pool.currency)}</dd></div>
       <div><dt>Paper result after fees</dt><dd>{valid && typeof pool.valuation!.net_after_fees === "string" &&
         /^-?\d+(\.\d+)?$/.test(pool.valuation!.net_after_fees) ? pool.valuation!.net_after_fees + " " + pool.currency : "Unknown"}</dd></div>
     </dl>
-    {pool.pool_id.startsWith("forward:maker:") ? <p>Forward quotes · Record and check the newest book in Run.
-      Gains in this account cannot offset another account’s loss.</p> :
-      forward && <p>Forward paper · Submit the next observation in Strategies. Gains in this account cannot offset another account’s loss.</p>}
     {pool.status === "mismatch" && <p>Wallet and ledger differ. Review this pool before relying on it.</p>}
     {pool.status === "unchecked" && <p>Some holdings could not be verified.</p>}
     {pool.status === "unresolved" && <p>Waiting for a confirmed outcome.</p>}
     {pool.positions.length > 0 && <ul>
       {pool.positions.map((p, index) => <li key={index}>
         {p.market} · {p.owner} · {amount(p.quantity, p.side)}<br />
-        <Observation mark={p.valuation} unit={pool.currency} age={age} />
+        <Observation mark={p.valuation} spot={spot} forward={pool.pool_id.startsWith("forward:")}
+          unit={pool.currency} age={age} />
       </li>)}
     </ul>}
   </article>;
@@ -131,8 +144,10 @@ export function CapitalPools({ refreshKey, Controls }: {
         <p role="alert">Paper exposure unavailable.</p> : <>
           {report.sources.spot !== "available" && <p role="alert">Spot wallets unavailable.</p>}
           {report.sources.events !== "available" && <p role="alert">Event accounts unavailable.</p>}
+          {(report.sources.forward ?? "available") !== "available" &&
+            <p role="alert">Forward paper accounts unavailable.</p>}
           {!report.pools.length && report.sources.spot === "available" && report.sources.events === "available" &&
-            <p>No paper accounts found.</p>}
+            (report.sources.forward ?? "available") === "available" && <p>No paper accounts found.</p>}
           {report.pools.map(pool => <PoolRow key={pool.pool_id + "/" + pool.currency} pool={pool} requested={report.requested} />)}
         </>}
       {open && Controls && <Controls refreshKey={refreshKey} onChange={()=>setRetry(n=>n+1)} />}

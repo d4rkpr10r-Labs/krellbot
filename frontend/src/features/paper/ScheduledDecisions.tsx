@@ -1,105 +1,189 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useSnapshot } from "../markets/useSnapshot";
+import { reason, Utc } from "./RefusalInspector";
 
-type Entry = { bar_ts:number; reason:string; blocked:boolean };
-type Receipt = Entry & {
-  signal:string; entry_qty:string; exit_qty:string; stop_qty:string;
-  allocated:string|null; allocation_unknown?:boolean; cap:string; carried_cap?:string; carried_allocated?:string; missed_slots:number; deadline_ms:number|null;
+/** Which bars the list shows: "" keeps every reason. `start` counts those bars; "first" centres on the first block. */
+export type ScheduleView = { code: string; start: "first" | number };
+export const ALL_BARS: ScheduleView = { code: "", start: "first" };
+
+type ScheduledBar = {
+  index: number; bar_ts: number; outcome: string; code: string; text: string;
+  bought: string | null; sold: string | null; stop_sold: string | null; spent: string | null;
+  allocated: string | null; cap: string | null; missed_slots: number | null; limit_expires_ms: number | null;
 };
-export type Schedule = {
-  version:string; identity:string; index:Entry[]; rows:Receipt[];
-  unknown:number; start:number; rules:Record<string,string>;
+/** What a recurring-buy plan did on each bar the run evaluated, from its own receipts (`scheduled`). */
+type Schedule = {
+  version: string; label: string; evidence: string; bar_count: number; counts: Record<string, number>;
+  codes: Record<string, number>; filter: { code: string | null }; matching: number;
+  first_blocked: { index: number; bar_ts: number; code: string } | null;
+  page: { start: number; limit: number; previous: number | null; next: number | null };
+  bars: ScheduledBar[];
+  journal: { lines: number; files: number };
 };
-type Props = {
-  report?:Schedule; expected?:string; start:number|"first";
-  open:(start:number, identity:string) => void;
+type Market = { venue: string; pair: string; pack: string };
+type Answer = {
+  schema_version?: string; mode?: string; status?: string; venue?: string; pair?: string; pack_id?: string;
+  unavailable?: { code?: string }; scheduled?: unknown;
 };
-const count = (n:number) => Number.isSafeInteger(n) && n >= 0;
-const stamp = (t:number) => count(t) && t > 0 && t <= 8.64e15;
-// Match the receipt reader's 64 fractional digits and two-digit exponent.
-function amount(q:unknown) {
-  const parts = typeof q === "string" && /^(\d{1,64})(?:\.(\d{1,64}))?(?:[Ee]([+-]?\d{1,2}))?$/.exec(q);
-  if (!parts) return null;
-  const decimals = parts[2] ?? "";
-  const scale = 64 + 99 + Number(parts[3] ?? 0) - decimals.length;
-  return BigInt(parts[1]+decimals) * 10n ** BigInt(scale);
+// After a change the person made, what the next list does: take focus (a page it replaced) or say its range.
+type After = RefObject<"focus" | "say" | null>;
+
+const OUTCOMES: Record<string, string> = {
+  bought: "Bought", sold: "Sold", waited: "Waited", blocked: "Blocked", unknown: "Unknown",
+};
+const whole = (value: unknown) => Number.isInteger(value) && (value as number) >= 0;
+const plural = (count: number, noun: string) => count + " " + noun + (count === 1 ? "" : "s");
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+// A bar's code in words. Here "unknown" also stands for a record that could not be read, so it is not "unknown code".
+const words = (code: string) => (code === "unknown" ? "unknown" : reason(code));
+const zero = (amount: string | null) => amount === null || /^0(\.0*)?$/.test(amount);
+const cannotVerify = "Cannot verify this comparison. Refresh the run and try again.";
+
+function barOk(bar: ScheduledBar) {
+  return whole(bar?.index) && whole(bar.bar_ts) && bar.outcome in OUTCOMES && typeof bar.code === "string" &&
+    typeof bar.text === "string";
 }
 
-function validBudget(row:Receipt) {
-  if (row.reason === "schedule_unknown" || row.allocation_unknown === true) {
-    return row.allocated === null && row.carried_cap === undefined &&
-      row.carried_allocated === undefined && amount(row.entry_qty) === 0n;
+/** The schedule as served for `view`, or null when this screen cannot read it as that list. */
+function scheduleFor(value: unknown, view: ScheduleView): Schedule | null {
+  const list = value as Schedule | null | undefined;
+  if (list?.version !== "1" || typeof list.label !== "string" || !/^[a-f0-9]{64}$/.test(list.evidence ?? "") ||
+      !whole(list.bar_count) || !whole(list.matching) || !list.codes || !list.journal || !list.filter ||
+      !Object.keys(OUTCOMES).every(outcome => whole(list.counts?.[outcome])) || !whole(list.page?.start) ||
+      !Array.isArray(list.bars) || !list.bars.every(barOk)) {
+    return null;
   }
-  const spent = amount(row.allocated), cap = amount(row.cap);
-  if (spent === null || cap === null) return false;
-  if (row.carried_cap === undefined && row.carried_allocated === undefined) return spent <= cap;
-  const prior = amount(row.carried_allocated), priorCap = amount(row.carried_cap);
-  return prior !== null && priorCap !== null && cap <= priorCap && prior > 0n && prior <= spent &&
-    (spent <= cap || (spent === prior && amount(row.entry_qty) === 0n));
+  return (list.filter.code ?? "") === view.code ? list : null;
 }
 
-function valid(report:Schedule) {
-  return report.version === "1" && /^[a-f0-9]{64}$/.test(report.identity) && count(report.unknown) &&
-    count(report.start) && report.rules && Array.isArray(report.index) && Array.isArray(report.rows) &&
-    report.index.every((r,i) => r && stamp(r.bar_ts) && (!i || r.bar_ts > report.index[i-1].bar_ts) &&
-      typeof r.blocked === "boolean" && typeof r.reason === "string" && /^[a-z_]+$/.test(r.reason) &&
-      typeof report.rules[r.reason] === "string") &&
-    report.rows.every((r,i) => {
-      const point = report.index[report.start+i];
-      return r && point && r.bar_ts === point.bar_ts && r.reason === point.reason && r.blocked === point.blocked &&
-        [r.entry_qty,r.exit_qty,r.stop_qty,r.cap].every(q => amount(q) !== null) && validBudget(r) &&
-        ["entry","exit","warmup","flat"].includes(r.signal) && count(r.missed_slots) &&
-        (r.deadline_ms === null || stamp(r.deadline_ms));
-    });
+function range(list: Schedule) {
+  if (!list.bars.length) return list.matching ? "No bars on this page." : "No bars have this reason.";
+  const shown = "Showing bars " + (list.page.start + 1) + "–" + (list.page.start + list.bars.length) + " of " + list.matching;
+  return list.matching === list.bar_count ? shown + "." : shown + " with this reason, of " + list.bar_count + ".";
 }
 
-export function ScheduledDecisions({report, expected, start, open}:Props) {
-  const [code, filter] = useState("");
-  const [offset, page] = useState(0);
-  const [selected, select] = useState<number|null>(null);
-  const limit = 20;
-  const fail = <p role="alert">Cannot verify these paper receipts. Close and reopen the comparison.</p>;
-  if (!report || !valid(report) || (expected && expected !== report.identity)) return fail;
-  const {index, rows, rules, identity} = report;
-  const first = index.findIndex(r => r.blocked);
-  const focus = selected ?? (start === "first" ? (first < 0 ? index.length-1 : first) : start);
-  const row = rows[focus-report.start];
-  if (index.length && !row) return fail;
-  const matching = index.map((_,i) => i).filter(i => !code || index[i].reason === code);
-  return <section aria-label="Scheduled paper decisions">
-    <h4>Scheduled paper decisions</h4>
-    <p>Paper receipts only. The single-entry replay cannot model this schedule.</p>
-    <p>{index.length} receipts · {index.filter(r => r.blocked).length} blocked · {report.unknown} unknown</p>
-    {row && <>
-      <div aria-live="polite">
-        <h5>Receipt {focus+1} · {new Date(row.bar_ts).toISOString()}</h5>
-        <p>Signal · {row.signal} · <code>{row.reason}</code></p>
-        <p>{rules[row.reason]}</p>
-        <p>Bought {row.entry_qty} · Sold by rule {row.exit_qty} · Stop sale {row.stop_qty}</p>
-        {row.allocated === null ? <p>Prior allocation unknown · Check the wallet and journal · Missed slots {row.missed_slots}</p> :
-          row.carried_cap ? <>
-            <p>Previous cap {row.carried_cap} · Prior allocation {row.carried_allocated}</p>
-            <p>Effective cap {row.cap} · Allocated {row.allocated} · Missed slots {row.missed_slots}</p>
-            <p>The tighter cap applies to new buys. Prior spending is retained and exits remain available.</p>
-          </> : <p>Quote budget allocated · {row.allocated} of {row.cap} · Missed slots {row.missed_slots}</p>}
-        {row.deadline_ms !== null && <p>Limit deadline · {new Date(row.deadline_ms).toISOString()}</p>}
-      </div>
-      <label>Scheduled decision rule
-        <select value={code} onChange={e => { filter(e.target.value); page(0); }}>
-          <option value="">All rules</option>
-          {[...new Set(index.map(r => r.reason))].sort().map(k => <option key={k} value={k}>{k}</option>)}
+function Amounts({ bar }: { bar: ScheduledBar }) {
+  const parts: ReactNode[] = [];
+  if (!zero(bar.bought)) parts.push("Bought " + bar.bought);
+  if (!zero(bar.spent)) parts.push("Spent " + bar.spent);
+  if (!zero(bar.sold)) parts.push("Sold " + bar.sold);
+  if (!zero(bar.stop_sold)) parts.push("Sold by the stop " + bar.stop_sold);
+  if (bar.allocated !== null && bar.cap !== null) parts.push("Plan budget used " + bar.allocated + " of " + bar.cap);
+  if (bar.missed_slots) parts.push("Scheduled buys missed before this bar " + bar.missed_slots);
+  if (bar.limit_expires_ms) parts.push(<>Limit buy's last bar <Utc ms={bar.limit_expires_ms} /></>);
+  if (!parts.length) return null;
+  return <p className="kbot-refusals__meta">{parts.map((part, i) => <span key={i}>{i ? " · " : ""}{part}</span>)}</p>;
+}
+
+/** An alert speaks itself, so the next list says nothing for the change that led here. */
+function Alert({ text, after }: { text: string; after: After }) {
+  useLayoutEffect(() => { after.current = null; }, []);
+  return <p role="alert">{text}</p>;
+}
+
+function Bars({ list, view, move, after, announce }: {
+  list: Schedule; view: ScheduleView; move: (view: ScheduleView) => void; after: After;
+  announce: (text: string) => void;
+}) {
+  const line = useRef<HTMLParagraphElement>(null);
+  const said = range(list);
+  // The page centred on the first block of these bars, offered once the person has moved off it.
+  const first = list.first_blocked !== null && view.start !== "first";
+  useLayoutEffect(() => {
+    // Each list mounts once per page or reason. A page the person moved to takes focus, since the
+    // pressed button can be gone; a reason keeps focus on its control, and the panel says the range.
+    const want = after.current;
+    after.current = null;
+    if (want === "focus") line.current?.focus();
+    else if (want === "say") announce(said);
+  }, []);
+  return <>
+    <p ref={line} tabIndex={-1}>{said}</p>
+    {list.bars.length > 0 && <ol className="kbot-schedule__list" aria-label="Bars on this page">
+      {list.bars.map(bar => <li key={bar.index} data-outcome={bar.outcome}>
+        <p><strong>Bar {bar.index} · {OUTCOMES[bar.outcome]} · {capital(words(bar.code))}</strong></p>
+        <p>{bar.text}</p>
+        <p className="kbot-refusals__meta">Candle opened <Utc ms={bar.bar_ts} /></p>
+        <Amounts bar={bar} />
+      </li>)}
+    </ol>}
+    {(list.page.previous !== null || list.page.next !== null || first) && <div className="kbot-paper-status__actions">
+      {first && <button type="button" onClick={() => move({ ...view, start: "first" })}>First block</button>}
+      {list.page.previous !== null &&
+        <button type="button" onClick={() => move({ ...view, start: list.page.previous! })}>Earlier bars</button>}
+      {list.page.next !== null &&
+        <button type="button" onClick={() => move({ ...view, start: list.page.next! })}>Later bars</button>}
+    </div>}
+  </>;
+}
+
+/** Another reason or page of the list: one small read of the same answer, shown only on the same evidence. */
+function Read({ path, view, market, evidence, after, children }: {
+  path: string; view: ScheduleView; market: Market; evidence: string; after: After;
+  children: (list: Schedule) => ReactNode;
+}) {
+  // A new path aborts the read before it, and an answer for an earlier path is never shown.
+  const response = useSnapshot<Answer>(path, 0);
+  if (response.loading) return <p>Reading the bars…</p>;
+  if ("error" in response) return <Alert after={after} text={"Bars unavailable. " + response.error} />;
+  const data = response.value;
+  const list = scheduleFor(data?.scheduled, view);
+  if (data?.schema_version !== "1" || data.mode !== "paper" || data.status !== "unavailable" ||
+      data.unavailable?.code !== "scheduled_plan" || data.pack_id !== market.pack || data.venue !== market.venue ||
+      data.pair !== market.pair || (list && list.evidence !== evidence)) {
+    return <Alert after={after} text="The evidence changed. Close and reopen the comparison." />;
+  }
+  return list ? <>{children(list)}</> : <Alert after={after} text={cannotVerify} />;
+}
+
+type Props = {
+  /** The answer's own `scheduled`, served for every reason, centred on the first block. */
+  served: unknown;
+  /** Why no replay is compared: the answer's `unavailable.message`. */
+  message: string;
+  /** The panel's notice: focus moves to it, or it is spoken, when this answer loads. */
+  notice: RefObject<HTMLParagraphElement | null>;
+  /** The path of a read of this answer for another reason or page. */
+  read: (view: ScheduleView) => string;
+  market: Market;
+  announce: (text: string) => void;
+};
+
+/**
+ * What a recurring-buy paper plan did on each bar (V-10): bought, sold, waited, blocked by a rule or unknown, each
+ * with the rule or reason its record names, filtered by reason and paged. The comparison's own read carries the
+ * first page; another reason or page reads the answer again.
+ */
+export function ScheduledDecisions({ served, message, notice, read, market, announce }: Props) {
+  const after: After = useRef<"focus" | "say" | null>(null);
+  const [view, setView] = useState<ScheduleView>(ALL_BARS);
+  const list = scheduleFor(served, ALL_BARS);
+  const move = (next: ScheduleView) => { after.current = "focus"; setView(next); };
+  const choose = (code: string) => { after.current = "say"; setView({ code, start: "first" }); };
+  const show = (bars: Schedule) => <Bars list={bars} view={view} move={move} after={after} announce={announce} />;
+  const codes = list ? Object.entries(list.codes) : [];
+  const lost = list ? [list.journal.lines ? plural(list.journal.lines, "line") : "",
+    list.journal.files ? plural(list.journal.files, "file") : ""].filter(Boolean).join(" and ") : "";
+  const same = view.code === ALL_BARS.code && view.start === ALL_BARS.start;
+  return <section className="kbot-replay-compare" aria-label="Scheduled buys">
+    <h3>Scheduled buys, bar by bar</h3>
+    <p ref={notice} tabIndex={-1}>{message}</p>
+    {!list ? <p role="alert">{cannotVerify}</p> : <>
+      <p>{list.label}</p>
+      {lost && <p className="kbot-refusals__damage">Part of the journal could not be read ({lost}), so this list
+        may be missing bars.</p>}
+      <p>{plural(list.bar_count, "bar")} evaluated since this run was armed: {list.counts.bought} bought,
+        {" "}{list.counts.sold} sold, {list.counts.waited} waited, {list.counts.blocked} blocked,
+        {" "}{list.counts.unknown} unknown. Bars count from zero. Times are UTC.</p>
+      <label>Reason
+        <select value={view.code} onChange={event => choose(event.target.value)}>
+          <option value="">All reasons</option>
+          {codes.map(([code, count]) => <option key={code} value={code}>{capital(words(code))} ({count})</option>)}
         </select>
       </label>
-      <ol start={offset+1}>
-        {matching.slice(offset,offset+limit).map(i => <li key={i}>
-          <code>{index[i].reason}</code>{" "}
-          <button type="button" onClick={() => {
-            if (rows[i-report.start]) select(i);
-            else open(i,identity);
-          }}>Open receipt {i+1}</button>
-        </li>)}
-      </ol>
-      {offset > 0 && <button type="button" onClick={() => page(offset-limit)}>Previous receipts</button>}
-      {offset+limit < matching.length && <button type="button" onClick={() => page(offset+limit)}>More receipts</button>}
+      {same ? show(list)
+        : <Read key={view.code + "-" + view.start} path={read(view)} view={view} market={market}
+          evidence={list.evidence} after={after}>{show}</Read>}
     </>}
   </section>;
 }

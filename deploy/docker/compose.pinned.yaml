@@ -1,0 +1,7 @@
+# Last overlay on a DigitalOcean host. Never fall back to a local build.
+services:
+  krellbot:
+    build: !reset null
+    image: "ghcr.io/d4rkpr10r-labs/krellbot:${KRELLBOT_RELEASE:?Missing release}@sha256:${KRELLBOT_SHA256:?Missing image digest}"
+  scheduler:
+    image: "ghcr.io/d4rkpr10r-labs/krellbot:${KRELLBOT_RELEASE:?Missing release}@sha256:${KRELLBOT_SHA256:?Missing image digest}"

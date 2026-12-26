@@ -27,6 +27,7 @@ export type LivePreflightResult = {
   schema_version?: string;
   code?: string;
   ok?: boolean;
+  order_checked?: boolean;
   message?: string;
   effect?: string;
   account_id?: string;
@@ -448,7 +449,9 @@ function LivePreflightPanel({ formInPanel }: { formInPanel: boolean }): JSX.Elem
         >
           <strong role="status">
             {result.ok === true
-              ? "Preflight passed. No order was placed."
+              ? result.order_checked === false
+                ? "Account checks passed. The order was not checked."
+                : "Preflight passed. No order was placed."
               : "Preflight did not pass. No order was placed."}
           </strong>
           <p

@@ -1,8 +1,8 @@
-import { EXTRA_VENUES, publicVenue } from "./marketAvailability";
 import { SpotStartContract } from "./PaperContract";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket, formatVenueName } from "../../components/format/marketName";
+import { SavedRunSummary } from "./RunSummary";
 import { formatStrategyName } from "../../components/format/strategyName";
 import {
   exactTitle,
@@ -13,7 +13,7 @@ import {
 } from "../../components/format/decimalFormat";
 import { DiagnosticReport } from "../diagnostics/DiagnosticReport";
 import { getCsrf } from "../../session";
-import { paperMarketAvailability } from "./marketAvailability";
+import { EXTRA_VENUES, paperMarketAvailability, publicVenue } from "./marketAvailability";
 import type {
   PaperArmDraftSummary,
   PaperClient,
@@ -38,9 +38,12 @@ import { leftInPlaceSentence, leftInPlaceTitle } from "./leftInPlace";
 import { refusalSentence } from "./refusalWords";
 import {
   CLOSE_POSITION_DISCLOSURE,
+  LIVE_CLOSE_POSITION_DISCLOSURE,
   PAUSE_NEW_BUYS_DISCLOSURE,
   STOP_RUN_DISCLOSURE,
 } from "./stopRunDisclosure";
+import { liveSectionPosture } from "../operations/LiveSection";
+import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import "./StatusPanel.position.css";
 import "./StatusPanel.signal.css";
 // M30.5: next-entry size preview.
@@ -512,6 +515,130 @@ async function postClosePosition(
     throw new Error(`positions.close failed: ${response.status}`);
   }
   return (await response.json()) as PaperCommandResult;
+}
+
+const LIVE_CLOSE_UNKNOWN =
+  "The workstation got no answer, so it is not known whether the close was sent, and this run's stop may already be cancelled. A close that was sent is never sent again: Krellbot settles it from the exchange's own record and refuses another Close on this exchange until then. More → Operations → Unresolved orders lists it.";
+
+function liveCloseMessage(code: string, message: string): string {
+  switch (code) {
+    case "live_disabled":
+      return "Live orders are turned off where this Krellbot runs, so nothing was cancelled or sent. The live trading guide, linked from Deploy, explains this setting.";
+    case "live_not_authorized":
+      return "This run's exchange and pair have no current live authorization, so nothing was cancelled or sent. Live authorization is in More → Operations.";
+    case "venue_rejected":
+    case "close_held":
+      return message + " Until then this position has no stop at the exchange. Check that a replacement stop is in place.";
+    case "outcome_unknown":
+      return message + " Its stop was cancelled first, so if the sell did not go through, the position has no stop until the close is settled.";
+    case "stop_cancel_failed":
+    case "stop_cancel_unreconciled":
+      return message + " Stop coverage is unknown. Check the exchange.";
+    default:
+      return message;
+  }
+}
+
+// Navigation can unmount even StatusPanel. Keep only the last operation per
+// market in this tab. A typed confirmation never leaves its session and run.
+type CloseState = { pending: true } | { pending: false; text: string; ok: boolean };
+const liveCloses = new Map<string, CloseState>();
+const closeListeners = new Set<() => void>();
+
+function subscribeClose(listener: () => void) {
+  closeListeners.add(listener);
+  return () => { closeListeners.delete(listener); };
+}
+
+function publishClose(market: string, state: CloseState) {
+  liveCloses.set(market, state);
+  closeListeners.forEach((notify) => notify());
+}
+
+function LiveClosePanel({ venue, pair, pack, paused, onChanged }: {
+  venue: string;
+  pair: string;
+  pack: string;
+  paused: boolean;
+  onChanged: () => void;
+}) {
+  const disclosure = useId();
+  const [typed, setTyped] = useState("");
+  const market = JSON.stringify([venue, pair]);
+  const operation = useSyncExternalStore(subscribeClose, () => liveCloses.get(market));
+  const pending = operation?.pending === true;
+  const answer = operation && !operation.pending ? operation : null;
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  async function close() {
+    if (liveCloses.get(market)?.pending || typed !== pair) return;
+    publishClose(market, { pending: true });
+    let result: PaperCommandResult | null;
+    try {
+      result = await postClosePosition(venue, pair, typed);
+    } catch {
+      result = null;
+    }
+
+    if (
+      typeof result?.ok !== "boolean" ||
+      typeof result.code !== "string" || !result.code ||
+      typeof result.message !== "string" || !result.message.trim() ||
+      (result.effect !== "changed" && result.effect !== "refused") ||
+      (result.ok && result.effect !== "changed")
+    ) {
+      if (mounted.current) setTyped("");
+      publishClose(market, { pending: false, text: LIVE_CLOSE_UNKNOWN, ok: false });
+      return;
+    }
+    publishClose(market, { pending: false, text: liveCloseMessage(result.code, result.message), ok: result.ok });
+    if (mounted.current && result.effect === "changed") {
+      setTyped("");
+      onChanged();
+    }
+  }
+
+  return (
+    <section className="kbot-paper-status" aria-label="Live controls">
+      <header className="kbot-paper-status__head">
+        <h2 className="kbot-paper-status__title">Live status</h2>
+        <p className="kbot-paper-status__next">Next: close the position, or engage the kill switch in Operations</p>
+      </header>
+      <div className="kbot-paper-status__body">
+        <p className="kbot-paper-status__identity">{pack} · {venue} · {pair}</p>
+        {paused && <p>New buys on this run are off.</p>}
+        <p>Krellbot cannot pause, resume or stop a live run yet. The kill switch in Operations stops new buys on every live run.</p>
+        <div className="kbot-paper-status__close">
+          <label>
+            Type {pair} to close the position
+            <input
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={pending}
+              value={typed}
+              onChange={(event) => setTyped(event.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className="kbot-paper-status__action kbot-paper-status__action--caution"
+            disabled={pending || typed !== pair}
+            aria-describedby={disclosure}
+            onClick={() => void close()}
+          >
+            {pending ? "Closing…" : "Close position"}
+          </button>
+          <p id={disclosure}>{LIVE_CLOSE_POSITION_DISCLOSURE}</p>
+        </div>
+        {answer && <p role={answer.ok ? "status" : "alert"}>{answer.text}</p>}
+      </div>
+    </section>
+  );
 }
 
 /**
@@ -1593,7 +1720,7 @@ function ArmForm({
   const [draftRetry, setDraftRetry] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [revisionId, setRevisionId] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).revisionId);
-  const [venue, setVenue] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).venue ?? ARM_VENUES[0]);
+  const [chosenVenue, setVenue] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).venue ?? ARM_VENUES[0]);
   const [balance, setBalance] = useState(initialArmBalance);
   const [pending, setPending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -1665,6 +1792,14 @@ function ArmForm({
   // balance, read without arming once the form names a strategy, a market
   // on the venue and a balance above zero.
   const previewDraft = drafts?.find((row) => row.revision_id === revisionId) ?? null;
+  // Hyperliquid and HollaEx (registry v2) are offered only beside a draft
+  // that names them. A choice the selector no longer offers shows and sends
+  // the first original venue instead.
+  const armVenues = [
+    ...ARM_VENUES,
+    ...EXTRA_VENUES.filter((name) => previewDraft?.markets?.some((market) => market.venue === name)),
+  ];
+  const venue = armVenues.includes(chosenVenue) ? chosenVenue : ARM_VENUES[0];
   const previewHasMarket =
     previewDraft !== null &&
     (previewDraft.markets === undefined || previewDraft.markets.some((market) => market.venue === venue));
@@ -1938,7 +2073,7 @@ function ArmForm({
                 }}
                 disabled={pending}
               >
-                {[...ARM_VENUES, ...EXTRA_VENUES.filter(v => selectedDraft?.markets?.some(m => m.venue === v))].map((name) => {
+                {armVenues.map((name) => {
                   const market = selectedDraft?.markets?.find((entry) => entry.venue === name);
                   return (
                     <option key={name} value={name} disabled={selectedDraft?.markets !== undefined && !market?.pair}>
@@ -2000,6 +2135,10 @@ function ArmForm({
               Enter the paper balance as a plain decimal, e.g. 1000 or 250.50
             </p>
           ) : null}
+          {revisionId && client.readRunSummary && (
+            <SavedRunSummary revisionId={revisionId} read={client.readRunSummary}
+              market={{ venue, pair: selectedPair ?? "" }} balance={balanceValid ? balance : undefined} />
+          )}
           <button
             ref={submitRef}
             type="button"
@@ -2745,6 +2884,26 @@ function ClientStatusPanel({
     );
   };
 
+  const release = useReleasePolicy();
+  const live = state.status;
+  const liveControls = (
+    live?.armed && live.mode === "live" && live.venue && live.pair && live.pack_id &&
+    (!statusSelect || (live.venue === statusSelect.venue && live.pair === statusSelect.pair)) &&
+    liveSectionPosture(null, release) === "live_allowed"
+  ) ? (
+      <LiveClosePanel
+        key={JSON.stringify([release.session, live.venue, live.pair, live.pack_id])}
+        venue={live.venue}
+        pair={live.pair}
+        pack={live.pack_id}
+        paused={live.entries_paused === true}
+        onChanged={() => {
+          onStatusMutated?.();
+          void refreshStatus("auto");
+        }}
+      />
+  ) : null;
+
   const paperControls =
     state.status?.armed === true &&
     state.status.venue &&
@@ -2799,11 +2958,12 @@ function ClientStatusPanel({
     <section
       className="kbot-paper-status"
       role="region"
-      aria-label="Paper controls"
+      aria-label={liveControls ? "Run controls" : "Paper controls"}
       data-testid="paper-status-panel"
       data-pending={state.pending ?? ""}
     >
       {rehearsalFirst ? rehearsal : null}
+      {!liveControls && (
       <header className="kbot-paper-status__head">
         <h2 ref={titleRef} tabIndex={-1} className="kbot-paper-status__title">
           Paper status
@@ -2815,6 +2975,7 @@ function ClientStatusPanel({
           {nextActionLabel}
         </p>
       </header>
+      )}
       {stoppedNote !== null ? (
         <StoppedNote text={stoppedNote.text} title={stoppedNote.title} focusFrom={stoppedNote.focusFrom} />
       ) : null}
@@ -2827,7 +2988,7 @@ function ClientStatusPanel({
           className="kbot-paper-status__first-viewport"
           data-testid="paper-workstation-first-viewport"
         >
-        {paperControls ? (
+        {liveControls ?? (paperControls ? (
           <>
             <div className="kbot-paper-status__identity" data-testid="paper-status-identity">
               <details>
@@ -2948,6 +3109,9 @@ function ClientStatusPanel({
                 pack={state.status.pack_id}
               />
             )}
+            {/* M35.5: the strategy review, beside Why different?. It reads
+                nothing until asked. A new run, pair or venue remounts it,
+                which drops a late answer; a refresh keeps a typed reason. */}
             {paperControls && chartMarket && state.status?.pack_id && (
               <StrategyReviewCard
                 key={JSON.stringify([chartMarket.venue, chartMarket.pair, state.status.pack_id, armEpoch])}
@@ -3322,7 +3486,7 @@ function ClientStatusPanel({
               </div>
             </DisclosureSection>
           </div>
-        )}
+        ))}
         </div>
         {rehearsalFirst ? null : rehearsal}
         <DisclosureSection

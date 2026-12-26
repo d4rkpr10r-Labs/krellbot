@@ -10,7 +10,7 @@ from decimal import Decimal, Inexact, localcontext
 
 from krellbot.config import home_file_lock
 from krellbot.domain.event_prices import parse_fixed_point
-from krellbot.paths import atomic_write, ensure_directory
+from krellbot.paths import atomic_write
 
 
 def _policy_path(home):
@@ -77,7 +77,7 @@ def record_mark(home, venue, market, side, price, stamp):
     with home_file_lock(home, ".observed-marks.lock") as acquired:
         if not acquired:
             raise ValueError("mark_lock_busy")
-        ensure_directory(path.parent)
+        path.parent.mkdir(parents=True, exist_ok=True)
         try:
             old = json.loads(path.read_bytes())
             if old["key"] == key and stamp < old["at_ms"] <= time.time_ns() // 1_000_000:
@@ -118,7 +118,7 @@ def _valuation(home, pool, now_ms, age):
     if pool["pool_id"].startswith("forward:"):
         from krellbot.application.forward import valuation
 
-        return valuation(pool, now_ms, age)
+        return valuation(pool, now_ms, age)  # Its own submitted closes. They never enter or read this cache.
     spot = pool["pool_id"].startswith("spot:")
     complete = (
         age is not None
@@ -131,7 +131,8 @@ def _valuation(home, pool, now_ms, age):
     for position in pool["positions"]:
         price = stamp = None
         mark = "unknown"
-        if complete and position["quantity"] is not None and position["status"] == "open":
+        # A paused, closed or determined market stays pending until it settles. Its last mark ages out.
+        if complete and position["quantity"] is not None and position["status"] in ("open", "pending"):
             mark, price, stamp = read_mark(
                 home, pool["venue"], position["market"], "spot" if spot else position["side"], now_ms=now_ms, age=age
             )
@@ -182,16 +183,16 @@ def _usage(home, pools, unit, limit, now_ms, age):
         if valuation["state"] == "stale":
             status = "stale"
         else:
-            delta = Decimal(valuation["net_after_fees"])
-            # User-supplied observations cannot offset another account's loss.
-            pnl += min(delta, Decimal(0)) if pool["pool_id"].startswith("forward:") else delta
+            net = Decimal(valuation["net_after_fees"])
+            # A forward account's submitted closes can add a loss but never offset another pool's.
+            pnl += min(net, Decimal(0)) if pool["pool_id"].startswith("forward:") else net
     if status != "clear":
         return {"state": status, "loss": None}
     loss = max(Decimal(0), -pnl)
     return {"state": "breach" if loss >= Decimal(limit) else "clear", "loss": format(loss, "f")}
 
 
-def report(home, *, candidate=None):
+def report(home):
     from krellbot.application.exposure import paper_exposure
 
     policy = _policy(home)
@@ -201,9 +202,6 @@ def report(home, *, candidate=None):
             ctx.prec = 128
             ctx.traps[Inexact] = True
             snapshot = paper_exposure(home, observed=False)
-            if candidate is not None:
-                # Evaluate an observed reduction before allowing new entries in the same frame.
-                snapshot["pools"] = [p for p in snapshot["pools"] if p["pool_id"] != candidate["pool_id"]] + [candidate]
             now_ms = time.time_ns() // 1_000_000
             for unit, limit in policy["limits"].items():
                 if "unavailable" in snapshot["sources"].values():

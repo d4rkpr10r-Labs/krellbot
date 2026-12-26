@@ -69,8 +69,13 @@ HEARTBEAT_AWAKE_SECONDS = 3 * render.HEARTBEAT_SECONDS
 def last_tick_ts(home: Path, venue: str) -> int | None:
     """Return the maximum ``ts`` of ``kind=tick`` journal records for ``venue``.
 
-    Skips unparseable lines. Returns None when no tick record exists for
-    the venue. ``home`` is the krellbot data home (does not create it).
+    Lines are read as the engine reads them (``run.reconcile._tick_records``):
+    framed on byte LF only, as the writer frames them, with a line that is not
+    UTF-8, not JSON, too deeply nested or not an object skipped, so one damaged
+    line never hides the records around it or stops the tick. A record is
+    skipped too when ``int`` of its ``ts`` fails or is not positive (Infinity,
+    NaN, a list, words, zero). Returns None when no tick record for the venue
+    can be read. ``home`` is the krellbot data home (does not create it).
     """
     journal_dir = Path(home) / "journal"
     if not journal_dir.is_dir():
@@ -79,24 +84,21 @@ def last_tick_ts(home: Path, venue: str) -> int | None:
     found = False
     for path in sorted(journal_dir.glob("*.jsonl")):
         try:
-            text = path.read_text(encoding="utf-8")
+            data = path.read_bytes()
         except OSError:
             continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
+        for line in data.split(b"\n"):
             try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
+                rec = json.loads(line.decode("utf-8"))
+            except (ValueError, RecursionError):
                 continue
-            if rec.get("kind") != "tick":
+            if not isinstance(rec, dict) or rec.get("kind") != "tick":
                 continue
             if rec.get("venue") != venue:
                 continue
             try:
                 ts = int(rec.get("ts", 0) or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             if ts <= 0:
                 continue

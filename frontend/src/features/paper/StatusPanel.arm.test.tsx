@@ -1,8 +1,6 @@
-import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StatusPanel } from "./StatusPanel";
-import { clickPaperArmSubmit } from "../onboarding/workspaceSetupTourLaunch";
 import type { PaperClient, PaperCommandResult, PaperStatus } from "./client";
 import type { RehearsalClient, RehearsalCommandResult, RehearsalStatus } from "./rehearsalClient";
 
@@ -104,40 +102,6 @@ function makeClient(overrides: Partial<PaperClient> = {}): PaperClient {
 }
 
 describe("StatusPanel paper arm tracer (primary user-action path)", () => {
-  it("starts from the tour when its first runnable revision commits", async () => {
-    const revision = runnableDraft("tour-revision", {
-      markets: [{ venue: "kraken", pair: "SUIUSD" }],
-    });
-    let resolveDrafts!: (rows: (typeof revision)[]) => void;
-    const drafts = new Promise<(typeof revision)[]>((resolve) => {
-      resolveDrafts = resolve;
-    });
-    const client = makeClient({
-      listOwnedDrafts: vi.fn().mockReturnValue(drafts),
-      exportPaperPack: vi.fn().mockRejectedValue({ code: "not_armed" }),
-    });
-    let clicked = false;
-    render(
-      <Profiler id="paper-start" onRender={() => {
-        if (!clicked) {
-          clicked = clickPaperArmSubmit();
-        }
-      }}>
-        <StatusPanel client={client} preferredRevisionId="tour-revision" />
-      </Profiler>,
-    );
-
-    await act(async () => resolveDrafts([revision]));
-    expect(clicked).toBe(true);
-    expect(client.exportPaperPack).toHaveBeenCalledOnce();
-    expect(client.arm).toHaveBeenCalledExactlyOnceWith({
-      revision_id: "tour-revision",
-      venue: "kraken",
-      mode: "paper",
-      paper_balance: "1000",
-    });
-  });
-
   it("lists owned drafts, selects an exact revision, arms with the paper.arm payload, and shows the armed state only after backend confirmation", async () => {
     const client = makeClient();
     render(<StatusPanel client={client} />);

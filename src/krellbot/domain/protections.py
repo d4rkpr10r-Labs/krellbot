@@ -2,8 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Context, Decimal, localcontext
+
+# The rules cannot be evaluated (a live arm keeps no history, the capital or the pack is unusable): entries are
+# held, and nothing locks on a timer.
+UNAVAILABLE = "protection_unavailable"
+# A position returned to zero but its trade's result cannot be established from the records.
+UNVERIFIED = "closed_trade_unverified"
+# A store the rules read cannot be read at all right now.
+UNREADABLE = "protection_state_unreadable"
+
+_RULES = ("cooldown", "stoploss_guard", "drawdown_lock", "low_profit_lock")
 
 
 @dataclass(frozen=True)
@@ -32,18 +43,42 @@ def _trigger(name, rule, trades, capital):
     raise ValueError("unsupported protection")
 
 
-def unknown():
-    return {"version": 1, "status": "unknown", "reason": "protection_unavailable", "locks": []}
+def unknown(reason: str = UNAVAILABLE):
+    return {"version": 1, "status": "unknown", "reason": reason, "locks": []}
 
 
-def assess(rules: dict, trades: list[Close], *, bar_ms: int, period_ms: int, capital: Decimal) -> dict:
-    """The close and the following N complete bars are protected. No timer runs on reads."""
-    if capital is None or not capital.is_finite() or capital <= 0 or (trades and trades[-1].at_ms > bar_ms):
+def assess(
+    rules: dict,
+    trades: list[Close],
+    *,
+    bar_ms: int,
+    period_ms: int,
+    capital: Decimal,
+    unverified: Iterable[int] = (),
+) -> dict:
+    """The close and the following N complete bars are protected. No timer runs on reads.
+
+    ``unverified`` holds the times of closes whose result is not known. Each
+    locks every configured rule for that rule's own ``lock_bars`` from the
+    latest of them, under ``UNVERIFIED``, and none of them is ever counted
+    in a rule's trade window: once their locks end, the clean trades in
+    ``trades`` decide alone.
+    """
+    unverified = list(unverified)
+    latest = max([*unverified, *(trade.at_ms for trade in trades[-1:])], default=None)
+    if capital is None or not capital.is_finite() or capital <= 0 or (latest is not None and latest > bar_ms):
         return unknown()
     locks = []
-    if trades:
-        with localcontext(Context(prec=60)):
-            for name in ("cooldown", "stoploss_guard", "drawdown_lock", "low_profit_lock"):
+    with localcontext(Context(prec=60)):
+        if unverified:
+            since = max(unverified)
+            for name in _RULES:
+                if name in rules:
+                    until = since + (int(rules[name]["lock_bars"]) + 1) * period_ms
+                    if bar_ms < until:
+                        locks.append({"rule": name, "resume_ms": until, "reason": UNVERIFIED})
+        if trades:
+            for name in _RULES:
                 if name not in rules:
                     continue
                 rule = rules[name]
@@ -53,6 +88,6 @@ def assess(rules: dict, trades: list[Close], *, bar_ms: int, period_ms: int, cap
     return {
         "version": 1,
         "status": "locked" if locks else "clear",
-        "reason": locks[0]["rule"] if locks else None,
+        "reason": locks[0].get("reason", locks[0]["rule"]) if locks else None,
         "locks": locks,
     }
