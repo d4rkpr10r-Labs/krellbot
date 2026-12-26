@@ -133,6 +133,7 @@ def test_resume_clears_a_close_hold_only_after_the_sale_settles(home, monkeypatc
         clock=lambda: NOW,
     )
     assert (result.ok, result.code) == (True, "close_pending")
+    assert "Once the sale is settled, use Resume new buys" in result.message
     coid = result.client_order_id
     assert venue.sent() == [("cancel_stops", PAIR), ("exit", coid, PAIR, stop.OWNED)]
     assert stop._unresolved(home) == [coid]

@@ -3024,7 +3024,8 @@ _CLOSE_MESSAGES = {
     ),
     "close_pending": (
         "Close sent for only this strategy's quantity, after its stop was cancelled. What executed is settled "
-        "from the exchange's own record on the next tick. New buys stay off until the run is disarmed and armed again."
+        "from the exchange's own record. Once the sale is settled, use Resume new buys to release the hold "
+        "when the safety checks pass."
     ),
     CLOSED_BY_STOP: (
         "The stop sold this strategy's position as the close began, so nothing more was sold. New buys stay off."
