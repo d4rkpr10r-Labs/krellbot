@@ -115,7 +115,9 @@ An authenticated client can post the recording and
 `/api/v1/prediction-replay` with the workstation CSRF token. The handler
 recomputes the canonical revision and checks the instrument before simulation.
 Each event identifies its pack revision. A matching digest checks consistency
-only. It does not authenticate the sender.
+only. It does not authenticate the sender. While a forecast split is locked,
+a market it withholds is not replayed. See
+[Freeze a forecast evaluation](#freeze-a-forecast-evaluation).
 
 ## Share a strategy or replay observations
 
@@ -318,9 +320,9 @@ In **Markets**, open the watchlist and choose **Start continuous capture**. Whil
 
 Capture runs only while the page is open. **Stop continuous capture**, leaving Markets, closing the watchlist, hiding or closing the page, an ended session, a refusal or an answer the page cannot read stops it, and the page does not retry. A pass under way may finish, and the panel says so and shows its result.
 
-One collector captures in a home at a time. Each pass of the page, in any tab, or of the terminal worker below holds the worker's lock, and every capture, **Capture due** included, holds the capture lock. So no two captures run at once, and a watch is captured again only once it is due. The page's passes count requests in the terminal worker's request windows and keep its provider pauses, which are stored in the home and survive a restart. Like the terminal worker, the page frees the lock between passes. A pass that finds another one running answers `capture_busy`, and the page stops and says that another capture is running. A terminal worker that finds a page's pass running prints `observation_worker_active` and exits, as it does for a second worker. See [ADR 0918](adr/0918-continuous-capture-page.md).
+One collector captures in a home at a time. While the terminal worker below runs, the page has nothing to start: **Start continuous capture** answers `terminal_worker_active`, and a page already capturing stops with the same words. A terminal worker that starts while a page's pass is under way waits for that pass to end, then goes on. A page never stops it. Each pass of the page, in any tab, holds a lock of its own, so a second pass at the same time answers `observation_pass_running`. Every capture, **Capture due** included, holds the capture lock, so a pass that meets another capture answers `capture_busy`. No two captures run at once, and a watch is captured again only once it is due. The page's passes count requests in the terminal worker's request windows and keep its provider pauses, which are stored in the home and survive a restart. The page stops on each of these answers and says why. See [ADR 0918](adr/0918-continuous-capture-page.md).
 
-The page sends `POST /api/v1/prediction-watchlist/observation-pass` with an empty JSON object of at most 256 bytes, behind the session, CSRF, origin and host checks. A pass takes no settings: its budgets, venues and markets are the worker's defaults and the watchlist. A body of more than 256 bytes answers 413 `payload_too_large`. Any other body, or any query parameter, answers 400 `invalid_request`. While the workstation stops it answers 503 `workstation_stopping`, and in offline fixture mode 403 `prediction_offline`, reading nothing. A held worker or capture lock answers 409 `capture_busy`, and an archive that cannot be read or written 503 `capture_unavailable`. A pass answers its `attempts`, `captured`, `gaps` and `backlog`, as **Capture due** does, and the venues it found `paused`. It reports no observation age.
+The page sends `POST /api/v1/prediction-watchlist/observation-pass` with an empty JSON object of at most 256 bytes, behind the session, CSRF, origin and host checks. A pass takes no settings: its budgets, venues and markets are the worker's defaults and the watchlist. A body of more than 256 bytes answers 413 `payload_too_large`. Any other body, or any query parameter, answers 400 `invalid_request`. While the workstation stops it answers 503 `workstation_stopping`, and in offline fixture mode 403 `prediction_offline`, reading nothing. While a terminal worker runs it answers 409 `terminal_worker_active`, while another page pass runs 409 `observation_pass_running`, and while another capture runs 409 `capture_busy`, each reading nothing. An unreadable watchlist answers 409 `watchlist_unreadable`, and an archive that cannot be read or written 503 `capture_unavailable`. A pass answers its `attempts`, `captured`, `gaps` and `backlog`, as **Capture due** does, and the venues it found `paused`. It reports no observation age.
 
 To keep observing with the workstation closed, or to check paper runs and record spot books too, start `python -m krellbot.application.observation_scheduler --kalshi-reads 10 --polymarket-reads 10` in the intended workstation home. The worker uses the home named by `KRELLBOT_HOME`, or `~/.krellbot` when that is not set. Use `--once` for one pass or press Ctrl+C to stop the foreground worker. No automatic installation occurs. Only one worker runs in a home. A second one prints `observation_worker_active` and exits. Running the worker checks existing armed paper runs, including simulated entries if permitted. Freeze new entries to keep observing without new purchases. It also checks paused or stopped positions awaiting settlement. Offline mode makes no public reads.
 
@@ -378,7 +380,9 @@ While the split is locked, GET `/api/v1/prediction-forecasts` shows each record 
 
 Keep the digest. Submitting `{"reveal":"<digest>"}` to this route opens that exact test set permanently. This ends fitting against the locked study. Reopening a reveal returns the same snapshot. New declarations, readings and policy edits cannot change the locked set. The reveal returns the outcomes sealed at the lock, even if a later reading disputes one in the registry, so compare the two before scoring. A damaged holdout record refuses the split with `holdout_unavailable`. If another write holds the local store, the route answers `holdout_busy` and changes nothing. Try again shortly.
 
-The lock hides results only in the forecast list and the forecast scores:
+While the split is locked, a withheld market is not replayed. A market is withheld when the forecast list withholds its forecast, or when an event that any observation in the recording names joins a withheld forecast's group, through the same events and family links as for watch export. This covers the replay route, the streamed import, a comparison with a saved paper run and its `rerun_index`, and making or verifying a prediction experiment draft. Discovery offers no trial of such a market. The replay routes answer 409 `forecast_withheld`, or 503 `forecasts_unavailable` while the forecast records, the holdout or a family link cannot be read, in the same words as watch export. The refusal comes before the replay runs, so it is the same whatever the result. A recording and its digest saved before the lock cannot bypass it. A paper run on that market still ticks, settles and shows its decisions. With no locked split, or once it is revealed, a replay gives the same answer as before, byte for byte. See [ADR 0829](adr/0829-replay-withheld-markets.md).
+
+Apart from those refusals, watch export and the frozen study, the lock hides results only in the forecast list and the forecast scores:
 
 - A market page and the `prediction_market` read in Krell or MCP still show the provider's status, such as finalized. The page's book and trade history can show the result. A paper run shows the settlement it pays.
 - A `registered: false` reply to a new horizon can show that its contract has a recorded outcome. Whether a record appears in training can show that a related later forecast has one. Neither shows which outcome. A refused split can show that no later forecast was scorable.
@@ -826,7 +830,7 @@ body with an `error` object instead. It holds `code`, `message` and
 `status`, the status the request would have had. Read the body to the end
 and check for `error`, not only the status line. Refusals of the file
 itself come before the first byte of the response and keep their own
-status.
+status. So does a refusal by a locked forecast split.
 
 Each replay starts a fresh, temporary account and checks every observation
 in order, with the engine a paper run uses. Within one replay, that engine

@@ -1,8 +1,9 @@
-"""One pass of the observation worker for the Markets page, with no paper checks (ADR 0918).
+"""One pass of the observation worker's captures for the Markets page, with no paper checks (ADR 0918).
 
-The page asks for one pass at a time while it is open. Each pass is the terminal worker's own ``step``, under the
-same home lock, request windows, provider pauses and due times. So the page, the terminal worker, another tab and a
-Capture due button never capture at the same time, and none captures a watch again before it is due.
+The page asks for one pass at a time while it is open. Each pass captures the due watches as a pass of the terminal
+worker does, through the same request windows, provider pauses, due times and capture lock. It never takes the
+worker lock. While a terminal worker runs in this home, the page has nothing to start and is refused, and a terminal
+worker that starts during a page pass waits for it, so a page never stops a terminal worker.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from krellbot.application.markets import PROVIDERS, prediction_offline
+from krellbot.application.markets import prediction_offline
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.storage.database import StoreError
 
@@ -25,7 +26,13 @@ _LIMIT = 256
 _REFUSALS = {
     "invalid_request": (400, "Send an empty JSON object. A pass takes no settings."),
     "prediction_offline": (403, "Capture requires public provider data."),
+    "terminal_worker_active": (
+        409,
+        "The terminal observation worker is already capturing in this home, so there is nothing to start here.",
+    ),
+    "observation_pass_running": (409, "Another pass from the Markets page is still running in this home."),
     "capture_busy": (409, "Another capture pass is still running."),
+    "watchlist_unreadable": (409, "The saved watchlist could not be read."),
     "capture_unavailable": (503, "The local capture archive could not be read or written."),
     "workstation_stopping": (503, "The workstation is stopping. Start it again to capture."),
 }
@@ -37,11 +44,10 @@ def _refused(code):
 
 
 def _pass(state):
-    """The worker's pass with no paper checks, its default capture budget and its default request limits."""
+    """The worker's captures with its default budget and request limits, through the workstation's transport."""
     from krellbot.application.observation_scheduler import ObservationScheduler
 
-    worker = ObservationScheduler(state.home, transport=state.prediction_transport)
-    return worker.step(check_budgets=dict.fromkeys(PROVIDERS, 0))
+    return ObservationScheduler(state.home, transport=state.prediction_transport).page_pass()
 
 
 def register(app: FastAPI) -> None:
@@ -63,20 +69,20 @@ def register(app: FastAPI) -> None:
             return _refused("workstation_stopping")
         if prediction_offline():
             return _refused("prediction_offline")
-        from krellbot.application.observation_scheduler import WorkerBusy
+        from krellbot.application.observation_scheduler import PagePassBusy, TerminalWorkerActive
 
         try:
             report = await run_in_threadpool(_pass, state)
-        except WorkerBusy:
+        except TerminalWorkerActive:
+            return _refused("terminal_worker_active")
+        except PagePassBusy:
+            return _refused("observation_pass_running")
+        except BlockingIOError:
+            # A Capture due button, a discovery scan or a terminal worker of an earlier build is capturing.
             return _refused("capture_busy")
         except PredictionReadError as exc:
-            return _refused("prediction_offline" if exc.code == "prediction_offline" else "capture_unavailable")
+            known = exc.code in ("prediction_offline", "watchlist_unreadable")
+            return _refused(exc.code if known else "capture_unavailable")
         except (StoreError, sqlite3.Error, ValueError, OSError):
             return _refused("capture_unavailable")
-        if report.get("offline"):
-            return _refused("prediction_offline")
-        if "capture" not in report:
-            # The worker reports only the class of what stopped its captures. A held capture lock is another pass.
-            busy = report.get("capture_error") == "BlockingIOError"
-            return _refused("capture_busy" if busy else "capture_unavailable")
-        return JSONResponse({**report["capture"], "paused": report["paused"]}, headers=_NO_STORE)
+        return JSONResponse(report, headers=_NO_STORE)

@@ -5,9 +5,15 @@ import sqlite3
 
 import pytest
 
-from krellbot.application.observation_scheduler import ObservationScheduler
+from krellbot.application.observation_scheduler import (
+    PAGE_PASS_LOCK,
+    TERMINAL_ON_LOCK,
+    ObservationScheduler,
+    PagePassBusy,
+    TerminalWorkerActive,
+)
 from krellbot.application.observation_store import ObservationStore
-from krellbot.application.watchlist import change_watchlist
+from krellbot.application.watchlist import change_watchlist, watch_path
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.run.lock import TickLock
 from krellbot.storage.database import StoreError
@@ -21,6 +27,19 @@ PASS = "/api/v1/prediction-watchlist/observation-pass"
 CANARY = "CANARY-7f3a"
 INVALID = {"error": {"code": "invalid_request", "message": "Send an empty JSON object. A pass takes no settings."}}
 BUSY = {"error": {"code": "capture_busy", "message": "Another capture pass is still running."}}
+TERMINAL = {
+    "error": {
+        "code": "terminal_worker_active",
+        "message": "The terminal observation worker is already capturing in this home, so there is nothing to start here.",
+    }
+}
+RUNNING = {
+    "error": {
+        "code": "observation_pass_running",
+        "message": "Another pass from the Markets page is still running in this home.",
+    }
+}
+WATCHLIST = {"error": {"code": "watchlist_unreadable", "message": "The saved watchlist could not be read."}}
 STOPPING = {
     "error": {"code": "workstation_stopping", "message": "The workstation is stopping. Start it again to capture."}
 }
@@ -77,22 +96,26 @@ def test_a_pass_without_session_csrf_or_loopback_origin_or_host_is_refused_and_r
     assert venues.calls
 
 
-def test_every_answer_of_the_route_says_not_to_store_it(tmp_path, workstation, monkeypatch):
+def test_every_answer_past_the_shared_gate_says_not_to_store_it(tmp_path, workstation, monkeypatch):
+    # The shared state-change gate's own 403 refusals are main's, sent before this route reads anything.
     app, headers, _ = workstation
     answers = [
         post(app, PASS, headers, {}),
         post(app, PASS, headers, {"kalshi": 10}),
         post(app, PASS, headers, {}, size=300),
     ]
-    with TickLock(tmp_path, "observation-worker") as locked:
-        assert locked
-        answers.append(post(app, PASS, headers, {}))
+    for lock in (TERMINAL_ON_LOCK, PAGE_PASS_LOCK, "observation-capture"):
+        with TickLock(tmp_path, lock) as locked:
+            assert locked
+            answers.append(post(app, PASS, headers, {}))
+    watch_path(tmp_path).write_bytes(b"{")
+    answers.append(post(app, PASS, headers, {}))
     monkeypatch.setenv("KRELLBOT_PREDICTIONS_OFFLINE", "1")
     answers.append(post(app, PASS, headers, {}))
     monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE")
     app.state.krellbot.closing.set()
     answers.append(post(app, PASS, headers, {}))
-    assert [status for status, _, _ in answers] == [200, 400, 413, 409, 403, 503]
+    assert [status for status, _, _ in answers] == [200, 400, 413, 409, 409, 409, 409, 403, 503]
     for _, extra, _ in answers:
         assert extra["cache-control"] == "no-store"
 
@@ -143,14 +166,30 @@ def test_a_stopping_workstation_or_offline_mode_refuses_a_pass_and_reads_nothing
     untouched(tmp_path, venues)
 
 
-def test_a_pass_while_another_holds_the_worker_lock_answers_busy_in_fixed_words(tmp_path, workstation):
+@pytest.mark.parametrize(
+    ("lock", "refusal"),
+    [(TERMINAL_ON_LOCK, TERMINAL), (PAGE_PASS_LOCK, RUNNING), ("observation-capture", BUSY)],
+    ids=["terminal worker", "another page pass", "another capture"],
+)
+def test_a_pass_while_another_collector_holds_its_lock_answers_in_its_own_words(tmp_path, workstation, lock, refusal):
     app, headers, venues = workstation
-    with TickLock(tmp_path, "observation-worker") as locked:
+    with TickLock(tmp_path, lock) as locked:
         assert locked
         status, extra, body = post(app, PASS, headers, {})
-    assert (status, body, extra["cache-control"]) == (409, BUSY, "no-store")
+    assert (status, body, extra["cache-control"]) == (409, refusal, "no-store")
     assert "retry-after" not in extra
-    untouched(tmp_path, venues)
+    # Nothing was read, budgeted or archived. A capture service makes an empty archive before it tries the lock.
+    assert venues.calls == []
+    assert not list((tmp_path / "run").glob("observation-requests-*.json"))
+    assert not ObservationStore.exists(tmp_path) or ObservationStore(tmp_path).history("kalshi", KALSHI_ID) == []
+
+
+def test_a_damaged_watchlist_answers_in_its_own_words_and_the_pass_reads_no_provider(tmp_path, workstation):
+    app, headers, venues = workstation
+    watch_path(tmp_path).write_bytes(b'{"version": 1, "items": "' + CANARY.encode() + b'"}')
+    status, extra, body = post(app, PASS, headers, {})
+    assert (status, body, extra["cache-control"]) == (409, WATCHLIST, "no-store")
+    assert venues.calls == []
 
 
 def test_a_damaged_archive_answers_in_fixed_words_and_the_pass_reads_no_provider(tmp_path, workstation):
@@ -162,62 +201,31 @@ def test_a_damaged_archive_answers_in_fixed_words_and_the_pass_reads_no_provider
     assert venues.calls == []
 
 
-def stopped(error):
-    def step(self, **budgets):
+def raises(error):
+    def page_pass(self):
         raise error
 
-    return step
-
-
-def reported(report):
-    def step(self, **budgets):
-        assert budgets == {"check_budgets": {"kalshi": 0, "polymarket": 0}}
-        return report
-
-    return step
+    return page_pass
 
 
 @pytest.mark.parametrize(
-    ("step", "expected"),
+    ("error", "expected"),
     [
-        (stopped(OSError(CANARY)), (503, UNAVAILABLE)),
-        (stopped(sqlite3.OperationalError(CANARY)), (503, UNAVAILABLE)),
-        (stopped(StoreError(CANARY)), (503, UNAVAILABLE)),
-        (stopped(ValueError(CANARY)), (503, UNAVAILABLE)),
-        (stopped(PredictionReadError(502, "prediction_bad_response", CANARY)), (503, UNAVAILABLE)),
-        (stopped(PredictionReadError(403, "prediction_offline", CANARY)), (403, OFFLINE)),
-        (reported({"runs": [], "offline": True}), (403, OFFLINE)),
-        (reported({"runs": [], "failed": {}, "paused": [], "capture_error": "BlockingIOError"}), (409, BUSY)),
-        (reported({"runs": [], "failed": {}, "paused": [], "capture_error": "DatabaseError"}), (503, UNAVAILABLE)),
-        (
-            reported({"runs": [], "failed": {CANARY: "KeyError"}, "capture_error": "PermissionError"}),
-            (503, UNAVAILABLE),
-        ),
+        (TerminalWorkerActive(CANARY), (409, TERMINAL)),
+        (PagePassBusy(CANARY), (409, RUNNING)),
+        (BlockingIOError(CANARY), (409, BUSY)),
+        (PredictionReadError(409, "watchlist_unreadable", CANARY), (409, WATCHLIST)),
+        (PredictionReadError(403, "prediction_offline", CANARY), (403, OFFLINE)),
+        (PredictionReadError(502, "prediction_bad_response", CANARY), (503, UNAVAILABLE)),
+        (OSError(CANARY), (503, UNAVAILABLE)),
+        (sqlite3.OperationalError(CANARY), (503, UNAVAILABLE)),
+        (StoreError(CANARY), (503, UNAVAILABLE)),
+        (ValueError(CANARY), (503, UNAVAILABLE)),
     ],
 )
-def test_a_pass_that_cannot_capture_answers_in_fixed_words_that_echo_nothing(workstation, monkeypatch, step, expected):
+def test_a_pass_that_cannot_capture_answers_in_fixed_words_that_echo_nothing(workstation, monkeypatch, error, expected):
     app, headers, _ = workstation
-    monkeypatch.setattr(ObservationScheduler, "step", step)
+    monkeypatch.setattr(ObservationScheduler, "page_pass", raises(error))
     status, extra, body = post(app, PASS, headers, {})
     assert ((status, body), extra["cache-control"]) == (expected, "no-store")
     assert CANARY not in json.dumps(body)
-
-
-def test_a_pass_whose_age_report_failed_still_answers_what_it_captured(workstation, monkeypatch):
-    app, headers, _ = workstation
-    capture = {
-        "attempts": {"kalshi": 1, "polymarket": 0},
-        "captured": 1,
-        "gaps": 0,
-        "backlog": {"kalshi": 0, "polymarket": 0},
-    }
-    report = {
-        "runs": [],
-        "failed": {CANARY: "KeyError"},
-        "paused": [],
-        "capture": capture,
-        "capture_error": "ValueError",
-    }
-    monkeypatch.setattr(ObservationScheduler, "step", reported(report))
-    status, extra, body = post(app, PASS, headers, {})
-    assert (status, body, extra["cache-control"]) == (200, {**capture, "paused": []}, "no-store")

@@ -1,4 +1,7 @@
-"""Read recent, comparable YES quotes and trial a fixed scenario in the isolated replay engine."""
+"""Read recent, comparable YES quotes and trial a fixed scenario in the isolated replay engine.
+
+While the forecast split is sealed, a market it withholds keeps its quote but offers no trial (ADR 0829).
+"""
 
 from __future__ import annotations
 
@@ -8,7 +11,7 @@ import time
 from contextlib import closing, nullcontext
 from decimal import Context, Decimal, localcontext
 
-from krellbot.application import capture, watchlist
+from krellbot.application import capture, watch_recording, watchlist
 from krellbot.application.exposure import EVENT_UNITS
 from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import ObservationStore
@@ -125,7 +128,21 @@ def _move(start, end):
     return Decimal(0)
 
 
-def _project(db, key, now, upto=_LAST):
+def _withheld(home):
+    """Why the home's sealed forecast holdout lets a market offer no trial, or None, read once for one answer.
+
+    The rule is watch export's: the market, or an event one of its window's readings names, is withheld (ADR 0829).
+    While the records cannot be read, no market offers a trial.
+    """
+    try:
+        withholding = watch_recording._holdout(home)
+    except watch_recording.Refused as exc:
+        code = exc.code
+        return lambda key, events: code
+    return lambda key, events: "forecast_withheld" if watch_recording.withholds(withholding, key, events) else None
+
+
+def _project(db, key, now, withheld, upto=_LAST):
     """Explain one market from its newest window that ends at or before sequence upto."""
     provider, market = key
     item = {
@@ -225,6 +242,10 @@ def _project(db, key, now, upto=_LAST):
         older, start = candidate, earlier
         accepted.append(sample["observations"][0])
         frames.append(candidate)
+    # A withheld market keeps its quote, but no window, mover or trial: a trial would replay its readings.
+    reason = withheld(key, {reading.market.event_ticker for reading in frames})
+    if reason is not None:
+        return {**item, "reason": reason}, None
     if len(accepted) < 2:
         return {**item, "reason": "capture_gap" if gap else "need_comparable_book"}, None
     move = _move(start, quote)
@@ -256,9 +277,10 @@ def _archive(home):
 def feed(home, now, *, items=None):
     if items is None:
         items = watchlist.saved_markets(home)["items"]
+    withheld = _withheld(home)
     # Each market reads its own rows in one statement, so markets share no snapshot or lock.
     with _archive(home) as db, localcontext(_discovery_context()):
-        rows = [_project(db, watchlist._identity(item), now)[0] for item in items]
+        rows = [_project(db, watchlist._identity(item), now, withheld)[0] for item in items]
         rows.sort(
             key=lambda r: (
                 -abs(Decimal(r["change_points"] or 0)),
@@ -289,9 +311,11 @@ def trial_key(body):
 
 def trial(home, now, body):
     key, sequence = trial_key(body)
+    withheld = _withheld(home)
     with _archive(home) as db, localcontext(_discovery_context()):
-        # Later captures cannot change the pinned window. Its freshness is still judged at now.
-        item, tape = _project(db, key, now, upto=sequence)
+        # Later captures cannot change the pinned window. Its freshness is still judged at now. A market the sealed
+        # holdout withholds names no trial, so its pin no longer matches and nothing is replayed.
+        item, tape = _project(db, key, now, withheld, upto=sequence)
         if tape is None or item["trial"] != body:
             raise ValueError("evidence_changed")
         start = item["from_ms"]

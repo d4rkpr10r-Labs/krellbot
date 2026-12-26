@@ -15,6 +15,8 @@ const STOPPING = "Stopping. The pass under way may finish, and no new pass will 
 const STOPPED = "Continuous capture stopped.";
 const HIDDEN = "Continuous capture stopped when this page was hidden. It runs only while the page is open and in view.";
 const UNKNOWN = /^The workstation gave an answer this page does not recognise, so continuous capture stopped/;
+const TERMINAL = "The terminal observation worker is already capturing in this home, so there is nothing to start here. Continuous capture stopped.";
+const OWN_PASS = "A continuous capture pass is still running in this home, from another tab or from this page before it was left or reloaded. Continuous capture stopped here. Use the other tab, or start it again once that pass ends.";
 const clock = (ms:number) => plainTime(ms, {seconds:true}).clock;
 const answer = (change:object = {}) => ({attempts:{kalshi:1, polymarket:1}, captured:2, gaps:0,
   backlog:{kalshi:0, polymarket:0}, paused:[], ...change});
@@ -64,6 +66,8 @@ it("asks for nothing and shows no status or alert until Start, and says it runs 
 });
 
 it("runs one pass at a time, schedules one next pass a second after each answer, and shows the last and the next", async () => {
+  // The terminal worker's pace, as a number: a second from each answer to the next pass.
+  expect(PASS_GAP_MS).toBe(1000);
   const fetch = serve(Response.json(answer()), Response.json(answer({attempts:{kalshi:0, polymarket:0}, captured:0})));
   render(<ContinuousCapture/>);
   await press(START);
@@ -74,14 +78,14 @@ it("runs one pass at a time, schedules one next pass a second after each answer,
   expect(new Headers(init!.headers).get("X-Krellbot-CSRF")).toBe("fixture");
   expect(status()).toBe(ON);
   expect(text(/^Last pass/)).toBe("Last pass "+clock(NOW)+" · 2 checked · 2 captured · 0 gaps recorded · 0 still due");
-  expect(text(/^Next pass/)).toBe("Next pass "+clock(NOW + PASS_GAP_MS));
-  await wait(PASS_GAP_MS - 1);
+  expect(text(/^Next pass/)).toBe("Next pass "+clock(NOW + 1000));
+  await wait(999);
   expect(fetch).toHaveBeenCalledTimes(1);
   await wait(1);
   expect(fetch).toHaveBeenCalledTimes(2);
-  expect(text(/^Last pass/)).toBe("Last pass "+clock(NOW + PASS_GAP_MS)+" · no watch was due · 0 still due");
+  expect(text(/^Last pass/)).toBe("Last pass "+clock(NOW + 1000)+" · no watch was due · 0 still due");
   // One pass a second: each answer schedules exactly one next pass.
-  await wait(3 * PASS_GAP_MS);
+  await wait(3000);
   expect(fetch).toHaveBeenCalledTimes(5);
 });
 
@@ -144,14 +148,16 @@ it("never runs two passes at once when Start is pressed again while a stopped pa
   expect(most).toBe(1);
 });
 
-it.each(["visibilitychange", "pagehide"])("stops new passes on %s and says capture runs only while the page is open", async event => {
+it.each([
+  ["visibilitychange", document, "hidden"],
+  // A page leaving for another or for the back-forward cache, which can happen while it still shows.
+  ["pagehide", window, "visible"],
+] as const)("stops new passes on %s and says capture runs only while the page is open", async (event, target, shown) => {
   const fetch = serve(Response.json(answer()));
   render(<ContinuousCapture/>);
   await press(START);
-  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-  await act(async () => {
-    (event === "pagehide" ? window : document).dispatchEvent(new Event(event));
-  });
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue(shown);
+  await act(async () => { target.dispatchEvent(new Event(event)); });
   expect(status()).toBe(HIDDEN);
   expect(text(/^Next pass/)).toBeNull();
   visibility.mockReturnValue("visible");
@@ -192,7 +198,10 @@ it("starts no pass after it leaves the page, even when the pass under way answer
 });
 
 it.each([
-  [409, "capture_busy", /^Another capture is running in this home, such as the terminal observation worker, continuous capture in another tab or a Capture due button\. Continuous capture stopped here\./],
+  [409, "terminal_worker_active", new RegExp("^"+TERMINAL.replace(/\./g, "\\.")+"$")],
+  [409, "observation_pass_running", /^A continuous capture pass is still running in this home, from another tab or from this page before it was left or reloaded\./],
+  [409, "capture_busy", /^Another capture is running in this home, such as a Capture due button or a discovery scan\. Continuous capture stopped here\./],
+  [409, "watchlist_unreadable", /^The saved watchlist could not be read, so continuous capture stopped\. Reopen the watchlist to check what was saved\.$/],
   [403, "prediction_offline", /^Capture needs public provider data\. Offline sample mode is on, so continuous capture stopped/],
   [503, "workstation_stopping", /^The workstation is stopping, so continuous capture stopped\./],
   [503, "capture_unavailable", /^The local capture archive could not be read or written, so continuous capture stopped\./],
@@ -268,6 +277,62 @@ it("moves focus from Start to Stop and back, so the pressed button never strands
   expect(document.activeElement).toBe(button(STOP));
   await press(STOP);
   expect(document.activeElement).toBe(button(START));
+});
+
+it.each(["a refusal", "a hidden page"])("moves focus off the disabled Stop to Start after %s", async ended => {
+  const first = deferred();
+  serve(first.promise);
+  render(<ContinuousCapture/>);
+  button(START).focus();
+  await press(START);
+  expect(document.activeElement).toBe(button(STOP));
+  if(ended === "a refusal") await act(async () => { first.resolve(refused(409, "terminal_worker_active")); });
+  else {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  }
+  await wait();
+  expect(button(STOP).disabled).toBe(true);
+  expect(document.activeElement).toBe(button(START));
+});
+
+it("leaves focus where it was when a refusal arrives while focus is elsewhere", async () => {
+  const first = deferred();
+  serve(first.promise);
+  render(<><input aria-label="Search"/><ContinuousCapture/></>);
+  await press(START);
+  const search = screen.getByRole("textbox", {name:"Search"});
+  search.focus();
+  await act(async () => { first.resolve(refused(409, "capture_busy")); });
+  await wait();
+  expect(document.activeElement).toBe(search);
+});
+
+it("stops with the terminal worker's words when one starts while the page is on, and does not try again", async () => {
+  const fetch = serve(Response.json(answer()), refused(409, "terminal_worker_active"));
+  render(<ContinuousCapture/>);
+  await press(START);
+  await wait(1000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alert").textContent).toBe(TERMINAL);
+  expect(text(/^Last pass/)).toBe("Last pass "+clock(NOW)+" · 2 checked · 2 captured · 0 gaps recorded · 0 still due");
+  expect(screen.queryByRole("status")).toBeNull();
+  await wait(60_000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("names its own pass left running when it is opened again and Start meets that pass, not another collector", async () => {
+  const left = deferred();
+  const fetch = serve(left.promise, refused(409, "observation_pass_running"));
+  const first = render(<ContinuousCapture/>);
+  await press(START);
+  first.unmount();
+  // The workstation still runs the pass this page asked for before it left. Opening Markets again shows a new panel.
+  render(<ContinuousCapture/>);
+  await press(START);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alert").textContent).toBe(OWN_PASS);
+  expect(screen.getByRole("alert").textContent).not.toMatch(/terminal|Capture due|discovery/);
 });
 
 function Listing() {

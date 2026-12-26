@@ -443,6 +443,8 @@ def register(app: FastAPI) -> None:
         return await run_in_threadpool(replay_response, request.app.state.krellbot.home, body)
 
     def replay_response(home, body):
+        from krellbot.api.watch_recording import _refused
+        from krellbot.application.watch_recording import Refused
         from krellbot.predictions.replay import replay
 
         if (
@@ -455,6 +457,9 @@ def register(app: FastAPI) -> None:
             return _error(PredictionReadError(400, "invalid_replay", "Invalid execution scenario."))
         try:
             result = replay(home=home, **body)
+        except Refused as exc:
+            # The sealed holdout's refusal, in watch export's words and status (ADR 0829).
+            return _refused(exc.code)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)

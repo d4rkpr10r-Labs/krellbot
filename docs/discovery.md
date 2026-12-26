@@ -71,6 +71,14 @@ Other reasons:
   The item keeps its new or closing soon match but shows no prices.
 - `need_comparable_book`: no earlier capture can be compared with the latest
   one. The item shows the latest prices without a change.
+- `forecast_withheld`: a locked forecast split withholds the market, or an
+  event that a capture in its window names joins a withheld forecast's group,
+  as for watch export. The item keeps its latest prices and its new or
+  closing soon match, but shows no change, mover or trial until the split is
+  revealed. See [ADR 0829](adr/0829-replay-withheld-markets.md).
+- `forecasts_unavailable`: the forecast records, the holdout or a family
+  link cannot be read while they could withhold the market, so no market
+  offers a trial. The item keeps its latest prices.
 
 ## Try the selected evidence
 
@@ -78,9 +86,10 @@ POST the item's exact `trial` object to `/api/v1/prediction-discovery/trial`
 with the workstation session and CSRF token. The object names the market, the
 `sequence` of the latest capture in the window and the digest of the window's
 evidence. Later captures do not change the window it names. It expires once
-that capture is more than 60 seconds old. A null object means more
-comparable evidence is needed. A 409 `evidence_changed` means the evidence
-cannot be used as selected. Refresh and inspect it again.
+that capture is more than 60 seconds old. A null object means no trial is
+offered, and the item's reason says why. A 409 `evidence_changed` means the
+evidence cannot be used as selected, for example because a forecast split
+locked since the read withholds the market. Refresh and inspect it again.
 
 The paper trial assumes 50% YES, 10 simulated units of capital, up to five
 contracts and at least two cents of after-fee edge per contract. This

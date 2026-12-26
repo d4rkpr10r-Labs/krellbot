@@ -10,7 +10,11 @@ type Family = { revision: number; limits: Group[]; usage: Counts[]; unknown_unit
   unknown_markets: Unidentified[];
   families: { event: string; unit: string; loss: string | null; markets: number | null }[] };
 type Global = { revision: number; max_age_seconds: number; limits: Limits; frozen: boolean;
-  usage: Record<string, { state: string; loss: string | null }> };
+  usage: Record<string, { state: string; loss: string | null }>;
+  // Milliseconds each currency's loss holds from the server's reading. Null: it rests on no price.
+  fresh_for_ms?: Record<string, number | null> };
+// When a request went out, by the page's clock and by the wall clock.
+type Sent = { page: number; wall: number };
 type Lock = { rule: string; resume_ms: number; reason?: string };
 type Guard = { pack: string; pair: string; venue: string; bar_ms: number | null; status: string;
   reason: string | null; locks: Lock[] };
@@ -52,6 +56,7 @@ const heldReasons: Record<string, string> = {
 const lossStates: Record<string, string> = {
   clear: "Within limit", breach: "Limit reached", stale: "Prices out of date", unknown: "Unknown",
 };
+const OUT_OF_DATE = "Prices out of date. Refresh risk checks to read the loss again.";
 const familyNames: Record<string,string> = {
   family_max_loss: "Loss cap exceeded", family_max_markets: "Market cap exceeded", family_risk_unknown: "Exposure unknown",
 };
@@ -82,6 +87,16 @@ function failure(route: Route, status: number, save = false) {
     : "Status unavailable. Reload to check the saved limits.";
 }
 
+/** Each currency's deadline: whole milliseconds within the age limit, or null for none. Absent, there are none. */
+function deadlines(fresh: unknown, usage: object, age: number) {
+  if (fresh === undefined) return true;
+  if (fresh === null || typeof fresh !== "object" || Array.isArray(fresh)) return false;
+  return Object.keys(usage).every(unit => {
+    const left = (fresh as Record<string, unknown>)[unit];
+    return left === null || Number.isSafeInteger(left) && (left as number) >= 0 && (left as number) <= age * 1000;
+  });
+}
+
 function validReport(route: Route, data: Record<string, unknown>) {
   if (data?.schema_version !== 1) return false;
   const map = (x:unknown):x is Record<string,unknown> => x !== null && typeof x === "object" && !Array.isArray(x);
@@ -95,7 +110,8 @@ function validReport(route: Route, data: Record<string, unknown>) {
   if (!Number.isSafeInteger(data.revision)) return false;
   if (route === "global-loss") return amounts(data.limits) && map(data.usage) && typeof data.frozen === "boolean"
     && Number.isSafeInteger(data.max_age_seconds) && Object.values(data.usage).every(r=>map(r) &&
-      typeof r.state === "string" && (r.loss === null || typeof r.loss === "string"));
+      typeof r.state === "string" && (r.loss === null || typeof r.loss === "string"))
+    && deadlines(data.fresh_for_ms, data.usage, data.max_age_seconds as number);
   return Array.isArray(data.unknown_units) && Array.isArray(data.families) && Array.isArray(data.limits) &&
     Array.isArray(data.usage) && data.usage.length === data.limits.length &&
     Array.isArray(data.unknown_markets) && data.unknown_markets.every(m => map(m) && typeof m.provider === "string"
@@ -117,6 +133,8 @@ function useReport<T extends object>(route: Route, refresh: number, done: string
   const [busy, setBusy] = useState("");
   // Successful reloads asked for from a note: the editor then starts again from settings saved since its edits began.
   const [reloads, setReloads] = useState(0);
+  // When the request whose report is shown went out.
+  const [sent, setSent] = useState<Sent>({page: 0, wall: 0});
   const active = useRef<AbortController | null>(null);
   // A read never aborts a save in flight, and a save is never sent twice: only the 10-second timeout stops it.
   // A read asked for meanwhile runs after it.
@@ -140,6 +158,8 @@ function useReport<T extends object>(route: Route, refresh: number, done: string
     // Cleared first, so a second save announces "saved" again.
     if (update) setNote({text: "", alert: false});
     setBusy(update ? SAVING : "Checking…");
+    // A deadline in the report counts from the server's reading, which comes after this: waiting never extends it.
+    const asked = {page: performance.now(), wall: Date.now()};
     try {
       const response = await fetch("/api/v1/paper/" + route, {
         method: update ? "PUT" : "GET", redirect: "error", credentials: "same-origin", cache: "no-store",
@@ -175,6 +195,7 @@ function useReport<T extends object>(route: Route, refresh: number, done: string
       }
       const newer = saved?.(data);
       setValue(data);
+      setSent(asked);
       setCurrent(true);
       if (reload) setReloads(n => n + 1);
       setNote(old => update ? {text: newer ? `${done}. ${UNSAVED}` : done, alert: false}
@@ -221,7 +242,40 @@ function useReport<T extends object>(route: Route, refresh: number, done: string
   </>;
   // Newer settings read after a save that could not be confirmed keep its note: Reload shows what was saved.
   const warn = (text: string) => setNote(old => text === STALE && old.text === UNCONFIRMED ? old : {text, alert: true});
-  return {value: current ? value : undefined, draft: value, reloads, notice, saving: busy === SAVING, request, warn};
+  return {value: current ? value : undefined, draft: value, reloads, notice, saving: busy === SAVING, request, warn, sent};
+}
+
+/**
+ * Time since a request went out. The page's clock cannot be set back but can stand still while the computer sleeps.
+ * The wall clock runs on through sleep but can be set back. Taking the later of the two never extends a deadline.
+ */
+const since = (asked: Sent) => Math.max(performance.now() - asked.page, Date.now() - asked.wall);
+
+/** One currency's loss and status, shown only until the deadline the report gave them. */
+function LossRow({ unit, row, limit, left, sent }: {unit: string; row: Global["usage"][string];
+  limit: string | undefined; left: number | null | undefined; sent: Sent}) {
+  const [, recheck] = useState(0);
+  // Null without a deadline, for a loss that rests on no price, and for a stale or unknown loss, which has no figure.
+  const remaining = row.loss !== null && typeof left === "number" ? left - since(sent) : null;
+  useEffect(() => {
+    if (remaining === null || remaining <= 0) return;
+    // Timers can stop while the computer sleeps, so the clocks are read again each second and when the page returns.
+    const check = () => recheck(n => n + 1);
+    const timer = window.setTimeout(check, Math.min(1000, remaining));
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    window.addEventListener("pageshow", check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("pageshow", check);
+    };
+  }, [remaining]);
+  const expired = remaining !== null && remaining <= 0;
+  const loss = expired ? null : row.loss;
+  const state = expired ? OUT_OF_DATE : label(lossStates, row.state);
+  return <p>{unit} · loss {loss ?? "unknown"} · limit {limit ?? "unknown"} · {state}</p>;
 }
 
 /**
@@ -380,9 +434,8 @@ export function RiskControls({ refreshKey, onChange }: { refreshKey: number; onC
     {loss.value && <>
       <p>{loss.value.frozen ? "New entries frozen" : "No freeze at last check"}</p>
       {!Object.keys(loss.value.limits).length && <p>No saved loss limits.</p>}
-      {Object.entries(loss.value.usage).map(([unit,row])=><p key={unit}>
-        {unit} · loss {row.loss ?? "unknown"} · limit {loss.value!.limits[unit] ?? "unknown"} · {label(lossStates, row.state)}
-      </p>)}
+      {Object.entries(loss.value.usage).map(([unit,row])=><LossRow key={unit} unit={unit} row={row}
+        limit={loss.value!.limits[unit]} left={loss.value!.fresh_for_ms?.[unit]} sent={loss.sent} />)}
     </>}
     {loss.draft && <fieldset><legend>Currency limits</legend>
       <LossForm data={loss.draft} reloads={loss.reloads} save={loss.request} warn={loss.warn} saving={loss.saving}/>

@@ -8,6 +8,7 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 
@@ -36,10 +37,29 @@ MAX_PAUSE_S = 64  # The longest pause after provider failures, even for a longer
 MAX_SPOT = 10  # The most due spot books one pass reads per exchange (ADR 0705).
 SPOT_GAP_S = 1  # The least time between two spot read starts on one exchange, whatever the budget.
 _ENDED = ("not_open", "past_close_time")
+# Held for a terminal worker's whole run (ADR 0918). Only terminal workers take this one, so a worker that cannot is
+# the second in this home. A page pass looks at the second one, and only while it holds its own lock.
+TERMINAL_LOCK = "observation-terminal"
+TERMINAL_ON_LOCK = "observation-terminal-on"
+PAGE_PASS_LOCK = "observation-page-pass"
 
 
 class WorkerBusy(RuntimeError):
-    """Another observation worker holds this home's worker lock."""
+    """Another observation worker runs in this home: it holds the worker lock or the terminal worker lock."""
+
+
+class TerminalWorkerActive(RuntimeError):
+    """A terminal observation worker runs in this home, so a page pass has nothing to start."""
+
+
+class PagePassBusy(RuntimeError):
+    """Another pass from the Markets page runs in this home."""
+
+
+def _free(home, name):
+    """Whether no one holds this home lock now. Looking holds it for a moment."""
+    with TickLock(home, name) as acquired:
+        return bool(acquired)
 
 
 def _spot_work(budgets):
@@ -406,8 +426,49 @@ class ObservationScheduler:
                     stop.set()
             return report
 
+    @contextmanager
+    def terminal(self):
+        """Hold this home's terminal worker locks for a whole run. A second terminal worker raises WorkerBusy.
+
+        A page pass looks at the second lock only while it holds its own, and this worker looks at that one only once
+        it holds the second, so one of them always sees the other (ADR 0918). A page pass that began first ends before
+        this worker's first pass, none starts while it runs, and none makes it exit. A crash frees both locks.
+        """
+        only, on = TickLock(self.home, TERMINAL_LOCK), TickLock(self.home, TERMINAL_ON_LOCK)
+        if not only.acquire():
+            raise WorkerBusy("Another observation worker is running in this home.")
+        try:
+            while not on.acquire():
+                time.sleep(BUSY_S)  # A page pass looking at it, for a moment only.
+            while not _free(self.home, PAGE_PASS_LOCK):
+                time.sleep(BUSY_S)  # A page pass that began before this worker. It ends on its own.
+            yield
+        finally:
+            on.release()
+            only.release()
+
+    def page_pass(self):
+        """One pass for the Markets page: the due watches a pass of this worker captures, and nothing else.
+
+        It checks no paper run, reads no spot book and works out no observation age. It raises TerminalWorkerActive
+        while a terminal worker runs in this home, PagePassBusy while another page pass runs, and BlockingIOError
+        while another capture holds the capture lock. It never takes the worker lock, so it never stops a worker.
+        """
+        with TickLock(self.home, PAGE_PASS_LOCK) as mine:
+            if not _free(self.home, TERMINAL_ON_LOCK):
+                raise TerminalWorkerActive("The terminal observation worker is running in this home.")
+            if not mine:
+                raise PagePassBusy("Another page pass is running in this home.")
+            # As in step, with its default capture budget: a paused provider is asked nothing.
+            paused = [p for p in PROVIDERS if self.windows[p].paused()]
+            service = CaptureService(self.home, reader=self._capture, clock_ms=self.clock)
+            report = service.run_once({p: 0 if p in paused else 1 for p in PROVIDERS})
+            return {**report, "paused": paused}
+
     def serve(self, *, wait, emit=None, spot_budgets=None, **options):
-        """Run passes one second apart until wait() returns True. Another active worker raises WorkerBusy.
+        """Run passes one second apart until wait() returns True, holding the terminal worker locks throughout.
+
+        Another active worker raises WorkerBusy.
 
         Spot passes never run inside a prediction pass. Each exchange has its own thread, started after
         a pass that held this home's worker lock. Its passes are one second apart and its reads start
@@ -417,32 +478,33 @@ class ObservationScheduler:
         spots = {p: n for p, n in _spot_work(spot_budgets).items() if n}
         stop = threading.Event()
         started = False
-        try:
-            while True:
-                try:
-                    report = self.step(**options)
-                except (StoreError, sqlite3.Error, ValueError, OSError, PredictionReadError) as exc:
-                    report = {"error": "observation_pass_unavailable", "error_class": type(exc).__name__}
-                else:
-                    if not started and not report.get("offline"):
-                        # Only after a pass that held this home's worker lock. Offline reads nothing.
-                        started = True
-                        for provider, budget in spots.items():
-                            threading.Thread(
-                                target=self._spot_loop,
-                                args=(provider, budget, stop),
-                                name="observation-spot-" + provider[5:],
-                                daemon=True,
-                            ).start()
-                with self._spot_lock:
-                    if self._spot_reports:
-                        report["spot"], self._spot_reports = self._spot_reports, {}
-                if emit:
-                    emit(report)
-                if wait(1):
-                    return
-        finally:
-            stop.set()
+        with self.terminal():
+            try:
+                while True:
+                    try:
+                        report = self.step(**options)
+                    except (StoreError, sqlite3.Error, ValueError, OSError, PredictionReadError) as exc:
+                        report = {"error": "observation_pass_unavailable", "error_class": type(exc).__name__}
+                    else:
+                        if not started and not report.get("offline"):
+                            # Only after a pass that held this home's worker lock. Offline reads nothing.
+                            started = True
+                            for provider, budget in spots.items():
+                                threading.Thread(
+                                    target=self._spot_loop,
+                                    args=(provider, budget, stop),
+                                    name="observation-spot-" + provider[5:],
+                                    daemon=True,
+                                ).start()
+                    with self._spot_lock:
+                        if self._spot_reports:
+                            report["spot"], self._spot_reports = self._spot_reports, {}
+                    if emit:
+                        emit(report)
+                    if wait(1):
+                        return
+            finally:
+                stop.set()
 
 
 def _reads(text):
@@ -485,7 +547,8 @@ def main(argv=None):
 
     try:
         if args.once:
-            emit(worker.step(spot_budgets=spot_budgets))
+            with worker.terminal():
+                emit(worker.step(spot_budgets=spot_budgets))
         else:
             worker.serve(wait=threading.Event().wait, emit=emit, spot_budgets=spot_budgets)
     except KeyboardInterrupt:

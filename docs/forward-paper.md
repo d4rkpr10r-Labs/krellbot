@@ -85,6 +85,24 @@ records a check before an earlier one. A clock set ahead records its checks at t
 shows, so once it is corrected the account can only sell until real time passes the last check
 it recorded.
 
+## During an entry freeze
+
+A freeze stops an account's new buys: starting an account is refused, and a bar sent while
+entries are frozen buys nothing, so a grid's resting buy cannot fill. It closes nothing. On
+each bar you send, a grid's target sales, stops and signal exits still fill, and so do a
+basket's rebalancing sales, stops and signal exits. A close request is still accepted and sells
+the holdings from the next bar, as described under [Commands](#commands).
+
+The banner's **What continues?** lists each account that holds something or holds cash back
+for a resting buy, under **Forward paper accounts**: its kind, venue, markets, status
+(`active` reads **running**, `closing` reads **close requested**), the exact quantity of each
+asset it holds and the cash held back, in the account's currency. It shows no price, cost or
+result. The list reads every account file whole, as read, advance and close do, but it replays
+nothing, takes no lock and writes nothing. A file that fails the checks those commands make,
+even one that holds nothing, or a folder that cannot be listed makes the whole summary
+unavailable instead of shortening the list. On Windows, a step or close that saves while the
+list is reading that file answers `forward_busy`; retry it.
+
 ## In paper risk
 
 Paper risk shows each account as its own pool, valued at its own last closed bar under the
@@ -101,7 +119,8 @@ Paper risk reads only an account's first line, its head, and checks it against t
 size. If a head cannot be read, paper risk says forward paper accounts are unavailable and
 every loss limit reads as unknown, which freezes new entries while a limit is set. Damage
 further into the file, behind an intact head, shows when a command reads the whole file: read,
-advance and close refuse it with `forward_account_unreadable`. Until you retire that account,
+advance and close refuse it with `forward_account_unreadable`, and the freeze summary is
+unavailable while entries are frozen. Until you retire that account,
 paper risk keeps showing the pool its head records. The file is never repaired or reset for
 you.
 

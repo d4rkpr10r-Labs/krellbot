@@ -146,6 +146,24 @@ def _holdout(home):
         raise Refused("forecasts_unavailable") from exc
 
 
+def withholds(withholding, key, events):
+    """Whether market ``key`` is withheld, or one of the ``events`` its readings name joins a withheld group.
+
+    ``withholding`` is what `_holdout` read. This is the one rule of watch export, the frozen BTC study, the replay
+    and Discovery (ADRs 0820 and 0829).
+    """
+    if withholding is None:
+        return False
+    markets, groups, root = withholding
+    return key in markets or any(root(key[0] + ":" + event) in groups for event in events)
+
+
+def refuse_withheld(home, key, events):
+    """Refuse market ``key`` when the home's sealed holdout withholds it or an event its readings name (ADR 0829)."""
+    if withholds(_holdout(home), key, events):
+        raise Refused("forecast_withheld")
+
+
 class _Named:
     """The events every archived row of one market names, read from one proven row per distinct terms digest.
 
@@ -220,8 +238,7 @@ def _release(home, key, named, stop):
     if ObservationStore.exists(home):
         with _archive(home) as db:
             named.read(db, stop)
-    markets, groups, root = withholding
-    if key in markets or any(root(key[0] + ":" + event) in groups for event in named.events):
+    if withholds(withholding, key, named.events):
         raise Refused("forecast_withheld")
 
 

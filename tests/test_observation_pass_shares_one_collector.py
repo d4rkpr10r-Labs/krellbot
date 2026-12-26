@@ -28,6 +28,12 @@ CAPTURE = "/api/v1/prediction-watchlist/capture"
 ZERO = {"kalshi": 0, "polymarket": 0}
 KEYS = (("kalshi", KALSHI_ID), ("polymarket", "123"))
 BUSY = {"error": {"code": "capture_busy", "message": "Another capture pass is still running."}}
+RUNNING = {
+    "error": {
+        "code": "observation_pass_running",
+        "message": "Another pass from the Markets page is still running in this home.",
+    }
+}
 RATE_LIMITED = PredictionReadError(
     429, "prediction_rate_limited", "The provider is busy. Try again shortly.", retry_after=30
 )
@@ -92,6 +98,12 @@ def archive(home, keys=KEYS):
 
 def pauses(home):
     return {path.name: path.read_bytes() for path in sorted((home / "run").glob("observation-backoff-*.json"))}
+
+
+def windows(home):
+    return {
+        path.name: json.loads(path.read_bytes()) for path in sorted((home / "run").glob("observation-requests-*.json"))
+    }
 
 
 def answer(report):
@@ -174,7 +186,7 @@ def test_a_failed_read_records_a_gap_and_pauses_that_venue_as_the_terminal_worke
     assert list(paused) == ["observation-backoff-polymarket.json"]
 
 
-def test_a_second_pass_or_a_one_pass_capture_during_a_pass_answers_busy_and_nothing_is_captured_twice(tmp_path, venues):
+def test_a_second_pass_or_a_capture_due_during_a_pass_is_refused_and_nothing_is_captured_twice(tmp_path, venues):
     transport = venues()
     watch(tmp_path)
     workstation = page(tmp_path, transport)
@@ -191,19 +203,18 @@ def test_a_second_pass_or_a_one_pass_capture_during_a_pass_answers_busy_and_noth
     transport.get_json = interrupted.__get__(transport)
     status, _, body = workstation.run()
     assert (status, body["captured"], body["gaps"]) == (200, 2, 0)
-    assert [(status, refusal) for status, _, refusal in during] == [(409, BUSY), (409, BUSY)]
+    assert [(status, refusal) for status, _, refusal in during] == [(409, RUNNING), (409, BUSY)]
     # Right after it, nothing is due: each watch is due again 15 seconds after its capture.
     status, _, again = workstation.run()
     assert (status, again["attempts"], again["captured"]) == (200, ZERO, 0)
     assert [len(rows) for rows in archive(tmp_path).values()] == [1, 1]
 
 
-@pytest.mark.parametrize("held", ["observation-worker", "observation-capture"], ids=["worker", "one-pass capture"])
-def test_a_pass_while_another_collector_holds_its_lock_answers_busy_and_captures_nothing(tmp_path, venues, held):
+def test_a_pass_while_a_capture_due_holds_the_capture_lock_answers_busy_and_captures_nothing(tmp_path, venues):
     transport = venues()
     watch(tmp_path)
     workstation = page(tmp_path, transport)
-    with TickLock(tmp_path, held) as locked:
+    with TickLock(tmp_path, "observation-capture") as locked:
         assert locked
         status, extra, body = workstation.run()
     assert (status, body, extra["cache-control"]) == (409, BUSY, "no-store")
@@ -211,6 +222,38 @@ def test_a_pass_while_another_collector_holds_its_lock_answers_busy_and_captures
     assert not ObservationStore.exists(tmp_path) or archive(tmp_path) == {key: [] for key in KEYS}
     status, _, body = workstation.run()
     assert (status, body["captured"]) == (200, 2)
+
+
+def test_a_pass_never_takes_the_worker_lock_so_it_cannot_stop_a_worker_holding_it(tmp_path, venues):
+    # A terminal worker of an earlier build holds only this lock while it checks runs. A page pass never meets it.
+    transport = venues()
+    watch(tmp_path)
+    workstation = page(tmp_path, transport)
+    with TickLock(tmp_path, "observation-worker") as locked:
+        assert locked
+        status, _, body = workstation.run()
+        assert (status, body["captured"]) == (200, 2)
+        with TickLock(tmp_path, "observation-worker") as again:
+            assert not again
+
+
+@pytest.mark.parametrize(("spent", "kalshi"), [(9, [None]), (10, ["read_failed"])], ids=["one slot free", "full"])
+def test_a_pass_starts_at_most_ten_requests_to_a_provider_in_any_second(tmp_path, venues, monkeypatch, spent, kalshi):
+    transport = venues()
+    watch(tmp_path)
+    workstation = page(tmp_path, transport)
+    # Another collector started this many Kalshi requests this second. The fixture clock stands still until a
+    # request leaves, so no slot frees while the pass waits: it is refused at once instead of after two seconds.
+    monkeypatch.setattr(observation_scheduler, "WAIT_S", 0)
+    (tmp_path / "run").mkdir(exist_ok=True)
+    (tmp_path / "run" / "observation-requests-kalshi.json").write_text(json.dumps([transport.ms] * spent))
+    status, _, body = workstation.run()
+    assert (status, body["attempts"]) == (200, {"kalshi": 1, "polymarket": 1})
+    assert [row["gap"] for row in archive(tmp_path)["kalshi", KALSHI_ID]] == kalshi
+    asked = [url for url in transport.calls if "kalshi" in url]
+    assert bool(asked) == (spent < 10)
+    # A request refused for want of a local slot is no provider failure, so nothing pauses Kalshi.
+    assert pauses(tmp_path) == {}
 
 
 def test_an_unfinished_archive_write_is_cleared_by_the_next_pass_as_the_terminal_worker_clears_it(
@@ -261,16 +304,22 @@ def test_due_times_request_windows_and_pauses_survive_a_restart_of_the_workstati
             return body
 
         reports = [run()]
-        asked = len(transport.calls)
+        asked, spent = len(transport.calls), windows(home)
         reports.append(run())
         # After the restart: the Kalshi watch is not due again yet, and Polymarket's 30-second pause still holds.
         assert (reports[1]["attempts"], reports[1]["paused"], len(transport.calls)) == (ZERO, ["polymarket"], asked)
+        # The request windows the first pass spent are still there after the restart, untouched by the second.
+        assert windows(home) == spent and set(spent) == {
+            "observation-requests-kalshi.json",
+            "observation-requests-polymarket.json",
+        }
+        assert all(spent.values())
         transport.ms += 31_000
         del transport.down["polymarket"]
         reports.append(run())
-        results[name] = (reports, archive(home), pauses(home))
+        results[name] = (reports, archive(home), pauses(home), windows(home))
     assert results["page"] == results["terminal"]
-    reports, rows, paused = results["page"]
+    reports, rows, paused, _ = results["page"]
     # Both captures land more than an interval after they were due, so each also records a missed interval.
     assert reports[2] == {
         "attempts": {"kalshi": 1, "polymarket": 1},
@@ -284,19 +333,31 @@ def test_due_times_request_windows_and_pauses_survive_a_restart_of_the_workstati
     assert paused == {}
 
 
-def test_a_pass_checks_no_paper_run_and_changes_nothing_but_the_archive_and_its_budgets(tmp_path, venues, monkeypatch):
+def test_a_pass_checks_or_values_no_paper_run_works_out_no_age_and_changes_only_the_archive_and_budgets(
+    tmp_path, venues, monkeypatch
+):
     transport = venues()
     watch(tmp_path)
     workstation = page(tmp_path, transport)
     command(workstation.app, workstation.headers, "arm", **config("kalshi"))
     commands = []
-    checked = PredictionRuns.command
+    checked, valued, aged = PredictionRuns.command, PredictionRuns.status_each, observation_scheduler.observation_age
 
     def spy(self, action, body):
         commands.append(action)
         return checked(self, action, body)
 
+    def values(self):
+        commands.append("value every run")
+        return valued(self)
+
+    def age(*args):
+        commands.append("observation age")
+        return aged(*args)
+
     monkeypatch.setattr(PredictionRuns, "command", spy)
+    monkeypatch.setattr(PredictionRuns, "status_each", values)
+    monkeypatch.setattr(observation_scheduler, "observation_age", age)
     before = {
         path.relative_to(tmp_path).as_posix(): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()
     }
@@ -308,7 +369,8 @@ def test_a_pass_checks_no_paper_run_and_changes_nothing_but_the_archive_and_its_
     assert changed and all(
         name.startswith(("markets/observations-v1.sqlite3", "run/observation-")) for name in changed
     ), sorted(changed)
-    # The run was due: the terminal worker's own pass, with its paper checks, checks it.
+    # The run was due: the terminal worker's own pass, with its paper checks and age report, checks it.
     monkeypatch.setattr(observation_scheduler, "PublicPredictionTransport", lambda provider: transport)
-    assert ObservationScheduler(tmp_path).step(capture_budgets={})["runs"] == ["weather-kalshi"]
-    assert commands == ["tick"]
+    report = ObservationScheduler(tmp_path).step()
+    assert report["runs"] == ["weather-kalshi"] and "age" in report
+    assert commands == ["value every run", "tick", "observation age"]

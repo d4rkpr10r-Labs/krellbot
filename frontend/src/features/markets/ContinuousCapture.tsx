@@ -21,7 +21,10 @@ const UNKNOWN = "The workstation gave an answer this page does not recognise, so
 const REFUSED = "The workstation refused this pass, so continuous capture stopped. "+AGAIN;
 // Every code the pass route answers, and the next step for each.
 const WORDS:Record<string,string> = {
-  capture_busy:"Another capture is running in this home, such as the terminal observation worker, continuous capture in another tab or a Capture due button. Continuous capture stopped here. Start it again once that one is done.",
+  terminal_worker_active:"The terminal observation worker is already capturing in this home, so there is nothing to start here. Continuous capture stopped.",
+  observation_pass_running:"A continuous capture pass is still running in this home, from another tab or from this page before it was left or reloaded. Continuous capture stopped here. Use the other tab, or start it again once that pass ends.",
+  capture_busy:"Another capture is running in this home, such as a Capture due button or a discovery scan. Continuous capture stopped here. Start it again once that one is done.",
+  watchlist_unreadable:"The saved watchlist could not be read, so continuous capture stopped. Reopen the watchlist to check what was saved.",
   prediction_offline:"Capture needs public provider data. Offline sample mode is on, so continuous capture stopped and nothing was captured.",
   capture_unavailable:"The local capture archive could not be read or written, so continuous capture stopped. If a capture stopped part way, the next pass clears its unfinished write. Start it again shortly.",
   workstation_stopping:"The workstation is stopping, so continuous capture stopped. Start the workstation again, then start capture again.",
@@ -102,6 +105,8 @@ export function ContinuousCapture() {
   const moved = useRef<{from:Element|null; to:HTMLButtonElement|null}|null>(null);
 
   function halt(reason:Ended) {
+    // Stop is about to be disabled. Focus on it moves to Start, as after pressing Stop, and focus elsewhere stays.
+    if(!moved.current && document.activeElement===stopButton.current) moved.current = {from:stopButton.current, to:startButton.current};
     wanted.current = false;
     clearTimeout(timer.current);
     timer.current = undefined;

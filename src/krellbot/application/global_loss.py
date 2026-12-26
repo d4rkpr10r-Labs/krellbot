@@ -220,11 +220,24 @@ def _usage(home, pools, unit, limit, now_ms, age):
     return {"state": "breach" if loss >= Decimal(limit) else "clear", "loss": format(loss, "f")}
 
 
+def _fresh_for(pools, unit):
+    """The figure's time left: its oldest mark's, from the pass that valued them. None without an open holding."""
+    left = [
+        position["valuation"]["fresh_for_ms"]
+        for pool in pools
+        if pool["currency"] == unit
+        for position in pool["positions"]
+    ]
+    return min(left, default=None)
+
+
 def report(home):
     from krellbot.application.exposure import paper_exposure
 
     policy = _policy(home)
     usage = {}
+    # How long each loss figure holds, in milliseconds from now_ms. A stale or unknown loss has no figure: none.
+    fresh_for_ms = {}
     if policy["limits"]:
         with localcontext() as ctx:
             ctx.prec = 128
@@ -236,7 +249,8 @@ def report(home):
                     usage[unit] = {"state": "unknown", "loss": None}
                 else:
                     usage[unit] = _usage(home, snapshot["pools"], unit, limit, now_ms, policy["max_age_seconds"])
-    return {"schema_version": 1, **policy, "usage": usage}
+                fresh_for_ms[unit] = 0 if usage[unit]["loss"] is None else _fresh_for(snapshot["pools"], unit)
+    return {"schema_version": 1, **policy, "usage": usage, "fresh_for_ms": fresh_for_ms}
 
 
 def refusal(home):
