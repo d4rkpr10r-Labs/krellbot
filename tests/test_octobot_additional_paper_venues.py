@@ -10,7 +10,6 @@ import pytest
 from krellbot import cli, cli_keys, run, secrets
 from krellbot.data.candles import TF_MS
 from krellbot.data.instruments import InstrumentMetadataClient, InstrumentMetadataError
-from tests.fakes.paper_time import pin_observation
 from tests.test_krell_load_candles import FakeGetTransport
 from tests.test_paper_venue_acceptance import _arm, _read_position_and_run, _validate_pack, workstation  # noqa: F401
 from tests.test_public_spot_feeds import ROUTES, envelope, row
@@ -147,8 +146,12 @@ def test_scheduled_btc_paper_uses_only_public_rules_and_prices(home, workstation
     _arm(workstation, venue, pair, revision)
     monkeypatch.setattr(secrets, "get", lambda *_: pytest.fail("unexpected credential read during public paper tick"))
     period = TF_MS["1h"]
-    pin_observation(monkeypatch, time.time_ns())
-    current = time.time_ns() // 1_000_000 // period * period
+    # Keep the fixture and the tick on the same side of the hour boundary.
+    # The public feed uses time_ns, while signal and fill pricing use the tick clock.
+    now = time.time_ns() // 1_000_000_000
+    monkeypatch.setattr(time, "time_ns", lambda: now * 1_000_000_000)
+    monkeypatch.setattr(run, "_now_seconds", lambda: now)
+    current = now * 1000 // period * period
     if failure == "stale":
         current -= 3 * period
     rows = [row(venue, current + (i - 3) * period, close=c) for i, c in enumerate(["11", "10", "13", "12"])]

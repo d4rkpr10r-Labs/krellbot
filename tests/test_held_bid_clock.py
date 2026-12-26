@@ -1,18 +1,22 @@
-"""An open ledger position can outlast its contract's trading window."""
+"""A held event position takes its value only from a bid read during the contract's trading hours (ADR 1173)."""
 
+import json
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
 
-from krellbot.application import global_loss, live_gate
+from krellbot.application import global_loss
 from tests import test_prediction_market_workflow as pm
-from tests.test_observed_paper_prices import pool
+from tests.test_observed_paper_prices import _break_marks, pool
 from tests.test_paper_global_loss import PATH, call, policy
 
 workstation = pm.workstation
-venues = pytest.mark.parametrize(("provider", "unit"), [("kalshi", "USD"), ("polymarket", "pUSD")])
+venues = pytest.mark.parametrize(("provider", "unit", "side"), [("kalshi", "USD", "yes"), ("polymarket", "pUSD", "no")])
+AGE_MS = 120_000  # The age policy() saves.
+KEY = ("kalshi", "M", "yes")
 
 
 def _clock(fixture, provider, field, at):
@@ -34,38 +38,23 @@ def _begin(workstation, provider, unit):
 
     first = tick("first")
     assert first["last_decision"]["status"] == "filled"
-    assert pool(app, headers)["positions"][0]["valuation"]["state"] == "fresh"
-    assert not call(app, PATH, headers)[2]["frozen"]
-    return tick, first["account"]
+    assert _loss(workstation, unit) == ("clear", False)
+    return tick, first["account"], _valuation(workstation)
 
 
-def _unpriced(workstation, unit):
+def _valuation(workstation):
+    return pool(*workstation[:2])["positions"][0]["valuation"]
+
+
+def _loss(workstation, unit):
     app, headers, _ = workstation
-    item = pool(app, headers)
-    (position,) = item["positions"]
-    assert position["quantity"] == "5" and position["status"] == "open"
-    mark = position["valuation"]
-    assert mark["state"] == "unknown" and mark["price"] is None and mark["fresh_for_ms"] == 0
-    assert item["valuation"]["net_after_fees"] is item["valuation"]["open_value"] is None
-    report = call(app, PATH, headers)[2]
-    assert report["usage"][unit] == {"state": "unknown", "loss": None}
-    return report["frozen"]
+    body = call(app, PATH, headers)[2]
+    return body["usage"][unit]["state"], body["frozen"]
 
 
-@venues
-@pytest.mark.parametrize(("field", "offset"), [("close", 0), ("open", 30000), ("open", 2000), ("close", 2000)])
-def test_active_status_cannot_extend_market_or_quote_hours(workstation, provider, unit, field, offset):
+def _settles(workstation, provider, tick, account):
+    """A final pays the holding once, whatever its mark reads and even under an entry freeze."""
     _, _, fixture = workstation
-    tick, account = _begin(workstation, provider, unit)
-    _clock(fixture, provider, field, fixture.ms + offset)
-    held = tick("recheck")
-    assert held["last_decision"]["status"] == "holding"
-    assert held["account"]["cash"] == account["cash"] and held["account"]["orders"] == account["orders"]
-    assert _unpriced(workstation, unit)
-
-    # A corrected final observation can still pay the original holding under freeze.
-    _clock(fixture, provider, "open", pm.NOW - 1000)
-    _clock(fixture, provider, "close", fixture.ms)
     if provider == "kalshi":
         fixture.kalshi.update(status="finalized", result="yes", settlement_value_dollars="1.0000")
     else:
@@ -73,163 +62,168 @@ def test_active_status_cannot_extend_market_or_quote_hours(workstation, provider
     paid = tick("settle")
     assert paid["last_decision"]["status"] == "settled"
     assert Decimal(paid["account"]["cash"]) == Decimal(account["cash"]) + 5
-    assert tick("confirm")["account"]["cash"] == paid["account"]["cash"]
+    assert tick("repeat")["account"]["cash"] == paid["account"]["cash"]
 
 
 @venues
-def test_cached_bid_lifetime_ends_at_close_without_another_lookup(workstation, tmp_path, provider, unit):
-    app, headers, fixture = workstation
-    close = fixture.ms + 30000
+def test_a_listing_still_open_after_its_close_cannot_renew_the_held_bid(workstation, provider, unit, side):
+    _, _, fixture = workstation
+    tick, account, last = _begin(workstation, provider, unit)
+    _clock(fixture, provider, "close", fixture.ms + 1000)
+    held = tick("after-close")
+    assert held["last_decision"]["status"] == "holding"
+    assert (held["account"]["cash"], held["account"]["orders"]) == (account["cash"], account["orders"])
+    # The last bid read during trading hours stays until it ages out, as a closed market's does (ADR 0606).
+    value = _valuation(workstation)
+    assert (value["state"], value["price"], value["observed_ms"]) == ("fresh", last["price"], last["observed_ms"])
+    assert _loss(workstation, unit) == ("clear", False)
+    fixture.ms = last["observed_ms"] + AGE_MS + 1
+    assert tick("aged")["last_decision"]["status"] == "holding"
+    assert _valuation(workstation)["state"] == "stale"
+    assert _loss(workstation, unit) == ("stale", True)
+    _settles(workstation, provider, tick, account)
+
+
+@venues
+def test_a_postponed_opening_leaves_the_holding_unvalued_until_trading_opens(workstation, provider, unit, side):
+    _, _, fixture = workstation
+    tick, account, _ = _begin(workstation, provider, unit)
+    opening = fixture.ms + 30_000
+    _clock(fixture, provider, "open", opening)
+    assert tick("postponed")["last_decision"]["status"] == "holding"
+    # The bid read at the fill now falls before the opening, like the book this check read.
+    value = _valuation(workstation)
+    assert (value["state"], value["price"], value["observed_ms"]) == ("unknown", None, None)
+    assert _loss(workstation, unit) == ("unknown", True)
+    # The first book read once trading opens prices the holding again. The freeze waits for a release (ADR 0604).
+    fixture.ms = opening
+    assert tick("opened")["last_decision"]["status"] == "holding"
+    value = _valuation(workstation)
+    assert value["state"] == "fresh" and value["observed_ms"] > opening
+    assert _loss(workstation, unit) == ("clear", True)
+    _settles(workstation, provider, tick, account)
+
+
+@venues
+def test_a_cached_bid_read_after_the_close_reads_unknown_after_the_next_check(
+    workstation, tmp_path, provider, unit, side
+):
+    _, _, fixture = workstation
+    tick, account, last = _begin(workstation, provider, unit)
+    close = fixture.ms + 1000
     _clock(fixture, provider, "close", close)
-    _begin(workstation, provider, unit)
-    calls = len(fixture.calls)
-    fixture.ms = close - 1
-    assert pool(app, headers)["positions"][0]["valuation"]["fresh_for_ms"] == 1
+    # An earlier release priced the holding from a book read at or after the close.
     fixture.ms = close
-    assert not _unpriced(workstation, unit)  # Reports have no side effects.
-    live_gate.check_paper_loss(tmp_path)
-    assert live_gate.freeze_state(tmp_path).engaged
-    assert len(fixture.calls) == calls
+    key = [provider, pm.config(provider)["market_id"], side]
+    global_loss.record_mark(tmp_path, *key, Decimal(last["price"]), close)
+    assert _valuation(workstation)["state"] == "fresh"
+    assert tick("recheck")["last_decision"]["status"] == "holding"
+    value = _valuation(workstation)
+    assert (value["state"], value["price"], value["observed_ms"]) == ("unknown", None, None)
+    assert _loss(workstation, unit) == ("unknown", True)
+    # Still the one v1 file per mark that every release reads, now without a price.
+    path = global_loss._mark_path(tmp_path, key)
+    assert json.loads(path.read_bytes()) == {"key": key, "price": None, "at_ms": close}
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
+    _settles(workstation, provider, tick, account)
 
 
 @venues
-def test_unreadable_market_clock_retires_previous_bid(workstation, provider, unit, monkeypatch):
+def test_a_market_record_older_than_the_position_cannot_renew_the_held_bid(
+    workstation, monkeypatch, provider, unit, side
+):
     from krellbot.predictions.kalshi import KalshiPublic
     from krellbot.predictions.polymarket import PolymarketPublic
 
-    tick, account = _begin(workstation, provider, unit)
+    _, _, fixture = workstation
+    tick, _, last = _begin(workstation, provider, unit)
+    _clock(fixture, provider, "close", fixture.ms + 1000)
+
+    def delayed(market):
+        # A late copy of a record taken before the position's last one, still showing the longer hours.
+        return replace(market, observed_at_ms=pm.NOW, close_ts_ms=pm.NOW + 86_400_000)
+
     if provider == "kalshi":
-        original = KalshiPublic.get_paper_market
-
-        def stale(*args):
-            return replace(original(*args), observed_at_ms=pm.NOW - 61000)
-
-        monkeypatch.setattr(KalshiPublic, "get_paper_market", stale)
+        read = KalshiPublic.get_paper_market
+        monkeypatch.setattr(KalshiPublic, "get_paper_market", lambda client, market: delayed(read(client, market)))
     else:
-        original = PolymarketPublic.get_recording_market
+        read_pair = PolymarketPublic.get_recording_market
 
-        def stale(*args):
-            market, ids = original(*args)
-            return replace(market, observed_at_ms=pm.NOW - 61000), ids
+        def late(client, market_id):
+            market, native = read_pair(client, market_id)
+            return delayed(market), native
 
-        monkeypatch.setattr(PolymarketPublic, "get_recording_market", stale)
-    held = tick("bad-clock")
-    assert held["last_decision"]["reason"] == "stale_market"
-    assert held["account"] == account
-    assert _unpriced(workstation, unit)
+        monkeypatch.setattr(PolymarketPublic, "get_recording_market", late)
+    assert tick("delayed")["last_decision"]["status"] == "holding"
+    value = _valuation(workstation)
+    assert (value["price"], value["observed_ms"]) == (last["price"], last["observed_ms"])
 
 
-def test_preopening_polymarket_book_clears_a_newer_cached_bid(workstation):
+def _unwritable(path, data, mode=0o600):
+    raise PermissionError("read-only marks")
+
+
+@pytest.mark.parametrize(("failure", "reason"), [("unwritable", "paper_mark_unavailable"), ("busy", "mark_lock_busy")])
+def test_with_a_loss_limit_a_withdrawal_that_cannot_be_saved_refuses_the_check(
+    workstation, tmp_path, monkeypatch, failure, reason
+):
     _, _, fixture = workstation
-    tick, _ = _begin(workstation, "polymarket", "pUSD")
-    _clock(fixture, "polymarket", "open", fixture.ms - 1000)
-    fixture.pinned_token_times[fixture.poly.no["asset_id"]] = pm.NOW
-    assert tick("late-book")["last_decision"]["status"] == "holding"
-    assert _unpriced(workstation, "pUSD")
-
-
-@venues
-def test_legacy_cached_bid_needs_a_verified_recheck(workstation, tmp_path, provider, unit):
-    tick, _ = _begin(workstation, provider, unit)
-    config = pm.config(provider)
-    side = "yes" if provider == "kalshi" else "no"
-    key = [provider, config["market_id"], side]
-    stamp = workstation[2].ms
-    global_loss.record_mark(tmp_path, *key, Decimal("0.50"), stamp)
-    assert not _unpriced(workstation, unit)
-    assert tick("recover")["last_decision"]["status"] == "holding"
-    assert pool(*workstation[:2])["positions"][0]["valuation"]["state"] == "fresh"
-
-
-@venues
-def test_slow_book_lookup_can_expire_the_market_observation(workstation, provider, unit, monkeypatch):
-    _, _, fixture = workstation
-    tick, _ = _begin(workstation, provider, unit)
-    read = fixture.get_json
-    delayed = False
-
-    def slow(url):
-        nonlocal delayed
-        if not delayed and ("/orderbook" in url or "/book?" in url):
-            fixture.ms += 61000
-            delayed = True
-        return read(url)
-
-    monkeypatch.setattr(fixture, "get_json", slow)
-    assert tick("slow")["last_decision"]["status"] == "holding"
-    assert delayed and _unpriced(workstation, unit)
-
-
-def test_competing_hours_and_an_older_quote_cannot_keep_the_previous_deadline(workstation):
-    app, headers, fixture = workstation
-    tick, _ = _begin(workstation, "polymarket", "pUSD")
-    previous = pool(app, headers)["positions"][0]["valuation"]["observed_ms"]
-    close = fixture.ms + 30000
-    _clock(fixture, "polymarket", "close", close)
-    fixture.pinned_token_times[fixture.poly.no["asset_id"]] = previous - 1
-    held = tick("competing-hours")
-    assert held["last_decision"]["status"] == "holding"
-    assert _unpriced(workstation, "pUSD")
+    tick, _, last = _begin(workstation, "kalshi", "USD")
+    close = fixture.ms + 1000
+    _clock(fixture, "kalshi", "close", close)
     fixture.ms = close
-    assert _unpriced(workstation, "pUSD")
-
-
-def test_replayed_market_terms_cannot_extend_a_newer_close(workstation, monkeypatch):
-    from krellbot.predictions.kalshi import KalshiPublic
-
-    _, _, fixture = workstation
-    _clock(fixture, "kalshi", "close", fixture.ms + 30000)
-    tick, _ = _begin(workstation, "kalshi", "USD")
-    read = KalshiPublic.get_paper_market
-
-    def delayed(*args):
-        return replace(read(*args), observed_at_ms=pm.NOW, close_ts_ms=pm.NOW + 100000)
-
-    monkeypatch.setattr(KalshiPublic, "get_paper_market", delayed)
-    assert tick("earlier-market")["last_decision"]["status"] == "holding"
-    assert _unpriced(workstation, "USD")
-
-
-@pytest.mark.parametrize("market_at", [99, 100])
-def test_newer_quote_cannot_extend_session_with_older_or_same_time_terms(tmp_path, market_at):
-    key = ("polymarket", "123", "no")
-    global_loss.record_mark(tmp_path, *key, Decimal("0.31"), 110, window=(0, 150, 100))
-    assert global_loss.read_mark(tmp_path, *key, now_ms=149, age=300)[0] == "fresh"
-    for stamp in (120, 130):
-        global_loss.record_mark(tmp_path, *key, Decimal("0.35"), stamp, window=(0, 200, market_at))
-        assert global_loss.read_mark(tmp_path, *key, now_ms=151, age=300) == ("unknown", None, None)
-    global_loss.record_mark(tmp_path, *key, Decimal("0.34"), 155, window=(0, 200, 152))
-    assert global_loss.read_mark(tmp_path, *key, now_ms=156, age=300) == ("fresh", Decimal("0.34"), 155)
-
-
-def test_identical_replayed_hours_cannot_roll_back_the_market_clock(tmp_path):
-    key = ("kalshi", "123", "yes")
-    global_loss.record_mark(tmp_path, *key, Decimal("0.31"), 110, window=(0, 150, 100))
-    global_loss.record_mark(tmp_path, *key, Decimal("0.32"), 111, window=(0, 150, 90))
-    global_loss.record_mark(tmp_path, *key, Decimal("0.35"), 120, window=(0, 200, 99))
-    assert global_loss.read_mark(tmp_path, *key, now_ms=151, age=300) == ("unknown", None, None)
-
-
-@pytest.mark.parametrize("failed_read", [True, False])
-def test_missing_or_delayed_depth_cannot_erase_verified_terms(tmp_path, failed_read):
-    key = ("kalshi", "123", "yes")
-    global_loss.record_mark(tmp_path, *key, Decimal("0.31"), 110, window=(0, 150, 100))
-    if failed_read:
-        global_loss.record_mark(tmp_path, *key, None, 120)
-        assert global_loss.read_mark(tmp_path, *key, now_ms=121, age=300)[0] == "unknown"
+    global_loss.record_mark(tmp_path, "kalshi", pm.config("kalshi")["market_id"], "yes", Decimal(last["price"]), close)
+    if failure == "busy":
+        _break_marks(tmp_path, monkeypatch, "busy")
     else:
-        global_loss.record_mark(tmp_path, *key, Decimal("0.38"), 109, window=(0, 150, 120))
-        assert global_loss.read_mark(tmp_path, *key, now_ms=121, age=300) == ("fresh", Decimal("0.31"), 110)
-    observed_at = 99 if failed_read else 115
-    global_loss.record_mark(tmp_path, *key, Decimal("0.35"), 130, window=(0, 200, observed_at))
-    assert global_loss.read_mark(tmp_path, *key, now_ms=151, age=300) == ("unknown", None, None)
+        monkeypatch.setattr(global_loss, "atomic_write", _unwritable)
+    refused = tick("recheck")
+    assert (refused["last_decision"]["status"], refused["last_decision"]["reason"]) == ("refused", reason)
+    assert [p["quantity"] for p in refused["account"]["positions"]] == ["5"]
 
 
-def test_a_failed_read_requires_new_market_evidence_even_if_hours_match(tmp_path):
-    key = ("kalshi", "123", "yes")
-    global_loss.record_mark(tmp_path, *key, Decimal("0.31"), 110, window=(0, 150, 100))
-    global_loss.record_mark(tmp_path, *key, None, 120)
-    global_loss.record_mark(tmp_path, *key, Decimal("0.35"), 130, window=(0, 150, 115))
-    assert global_loss.read_mark(tmp_path, *key, now_ms=133, age=300) == ("unknown", None, None)
-    global_loss.record_mark(tmp_path, *key, Decimal("0.34"), 136, window=(0, 150, 135))
-    assert global_loss.read_mark(tmp_path, *key, now_ms=140, age=300) == ("fresh", Decimal("0.34"), 136)
+def test_without_a_loss_limit_a_check_waits_for_a_busy_mark_lock_only_once(workstation, monkeypatch):
+    app, headers, _ = workstation
+    config = pm.config("kalshi")
+    pm.command(app, headers, "arm", **config)
+    assert pm.command(app, headers, "tick", run_id=config["run_id"], request_id="first")["last_decision"]["status"] == (
+        "filled"
+    )
+    waits = []
+
+    @contextmanager
+    def busy(home, filename):
+        waits.append(filename)
+        yield False
+
+    monkeypatch.setattr(global_loss, "home_file_lock", busy)
+    held = pm.command(app, headers, "tick", run_id=config["run_id"], request_id="busy")
+    assert held["last_decision"]["status"] == "holding"
+    assert waits == [".observed-marks.lock"]
+
+
+def test_withdrawing_keeps_a_bid_read_within_the_hours_byte_for_byte(tmp_path):
+    global_loss.record_mark(tmp_path, *KEY, Decimal("0.310"), 110)
+    path = global_loss._mark_path(tmp_path, list(KEY))
+    global_loss.withdraw_mark(tmp_path, *KEY, 100, 150)
+    assert path.read_bytes() == b'{"at_ms": 110, "key": ["kalshi", "M", "yes"], "price": "0.310"}'
+    assert global_loss.read_mark(tmp_path, *KEY, now_ms=160, age=300) == ("fresh", Decimal("0.310"), 110)
+
+
+@pytest.mark.parametrize("stamp", [99, 150, 151])
+def test_a_withdrawn_bid_comes_back_only_with_a_newer_read(tmp_path, stamp):
+    global_loss.record_mark(tmp_path, *KEY, Decimal("0.31"), stamp)
+    global_loss.withdraw_mark(tmp_path, *KEY, 100, 150)
+    assert global_loss.read_mark(tmp_path, *KEY, now_ms=200, age=300) == ("unknown", None, None)
+    global_loss.record_mark(tmp_path, *KEY, Decimal("0.32"), stamp - 1)
+    assert global_loss.read_mark(tmp_path, *KEY, now_ms=200, age=300) == ("unknown", None, None)
+    global_loss.record_mark(tmp_path, *KEY, Decimal("0.33"), stamp + 1)
+    assert global_loss.read_mark(tmp_path, *KEY, now_ms=200, age=300) == ("fresh", Decimal("0.33"), stamp + 1)
+
+
+def test_withdrawing_needs_the_mark_lock_and_leaves_no_mark_where_none_was(tmp_path, monkeypatch):
+    global_loss.withdraw_mark(tmp_path, *KEY, 100, 150)
+    assert not (tmp_path / "run" / "observed-marks-v1").exists()
+    _break_marks(tmp_path, monkeypatch, "busy")
+    with pytest.raises(ValueError, match="mark_lock_busy"):
+        global_loss.withdraw_mark(tmp_path, *KEY, 100, 150)

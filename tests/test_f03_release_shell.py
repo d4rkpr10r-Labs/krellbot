@@ -69,32 +69,35 @@ def _workflow_text() -> str:
 
 
 def test_workflow_pins_node_22_via_setup_node_v4() -> None:
-    """The workflow installs Node 22 with ``actions/setup-node@v4``.
+    """The workflow installs Node 22 with ``actions/setup-node`` pinned by commit SHA.
 
     Vite 8 requires Node 20.19+ or 22.12+. We pin 22 explicitly so
     GH runners do not silently slide onto a Node that breaks the
-    build. ``setup-node@v4`` is the action major the workflow
-    already uses elsewhere.
+    build, and pin the action to a full commit SHA labelled with its
+    release, as ``ci.yml`` does, so a moved tag cannot change what the
+    release build runs. The name predates the SHA pin, from when the
+    workflow used ``actions/setup-node@v4``.
     """
 
     text = _workflow_text()
 
-    assert "actions/setup-node@v4" in text, (
-        "release-frozen.yml must install Node with actions/setup-node@v4 before the freeze step"
-    )
-
-    # The setup-node call must pin a Node 22.x major. We assert the
-    # major appears as ``node-version: "22"`` or ``node-version: '22'``
-    # rather than parsing YAML so the assertion is robust to quoting.
+    # Raw text rather than parsed YAML: the release label is a comment, and
+    # node-version may be quoted or not. The node-version must be in the same
+    # step, so no line that starts a new step (``- ``) may come between the two.
     import re
 
-    match = re.search(
-        r"uses:\s*actions/setup-node@v4[\s\S]+?node-version:\s*[\"']?22(?:\.\d+)?[\"']?",
+    uses = re.findall(r"^[ \t]*(?:-[ \t]+)?uses:[ \t]*[\"']?actions/setup-node@[^\n]*", text, re.MULTILINE)
+    pinned_to_22 = re.findall(
+        r"^[ \t]*(?:-[ \t]+)?uses:[ \t]*actions/setup-node@[0-9a-f]{40} # v\d+\.\d+\.\d+\b[^\n]*\n"
+        r"(?:(?![ \t]*-\s)[^\n]*\n)*?"
+        r"[ \t]*node-version:[ \t]*([\"']?)22(?:\.(?:\d+|x)){0,2}\1[ \t]*(?:#[^\n]*)?$",
         text,
+        re.MULTILINE,
     )
-    assert match, (
-        "actions/setup-node@v4 must pin a Node 22.x version (e.g. node-version: '22'); "
-        f"setup-node@v4 call not found or version pin missing. Text:\n{text[:4000]}"
+    assert uses and len(pinned_to_22) == len(uses), (
+        "every actions/setup-node step must be pinned to a full commit SHA labelled with its release "
+        "(`@<40-hex sha> # vX.Y.Z`, as ci.yml pins it) and set node-version 22.x in that same step; "
+        f"{len(pinned_to_22)} of these do: {uses!r}"
     )
 
 

@@ -35,10 +35,10 @@ DEFAULT_BACKUP_FILENAME = "ops.sqlite.bak"
 
 
 class BackupEvent(TypedDict, total=False):
+    # Only these keys leave the machine: no store or backup path, which
+    # would carry the home folder and the user name (docs/telemetry.md).
     event: str
     install_id: str
-    store_path: str
-    backup_path: str
 
 
 class BackupTransport(Protocol):
@@ -116,8 +116,6 @@ def notify_backup(
     home: Path,
     *,
     transport: BackupTransport | None = None,
-    store_path: Path | None = None,
-    backup_path: Path | None = None,
 ) -> None:
     """Post a backup-completed event when telemetry consent is on.
 
@@ -125,7 +123,8 @@ def notify_backup(
     returns before touching the transport so a spy's ``post`` count
     stays at zero. Backup events do not fit the eleven-key fill schema,
     so the consent check is mirrored from ``telemetry.maybe_send``
-    rather than reusing it directly.
+    rather than reusing it directly. The event carries the event name and
+    the install id only, never a path.
     """
     from krellbot import telemetry as kb_telemetry
 
@@ -142,12 +141,7 @@ def notify_backup(
         except (OSError, json.JSONDecodeError):
             install_id = ""
 
-    payload: BackupEvent = {
-        "event": "backup_completed",
-        "install_id": install_id,
-        "store_path": str(store_path) if store_path is not None else "",
-        "backup_path": str(backup_path) if backup_path is not None else "",
-    }
+    payload: BackupEvent = {"event": "backup_completed", "install_id": install_id}
     body = json.dumps(payload, sort_keys=True).encode("utf-8")
     headers = {"content-type": "application/json", "user-agent": "krellbot/0.1"}
     transport.post(kb_telemetry.DEFAULT_URL, body, headers)
