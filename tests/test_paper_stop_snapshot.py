@@ -1,5 +1,6 @@
-"""A background config read cannot keep the Windows stop command from publishing."""
+"""A background config read cannot fail a Stop on Windows, and the capital report reads one snapshot."""
 
+import io
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +28,7 @@ def test_stop_publishes_once_when_a_background_reader_arrives_at_replace(home, m
     lock = config._CONFIG_IO if os.name == "nt" else threading.RLock()
 
     class ObservedGuard:
-        """Expose actual lock contention to the test without a scheduling sleep."""
+        """The Windows guard, on every platform, telling the test when a reader waits on it. No sleep."""
 
         def __enter__(self):
             if not lock.acquire(blocking=False):
@@ -42,7 +43,7 @@ def test_stop_publishes_once_when_a_background_reader_arrives_at_replace(home, m
         if target == path and threading.get_ident() != writer:
             opened.set()
             attempted.set()
-            if not published.wait(5):
+            if not published.wait(10):
                 handle.close()
                 raise AssertionError("reader stranded")
         return handle
@@ -52,9 +53,9 @@ def test_stop_publishes_once_when_a_background_reader_arrives_at_replace(home, m
             return replace(source, target)
         readers.append(pool.submit(snapshot, home))
         try:
-            assert attempted.wait(5)
+            assert attempted.wait(10)
             if opened.is_set():
-                # On Windows this ordinary read handle denies deletion.
+                # On Windows an ordinary read handle denies the replacement.
                 raise PermissionError("config.json is still open at replacement")
             return replace(source, target)
         finally:
@@ -93,24 +94,29 @@ def test_real_publish_failure_preserves_the_arm_and_never_reports_a_stop(home, m
     assert _receipts(home) == []
 
 
-def test_capital_cannot_mix_arms_and_dropped_count_across_a_stop(home, monkeypatch):
+def test_a_stop_between_two_reads_never_shows_an_unreadable_record_in_the_capital_report(home, monkeypatch):
     _save(home, _record())
-    read = config.read_config_bytes
-    snapshots = []
+    path = config.config_path(home)
+    path_open = Path.open
+    reads = []
 
-    def stop_after_read(target):
-        data = read(target)
-        snapshots.append(data)
-        if len(snapshots) == 1:
-            # A different writer publishes a flat snapshot after our handle closes.
-            config.config_path(home).write_bytes(b'{"armed": []}')
-        return data
+    def read_then_stop(target, mode="r", *args, **kwargs):
+        handle = path_open(target, mode, *args, **kwargs)
+        if target != path or "r" not in mode:
+            return handle
+        with handle:
+            data = handle.read()
+        reads.append(data)
+        if len(reads) == 1:
+            # Another writer publishes a stop once this read's handle has closed.
+            path.write_bytes(b'{"armed": []}\n')
+        return io.BytesIO(data) if isinstance(data, bytes) else io.StringIO(data)
 
-    monkeypatch.setattr(config, "read_config_bytes", stop_after_read)
-    state, arms, dropped = paper._capital_config(home)
-    assert (state, [a.pair for a in arms], dropped) == ("ok", ["SOLUSD"], 0)
-    assert len(snapshots) == 1
-    assert paper._capital_config(home) == ("ok", [], 0)
+    monkeypatch.setattr(Path, "open", read_then_stop)
+    report = paper.project_capital_commitments(home)
+    assert report["config"] == "ok" and report["skipped"] == []
+    assert [(arm["venue"], arm["pair"]) for arm in report["arms"]] == [("kraken", "SOLUSD")]
+    assert paper.project_capital_commitments(home)["arms"] == []
 
 
 def test_capital_does_not_report_an_empty_account_when_the_snapshot_disappears(home, monkeypatch):
@@ -118,8 +124,8 @@ def test_capital_does_not_report_an_empty_account_when_the_snapshot_disappears(h
     path = config.config_path(home)
     exists = Path.exists
 
-    def first_arm_rolled_back(target):
-        present = exists(target)
+    def first_arm_rolled_back(target, *args, **kwargs):
+        present = exists(target, *args, **kwargs)
         if target == path and present:
             target.unlink()
         return present

@@ -15,57 +15,70 @@ workstation’s offline switch and reports an unavailable service if set.
   validation and isolated ledger setup. Each provider gets 100 frames
   one second apart and 20 levels on each of four sides per frame.
   Kalshi's complementary ladders derive from the same quotes. Polymarket
-  retains both token identities. The two paper orders use 2 and 5
-  contracts respectively to respect the instruments’ minima.
+  retains both token identities. The Polymarket fixture's minimum order
+  is 5 contracts, so its paper order buys 5. Kalshi's minimum is 0.01
+  contracts. Its paper order buys 2.
 * **Rotation** measures 90 consecutive scheduler steps with 10 synthetic
   watchlist contracts and 10 matched paper runs. The clock advances one
   second between pass starts and one millisecond per logical fixture
   read. Captured books are 250 ms older than the market observation.
   The public budget and simulated ledger are real local implementations.
   Setup and final evidence extraction are outside this interval.
+* **Counts** follow the scheduler's own rules
+  ([ADR 0404](../../docs/adr/0404-provider-request-budgets.md)). A pass
+  checks at most two runs. Each run buys at its first check, so the first
+  five passes store 10 decisions and 10 orders. A run that holds a
+  position cannot buy, so its next check is due 240 seconds later. That
+  is outside these 90 seconds, so there are 10 checks in all. A pass
+  captures one contract. A contract is due again 15 seconds after its
+  capture, so six sweeps of 10 start at passes 0, 16, 32, 48, 64 and 80.
+  That makes 60 captures. A buying check reads the market, the fees and
+  the book twice. The fixture's capture reads once. The real capture
+  makes several reads. That makes 100 logical reads. Each read reserves
+  one request window slot, so there are 100 reservations.
+* **Completeness** means every contract has a capture under 30 seconds
+  old in every snapshot after the first sweep, so the shortfall is 0.
+  Each run stores exactly one decision, and it filled. A refused check
+  refuses the whole rotation. So does a pass that names a failed run, a
+  paused provider, or a failed listing or capture. This holds even when
+  the run recovers in the next minute. The loop never sleeps. A wait
+  raises instead.
 * **Age** uses the earliest timestamp of the market and its book. The
   first nine snapshots are incomplete. All 810 ages after the first
-  complete sweep contribute to nearest-rank p95. Mock ages do not
-  measure public market freshness. Logical reads do not count individual
-  exchange HTTP calls.
+  complete sweep contribute to nearest-rank p95. The p95 of 15,250 ms is
+  the 15 second capture interval plus the 250 ms book offset. Mock ages
+  do not measure public market freshness. Logical reads do not count
+  individual exchange HTTP calls.
 
 The reference binds each row's input workload, ordered events and final
-ledger as well as counts, charges and coverage. The rotation includes
-every stored paper decision in execution order. Any change requires
-investigation before comparing timings. See
+ledger as well as counts, charges and coverage. The digests cover only
+the fields these claims rest on: fills, cash, fees, positions,
+decisions, captures, ages, reads and reservations. A field added
+elsewhere does not change them. The rotation includes every stored
+paper decision in execution order. A changed fact names its row and
+key. Any change requires investigation before comparing timings. See
 [ADR 1105](../../docs/adr/1105-prediction-workloads.md).
 
-[Measured report](report.json) records a shared Cloud run. Kalshi replay took 2,116.3 ms, Polymarket replay took 719.2 ms and the 90-pass synthetic rotation took 2,356.9 ms. These are single elapsed observations. The 15,249 ms age p95 uses the synthetic scheduler clock.
+To update the reference after an intended change:
 
-## Verify both holding-book paths
+1. Write the facts to a new file with
+   `python -m bench.prediction --facts > prediction-facts.json`. This
+   does not compare them with the reference.
+2. Compare that file with `bench/prediction-tapes/reference.json`.
+   Explain each changed value in the pull request.
+3. Move it into place with
+   `mv prediction-facts.json bench/prediction-tapes/reference.json`.
+4. Commit, measure a new report into an unused path and replace
+   `report.json` with it.
 
-Run the paired rotations with a new output file.
+[Measured report](report.json) records one run on a single shared
+cloud machine with 4 CPUs. Other work ran on the same machine at the
+time. Kalshi replay took 2,127.2 ms, Polymarket replay took
+1,687.9 ms and the 90-pass synthetic rotation took
+2,419.7 ms. These are single elapsed observations. They are not
+a public performance claim. The counts, ages and digests do not depend
+on elapsed time or the machine.
 
-```sh
-python -m bench.prediction_marks rotations.json
-```
-
-Both use the scheduler, paper engine and local loss checks. Each dispatch
-advances the same simulated clock by one millisecond. Both record the full
-persisted decisions, ten current marks, twenty comparison traces and final
-ledgers. The original depth replay and rotation checks remain required.
-
-* `prediction-depth-and-rotation-v1` consumes 110 requests. Each synthetic
-  market frame already contains a simultaneous book. A held position uses
-  that book, and its comparison evidence goes to the attached journal.
-  The original reference file pins the complete decisions and accounts.
-  Supplemental hashes bind the new evidence independently.
-* `prediction-rotation-separate-depth-v1` consumes 120 requests. Each of
-  ten holding checks requests an additional book. These real dispatches
-  advance subsequent observations, including five account timestamps.
-  This path uses the ordinary inline comparison journal.
-
-[ADR 1113](../../docs/adr/1113-prediction-comparison-storage.md) describes
-both supported representations. Their clocks and receipt shapes differ,
-so no speed comparison across them is valid.
-
-[Measured rotations](marks-report.json) at `c6b0491d` took 3,890.6 ms with
-the combined frame and 3,184.3 ms with separate depth. Each captured
-60 frames, made 10 simulated orders and recorded a p95 age of 15,249 ms
-over 810 synthetic ages, with zero gaps. These are individual observations
-on shared Cloud hardware.
+A report's revision is the commit its source started from. Its
+`uncommitted` list names the files under `src` and `bench` that
+differed from that commit when it was measured.

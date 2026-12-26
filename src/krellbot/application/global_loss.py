@@ -115,6 +115,10 @@ def read_mark(home, venue, market, side, *, now_ms, age):
 
 def _valuation(home, pool, now_ms, age):
     """One observed-price rule for the dashboard and automatic loss gate."""
+    if pool["pool_id"].startswith("forward:"):
+        from krellbot.application.forward import valuation
+
+        return valuation(pool, now_ms, age)  # Its own submitted closes. They never enter or read this cache.
     spot = pool["pool_id"].startswith("spot:")
     complete = (
         age is not None
@@ -127,7 +131,8 @@ def _valuation(home, pool, now_ms, age):
     for position in pool["positions"]:
         price = stamp = None
         mark = "unknown"
-        if complete and position["quantity"] is not None and position["status"] == "open":
+        # A paused, closed or determined market stays pending until it settles. Its last mark ages out.
+        if complete and position["quantity"] is not None and position["status"] in ("open", "pending"):
             mark, price, stamp = read_mark(
                 home, pool["venue"], position["market"], "spot" if spot else position["side"], now_ms=now_ms, age=age
             )
@@ -178,7 +183,9 @@ def _usage(home, pools, unit, limit, now_ms, age):
         if valuation["state"] == "stale":
             status = "stale"
         else:
-            pnl += Decimal(valuation["net_after_fees"])
+            net = Decimal(valuation["net_after_fees"])
+            # A forward account's submitted closes can add a loss but never offset another pool's.
+            pnl += min(net, Decimal(0)) if pool["pool_id"].startswith("forward:") else net
     if status != "clear":
         return {"state": status, "loss": None}
     loss = max(Decimal(0), -pnl)

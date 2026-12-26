@@ -135,6 +135,8 @@ for (const viewport of VIEWPORTS) {
       expect(chipBox.y).toBeLessThan(titleBox.y + titleBox.height + 8);
 
       const tip = chip.getByTestId("preview-chip-tip");
+      // clickNav leaves the pointer on the menu item it picked; park it clear of the chip.
+      await page.mouse.move(0, viewport.height - 1);
       await expect(tip).toBeHidden();
       await label.hover();
       await expect(tip).toBeVisible();
