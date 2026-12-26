@@ -1,0 +1,453 @@
+{
+  "schema": 1,
+  "examples": {
+    "recurring": {
+      "pack_sha256": "5086644537058d581fa65b06c6f3b3e95ef785b3207a56880b67f12c159f621c",
+      "setting": "installment",
+      "quote": "USD",
+      "bars": 5,
+      "cash": "1000",
+      "fee_bps": 40,
+      "slippage_bps": 5,
+      "carry_bps": null,
+      "runs": [
+        {
+          "value": "25",
+          "first": {
+            "side": "buy",
+            "asset": "SUI",
+            "qty": "2.490",
+            "price": "10.00"
+          },
+          "fills": 3,
+          "fees": "0.21",
+          "cash": "940.03000",
+          "held": [
+            {
+              "asset": "SUI",
+              "qty": "5.976"
+            }
+          ],
+          "collateral": null
+        },
+        {
+          "value": "10",
+          "first": {
+            "side": "buy",
+            "asset": "SUI",
+            "qty": "0.996",
+            "price": "10.00"
+          },
+          "fills": 4,
+          "fees": "0.12",
+          "cash": "960.04000",
+          "held": [
+            {
+              "asset": "SUI",
+              "qty": "3.984"
+            }
+          ],
+          "collateral": null
+        }
+      ]
+    },
+    "scaled": {
+      "pack_sha256": "60276fabeb9d1f76f0e6c70dee99a6bac9dfc1fd93bb5490b4f68eef537855d3",
+      "setting": "installment",
+      "quote": "USD",
+      "bars": 5,
+      "cash": "1000",
+      "fee_bps": 40,
+      "slippage_bps": 5,
+      "carry_bps": null,
+      "runs": [
+        {
+          "value": "100",
+          "first": {
+            "side": "buy",
+            "asset": "SUI",
+            "qty": "3.984",
+            "price": "10.00"
+          },
+          "fills": 2,
+          "fees": "0.38",
+          "cash": "900.02000",
+          "held": [
+            {
+              "asset": "SUI",
+              "qty": "9.960"
+            }
+          ],
+          "collateral": null
+        },
+        {
+          "value": "50",
+          "first": {
+            "side": "buy",
+            "asset": "SUI",
+            "qty": "1.992",
+            "price": "10.00"
+          },
+          "fills": 4,
+          "fees": "0.36",
+          "cash": "900.04000",
+          "held": [
+            {
+              "asset": "SUI",
+              "qty": "9.960"
+            }
+          ],
+          "collateral": null
+        }
+      ]
+    },
+    "timed": {
+      "pack_sha256": "6afda00d12bd033dffd67aff030cdcdf2faeb410a8a092259327bb44c983be7e",
+      "setting": "installment",
+      "quote": "USD",
+      "bars": 8,
+      "cash": "1000",
+      "fee_bps": 40,
+      "slippage_bps": 5,
+      "carry_bps": null,
+      "runs": [
+        {
+          "value": "25",
+          "first": {
+            "side": "buy",
+            "asset": "SUI",
+            "qty": "2.766",
+            "price": "9.00"
+          },
+          "fills": 3,
+          "fees": "0.37",
+          "cash": "999.57468",
+          "held": [],
+          "collateral": null
+        },
+        {
+          "value": "10",
+          "first": {
+            "side": "buy",
+            "asset": "SUI",
+            "qty": "1.106",
+            "price": "9.00"
+          },
+          "fills": 3,
+          "fees": "0.13",
+          "cash": "999.84788",
+          "held": [],
+          "collateral": null
+        }
+      ]
+    },
+    "grid": {
+      "pack_sha256": "d0ade3a661f90ff02978e9119853a303c976aa7a0f918b3a5f9446b715c825ae",
+      "setting": "account_cap",
+      "quote": "USD",
+      "bars": 4,
+      "cash": "1000",
+      "fee_bps": 20,
+      "slippage_bps": null,
+      "carry_bps": null,
+      "runs": [
+        {
+          "value": 20,
+          "first": {
+            "side": "buy",
+            "asset": "SUI",
+            "qty": "9.98003992",
+            "price": "10"
+          },
+          "fills": 1,
+          "fees": "0.19960079840",
+          "cash": "900.00000000160",
+          "held": [
+            {
+              "asset": "SUI",
+              "qty": "9.98003992"
+            }
+          ],
+          "collateral": null
+        },
+        {
+          "value": 10,
+          "first": {
+            "side": "buy",
+            "asset": "SUI",
+            "qty": "4.99001996",
+            "price": "10"
+          },
+          "fills": 1,
+          "fees": "0.09980039920",
+          "cash": "950.00000000080",
+          "held": [
+            {
+              "asset": "SUI",
+              "qty": "4.99001996"
+            }
+          ],
+          "collateral": null
+        }
+      ]
+    },
+    "book": {
+      "pack_sha256": "b9278d52a0499403576f2400ff7ad9e20bbb8a30e25a4e5f81ed56444af63607",
+      "setting": "account_cap",
+      "quote": "USD",
+      "bars": 4,
+      "cash": "1000",
+      "fee_bps": 20,
+      "slippage_bps": null,
+      "carry_bps": null,
+      "runs": [
+        {
+          "value": 20,
+          "first": {
+            "side": "buy",
+            "asset": "SUI",
+            "qty": "7.00000000",
+            "price": "10"
+          },
+          "fills": 1,
+          "fees": "0.14000000000",
+          "cash": "929.86000000000",
+          "held": [
+            {
+              "asset": "SUI",
+              "qty": "7.00000000"
+            }
+          ],
+          "collateral": null
+        },
+        {
+          "value": 10,
+          "first": {
+            "side": "buy",
+            "asset": "SUI",
+            "qty": "4.99001996",
+            "price": "10"
+          },
+          "fills": 1,
+          "fees": "0.09980039920",
+          "cash": "950.00000000080",
+          "held": [
+            {
+              "asset": "SUI",
+              "qty": "4.99001996"
+            }
+          ],
+          "collateral": null
+        }
+      ]
+    },
+    "basket": {
+      "pack_sha256": "7927614cb086d054592195943c0e17a6b9bebbeaf3b7e5f2fb83b192310202a0",
+      "setting": "weight",
+      "quote": "USD",
+      "bars": 4,
+      "cash": "1000",
+      "fee_bps": 40,
+      "slippage_bps": null,
+      "carry_bps": null,
+      "runs": [
+        {
+          "value": 50,
+          "first": {
+            "side": "buy",
+            "asset": "BTC",
+            "qty": "4.98405103",
+            "price": "100"
+          },
+          "fills": 2,
+          "fees": "3.18979266080",
+          "cash": "199.36204213920",
+          "held": [
+            {
+              "asset": "BTC",
+              "qty": "4.98405103"
+            },
+            {
+              "asset": "ETH",
+              "qty": "29.90430622"
+            }
+          ],
+          "collateral": null
+        },
+        {
+          "value": 25,
+          "first": {
+            "side": "buy",
+            "asset": "BTC",
+            "qty": "2.49451207",
+            "price": "100"
+          },
+          "fills": 2,
+          "fees": "2.19517062320",
+          "cash": "449.01217357680",
+          "held": [
+            {
+              "asset": "BTC",
+              "qty": "2.49451207"
+            },
+            {
+              "asset": "ETH",
+              "qty": "29.93414488"
+            }
+          ],
+          "collateral": null
+        }
+      ]
+    },
+    "borrowedShort": {
+      "pack_sha256": "673d87507eb429acc63bf93bd5a05f1df631c54c58b9e48f15d7f91eab21b9ea",
+      "setting": "account_cap",
+      "quote": "USDT",
+      "bars": 5,
+      "cash": "1000",
+      "fee_bps": 5,
+      "slippage_bps": null,
+      "carry_bps": 1,
+      "runs": [
+        {
+          "value": 20,
+          "first": {
+            "side": "sell",
+            "asset": "BTC",
+            "qty": "3.842",
+            "price": "104"
+          },
+          "fills": 1,
+          "fees": "0.1997840",
+          "cash": "800.0162160",
+          "held": [
+            {
+              "asset": "BTC",
+              "qty": "-3.842"
+            }
+          ],
+          "collateral": "168.9634760"
+        },
+        {
+          "value": 10,
+          "first": {
+            "side": "sell",
+            "asset": "BTC",
+            "qty": "1.921",
+            "price": "104"
+          },
+          "fills": 1,
+          "fees": "0.0998920",
+          "cash": "900.0081080",
+          "held": [
+            {
+              "asset": "BTC",
+              "qty": "-1.921"
+            }
+          ],
+          "collateral": "84.4817380"
+        }
+      ]
+    },
+    "longPerpetual": {
+      "pack_sha256": "952187cab3d4231f77481b1cf83067591a5af29f1cceede137387d530f431f05",
+      "setting": "account_cap",
+      "quote": "USDT",
+      "bars": 5,
+      "cash": "1000",
+      "fee_bps": 5,
+      "slippage_bps": null,
+      "carry_bps": 1,
+      "runs": [
+        {
+          "value": 20,
+          "first": {
+            "side": "buy",
+            "asset": "BTC",
+            "qty": "3.842",
+            "price": "104"
+          },
+          "fills": 1,
+          "fees": "0.1997840",
+          "cash": "800.0162160",
+          "held": [
+            {
+              "asset": "BTC",
+              "qty": "3.842"
+            }
+          ],
+          "collateral": "230.4354760"
+        },
+        {
+          "value": 10,
+          "first": {
+            "side": "buy",
+            "asset": "BTC",
+            "qty": "1.921",
+            "price": "104"
+          },
+          "fills": 1,
+          "fees": "0.0998920",
+          "cash": "900.0081080",
+          "held": [
+            {
+              "asset": "BTC",
+              "qty": "1.921"
+            }
+          ],
+          "collateral": "115.2177380"
+        }
+      ]
+    },
+    "shortPerpetual": {
+      "pack_sha256": "133ba0b5c720b4f751383051a39c423c4abf04d1f7edb23f13c3130c6df318a2",
+      "setting": "account_cap",
+      "quote": "USDT",
+      "bars": 5,
+      "cash": "1000",
+      "fee_bps": 5,
+      "slippage_bps": null,
+      "carry_bps": 1,
+      "runs": [
+        {
+          "value": 20,
+          "first": {
+            "side": "sell",
+            "asset": "BTC",
+            "qty": "3.842",
+            "price": "104"
+          },
+          "fills": 1,
+          "fees": "0.1997840",
+          "cash": "800.0162160",
+          "held": [
+            {
+              "asset": "BTC",
+              "qty": "-3.842"
+            }
+          ],
+          "collateral": "169.1325240"
+        },
+        {
+          "value": 10,
+          "first": {
+            "side": "sell",
+            "asset": "BTC",
+            "qty": "1.921",
+            "price": "104"
+          },
+          "fills": 1,
+          "fees": "0.0998920",
+          "cash": "900.0081080",
+          "held": [
+            {
+              "asset": "BTC",
+              "qty": "-1.921"
+            }
+          ],
+          "collateral": "84.5662620"
+        }
+      ]
+    }
+  }
+}
