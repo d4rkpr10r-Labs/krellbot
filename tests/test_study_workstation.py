@@ -299,6 +299,7 @@ def test_each_route_reads_at_most_its_limit_and_each_file_at_most_its_own(workst
         "inspect": 48 * MiB + 256,
         "verify": 96 * MiB + 256,
         "rerun": 96 * MiB + 256,
+        "compare": 48 * MiB + 256,
     }
     monkeypatch.setattr(studies, "DRAFT_BYTES", 1000)
     monkeypatch.setattr(studies, "CASES_BYTES", 2000)

@@ -1,14 +1,15 @@
-"""Create a frozen BTC study, inspect one made elsewhere, verify it and rerun one decision (ADR 1306).
+"""Create a frozen BTC study, inspect one made elsewhere, verify it, rerun one decision (ADR 1306) and compare
+your cases on one common sample (ADR 1308).
 
-The four loopback routes of the Markets panel. They call `study_transfer` as it is and answer with what it
-returns. Each checks the session, CSRF token, origin and host before it reads the body. Like the large
-recording import, the four share one place, taken before a body is read and held until its worker thread
-ends, and give up an upload that stops sending or a workstation that is stopping. The body is one JSON
-object in UTF-8 with no repeated keys and no NaN or Infinity, read a key and a value at a time and refused
-at the first key it should not hold, and each file in it is a JSON string: the study file reaches the
-library as its own bytes, and each file has its own limit. A cases file's objects and lists are counted
-before it is parsed. Parsing the body, the study and rendering the answer all happen in the worker thread.
-A refusal carries fixed words only.
+The five loopback routes of the Markets panel. Four call `study_transfer` as it is, `compare` calls
+`study_comparison` as it is, and each answers with what its library returns. Each checks the session, CSRF
+token, origin and host before it reads the body. Like the large recording import, the five share one place,
+taken before a body is read and held until its worker thread ends, and give up an upload that stops sending
+or a workstation that is stopping. The body is one JSON object in UTF-8 with no repeated keys and no NaN or
+Infinity, read a key and a value at a time and refused at the first key it should not hold, and each file in
+it is a JSON string: the study file reaches the library as its own bytes, and each file has its own limit. A
+cases file's objects and lists are counted before it is parsed. Parsing the body, the study and rendering the
+answer all happen in the worker thread. A refusal carries fixed words only.
 
 Nothing is written to the home: a study reads only the forecast registry's masked list, the sealed holdout
 with its family links and the holdout locks, and each replay runs in a temporary ledger outside the home.
@@ -30,7 +31,7 @@ from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
 from krellbot.api import predictions
-from krellbot.application import study_transfer
+from krellbot.application import study_comparison, study_transfer
 from krellbot.application.cross_market_study import REGISTRY_UNAVAILABLE
 from krellbot.application.experiment_verifier import ExperimentRefused
 from krellbot.predictions.public_http import PredictionReadError
@@ -57,6 +58,8 @@ _FIELDS = {
     "inspect": ("draft",),
     "verify": ("draft", "cases"),
     "rerun": ("draft", "cases", "index"),
+    # Cases only: a comparison is of this home's own study, so no study file can supply a score.
+    "compare": ("cases",),
 }
 # What the library says when a study file's own digest does not match the rest of it.
 _HASH_MISMATCH = "Study draft hash mismatch."
@@ -190,18 +193,28 @@ def _cases(text: str):
         raise _Refusal(400, "invalid_study_cases", _INVALID_CASES) from None
 
 
-def _export(home, body: dict) -> dict:
-    """A new study file of these cases, what it claims and its text. Decisions this home blocks carry nothing."""
+def _studied(run, home, body: dict):
+    """What ``run`` makes of the request's cases in this home, or the refusal a study gives, in fixed words."""
     cases = _cases(body["cases"])
     try:
-        raw = study_transfer.export(home, cases)
+        return run(home, cases)
     except ExperimentRefused as exc:
         # The forecast records, a sealed holdout's family links or the holdout locks could not be read, so no study
         # shows what they hold back.
         raise _Refusal(503, exc.code, _FORECASTS if exc.code == REGISTRY_UNAVAILABLE else _LOCKS) from None
     except ValueError:
         raise _Refusal(400, "invalid_study_cases", _INVALID_CASES) from None
+
+
+def _export(home, body: dict) -> dict:
+    """A new study file of these cases, what it claims and its text. Decisions this home blocks carry nothing."""
+    raw = _studied(study_transfer.export, home, body)
     return {**study_transfer.inspect(raw), "document": raw.decode("ascii")}
+
+
+def _compare(home, body: dict) -> dict:
+    """These cases compared on one common sample. Decisions this home blocks carry only their block."""
+    return _studied(study_comparison.compare, home, body)
 
 
 def _inspect(home, body: dict) -> dict:
@@ -230,7 +243,7 @@ def _rerun(home, body: dict) -> dict:
         raise _Refusal(400, "invalid_study_cases", _INVALID_CASES) from None
 
 
-_ACTIONS = {"export": _export, "inspect": _inspect, "verify": _verify, "rerun": _rerun}
+_ACTIONS = {"export": _export, "inspect": _inspect, "verify": _verify, "rerun": _rerun, "compare": _compare}
 
 
 def _work(action: str, home, raw: bytearray) -> JSONResponse:
@@ -327,3 +340,7 @@ def register(app: FastAPI) -> None:
     @app.post(_PATH + "rerun")
     async def study_rerun(request: Request):
         return await handle(request, "rerun")
+
+    @app.post(_PATH + "compare")
+    async def study_compare(request: Request):
+        return await handle(request, "compare")

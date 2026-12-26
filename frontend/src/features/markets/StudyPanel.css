@@ -38,6 +38,10 @@
 }
 .study-panel-steps li { display: grid; gap: var(--space-1); }
 .study-panel-differences dd + dd { margin-top: 0; }
+.study-panel-content ul { margin: 0; padding-inline-start: var(--space-5); }
+/* Each case of a comparison: on a phone the table scrolls inside the panel, and its cells wrap. */
+.study-panel-cases table { min-width: 48rem; font-size: var(--font-size-sm); }
+.market-panel.study-panel .study-panel-cases :is(th, td) { text-align: left; vertical-align: top; }
 /* A field is cleared after every choice, so its own text would read "No file chosen" beside the chosen file's name. */
 .kbot-shell .market-panel.study-panel input[type="file"] { color: transparent; }
 /* A busy button stays focusable, so it takes the disabled look and drops the shell's hover and press effects. */

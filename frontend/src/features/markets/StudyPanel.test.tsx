@@ -191,7 +191,8 @@ it("shows a study file's claims as unverified, and checks the exact text that wa
   // The panel offers no way to save, arm or run anything.
   expect(within(panel()).queryAllByRole("link")).toEqual([]);
   expect(within(panel()).getAllByRole("button").map(control => control.textContent)).toEqual(
-    ["Frozen BTC studies", "Create study file", "Inspect study file", "Verify every decision", "Replay this decision"]);
+    ["Frozen BTC studies", "Compare your cases", "Create study file", "Inspect study file", "Verify every decision",
+      "Replay this decision"]);
   // Once checked, the claims no longer say that nothing has checked them.
   expect(claimed.textContent).toContain("These are the file's own claims. Only the results below say what this home checked.");
   expect(claimed.textContent).not.toContain("nothing has checked them yet");

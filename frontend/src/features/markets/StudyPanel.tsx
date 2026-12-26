@@ -1,5 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { getCsrf } from "../../session";
+// Main's coverage floors and figures, as the forecast history panel reads them (ADRs 1206 and 1308).
+import { AGREE, EVENT_GROUPS, missed, SCORED_FORECASTS, SEED, shown as figure, signed as change, type Missed }
+  from "./HistoricalForecastPanel";
 import "./StudyPanel.css";
 
 const ROUTE = "/api/v1/prediction-study/";
@@ -7,6 +10,8 @@ const ROUTE = "/api/v1/prediction-study/";
 const FILE_LIMIT = 24 * 1024 * 1024;
 /** The only study file format the workstation writes. */
 const FORMAT = "krellbot.btc-study-transfer.v1";
+/** The only comparison format the workstation answers in (ADR 1308). */
+const COMPARISON = "krellbot.btc-study-comparison.v1";
 const MOST_CASES = 128;
 const ALTERNATIVES = ["market", "spot", "removed"] as const;
 const LABEL = { market: "Market midpoint", spot: "Spot blend", removed: "Prior without spot" } as const;
@@ -15,6 +20,7 @@ const BUSY = {
   inspect: "Reading the study file…",
   verify: "Running the whole study again on your cases…",
   rerun: "Replaying the decision on its case…",
+  compare: "Comparing your cases…",
 } as const;
 /** A decision's effect once it is compared. A blocked decision is never compared. */
 const EFFECTS = ["failed", "helped", "skipped", "too_late", "unchanged", "unknown"];
@@ -44,12 +50,32 @@ const BLOCKS = {
   forecast_withheld: "the frozen forecast split withholds this contract",
   holdout_overlap: "a holdout lock covers the spot window this decision reads",
 } as const;
+/** A block in a comparison, in words that never tell a withheld contract from a sibling in its event family. */
+const BLOCKED: Record<keyof typeof BLOCKS, string> = {
+  forecast_withheld: "the frozen forecast split withholds this contract or its event family",
+  holdout_overlap: BLOCKS.holdout_overlap,
+};
 const RUNS = { ran: "Replayed", skipped: "Skipped", blocked: "Blocked" } as const;
 /** The study's judgement of the spot blend's forecast against the prior's, on a settled outcome. */
 const JUDGED: Record<string, string> = {
   helped: "helped: a smaller squared error than the prior's",
   failed: "failed: a larger squared error than the prior's",
   unchanged: "unchanged: the same squared error as the prior's",
+};
+const CASE_KEYS = ["input_sha256", "decision_ms", "as_of_ms", "cutoff_ms", "outcome", "target_yes", "effect", "reason",
+  "alternatives"];
+const SCORED_KEYS = ["n", "brier", "paired", "unmatched", "paired_brier", "midpoint_brier", "difference", "clusters",
+  "seed", "interval", "coverage_only"];
+const COUNTS_KEYS = ["coverage_only", "n", "paired", "unmatched", "clusters", "missed"];
+/** Why a case the study did not evaluate came too late, read before anything about its outcome. */
+const TOO_LATE = ["outcome_known", "past_close_time", "past_cutoff"];
+/** The spot blend's skips that a close published after the source time can explain. */
+const LATE_CLOSES = ["no_available_close", "stale_close"];
+/** What each floor counts in the common sample. Each case in it has a midpoint, so the second is always met. */
+const COMMON_FLOORS: Record<Missed["floor"], string> = {
+  scored_forecasts: "Cases in the common sample",
+  paired_midpoints: "Cases with a market midpoint",
+  event_groups: "Cutoff groups",
 };
 
 type Action = keyof typeof BUSY;
@@ -78,6 +104,19 @@ type Verdict =
 type Inspected = { claims: Claims; text: string };
 /** A replay's answer and the decision it was asked for. */
 type Replayed = { index: number; verdict: Verdict };
+type Forecast = { probability_yes: string | null; skip: string | null };
+/** One case of a comparison. Only a case the study evaluated is bound to its contract, so only it has a cutoff. */
+type Case = {
+  input_sha256: string; decision_ms: number; as_of_ms: number; cutoff_ms: number | null; outcome: string | null;
+  target_yes: "0" | "1" | null; effect: string; reason: string | null; alternatives: Record<Mode, Forecast>;
+};
+type Counted = { decisions: number; forecasts: number; resolved: number; no_forecast: Record<string, number> };
+type Scored = { coverage_only: false; n: number; clusters: number; brier: string; midpoint_brier: string;
+  difference: string; interval: [string, string] };
+type CountsOnly = { coverage_only: true; n: number; clusters: number; missed: Missed[] };
+/** A comparison, and which of its cases are in the common sample. */
+type Comparison = { study_sha256: string; cases: Case[]; common: boolean[]; coverage: Record<Mode, Counted>;
+  scores: Record<Mode, Scored | CountsOnly> };
 
 type Check = (v: unknown) => boolean;
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -102,9 +141,9 @@ const words = (value: string) => value.replaceAll("_", " ");
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 /** To the millisecond: a study's source time and decision can be one millisecond apart. */
 const utc = (ms: number) => new Date(ms).toISOString().replace("T", " ").replace("Z", " UTC");
-/** Decisions by number: "decision 2", "decisions 1 and 3", "decisions 1, 2 and 3". */
-const decisions = (indexes: number[]) => indexes.length === 1 ? `decision ${indexes[0] + 1}`
-  : `decisions ${indexes.slice(0, -1).map(i => i + 1).join(", ")} and ${indexes[indexes.length - 1] + 1}`;
+/** Decisions by number: "decision 2", "decisions 1 and 3", "decisions 1, 2 and 3". Cases likewise. */
+const decisions = (indexes: number[], noun = "decision") => indexes.length === 1 ? `${noun} ${indexes[0] + 1}`
+  : `${noun}s ${indexes.slice(0, -1).map(i => i + 1).join(", ")} and ${indexes[indexes.length - 1] + 1}`;
 /** Equal JSON values, whatever the order of their keys. */
 const same = (a: unknown, b: unknown): boolean => Array.isArray(a) && Array.isArray(b)
   ? a.length === b.length && a.every((item, i) => same(item, b[i]))
@@ -276,6 +315,109 @@ function readVerdict(v: unknown, claims: Claims, index?: number): Verdict | null
     return sides && { status: "mismatch", difference, sides };
   }
   return shaped([]) ? { status: "mismatch", difference, sides: null } : null;
+}
+
+const forecast = keyed({ probability_yes: maybe(probability), skip: maybe(code) });
+/** A probability in whole units of 1e-18, so two compare exactly. */
+const exact = (p: string) => {
+  const [whole, part = ""] = p.split(".");
+  return BigInt(whole + part.padEnd(18, "0"));
+};
+
+/** A case the study did not evaluate: blocked, too late or unbound, with nothing but its reason. */
+function closed(c: Case) {
+  return c.outcome === null && c.target_yes === null && code(c.reason)
+    && ALTERNATIVES.every(mode => c.alternatives[mode].probability_yes === null && c.alternatives[mode].skip === c.reason)
+    && (c.effect === "blocked" ? Object.hasOwn(BLOCKS, c.reason)
+      : c.effect === "too_late" ? TOO_LATE.includes(c.reason) : c.effect === "skipped");
+}
+
+/** A case the study evaluated, with the effect the study gives the forecasts and outcome it shows. */
+function evaluated(c: Case) {
+  const { market, spot, removed } = c.alternatives;
+  // Only a settled outcome has a target. Every case has its prior, and only a missing midpoint leaves the market out.
+  if (!code(c.outcome) || (c.target_yes !== null) !== (c.outcome === "settled") || removed.probability_yes === null
+    || (market.probability_yes === null && market.skip !== "no_midpoint")) return false;
+  // A reading by the decision that shows the outcome makes the decision too late, whatever else the case shows.
+  if (c.effect === "too_late" && c.reason === "outcome_known") return true;
+  if (spot.probability_yes === null) {
+    return c.effect === "skipped" ? c.reason === spot.skip
+      : c.effect === "too_late" && c.reason === "late_publication" && LATE_CLOSES.includes(spot.skip as string);
+  }
+  if (c.target_yes === null) return c.effect === "unknown" && c.reason === c.outcome;
+  // The spot blend helped when it is nearer the outcome than the prior, failed when further and is unchanged when equal.
+  const toward = exact(spot.probability_yes) - exact(removed.probability_yes);
+  const judged = toward === 0n ? "unchanged" : (toward > 0n) === (c.target_yes === "1") ? "helped" : "failed";
+  return c.effect === judged && c.reason === null;
+}
+
+function readCase(v: unknown): v is Case {
+  if (!isObject(v) || !exactly(v, CASE_KEYS) || !hash(v.input_sha256) || !time(v.decision_ms) || !time(v.as_of_ms)
+    || !maybe(time)(v.cutoff_ms) || !maybe(code)(v.outcome) || ![null, "0", "1"].includes(v.target_yes as string | null)
+    || ![...EFFECTS, "blocked"].includes(v.effect as string) || !maybe(code)(v.reason) || !each(forecast)(v.alternatives))
+    return false;
+  const c = v as unknown as Case;
+  // Each alternative has a probability or names why it has none, never both.
+  return ALTERNATIVES.every(mode => (c.alternatives[mode].probability_yes === null) !== (c.alternatives[mode].skip === null))
+    && (c.cutoff_ms === null ? closed(c) : evaluated(c));
+}
+
+/** One alternative's score on a common sample of ``n`` cases in ``clusters`` cutoffs, as main's coverage policy gives it. */
+function readScore(s: unknown, n: number, clusters: number): Scored | CountsOnly | null {
+  // Each case in the common sample has a market midpoint, so each is paired with it.
+  if (!isObject(s) || s.n !== n || s.paired !== n || s.unmatched !== 0 || s.clusters !== clusters) return null;
+  const floors = missed(n, n, clusters);
+  // Below a floor the workstation gives the counts and each floor missed, and nothing it could score.
+  if (floors.length) {
+    return exactly(s, COUNTS_KEYS) && s.coverage_only === true && same(s.missed, floors)
+      ? { coverage_only: true, n, clusters, missed: floors } : null;
+  }
+  const { brier, paired_brier, midpoint_brier, difference, interval } = s;
+  const unit = (x: unknown): x is string => signed(x) && Number(x) >= 0 && Number(x) <= 1;
+  const gap = (x: unknown): x is string => signed(x) && Number(x) >= -1 && Number(x) <= 1;
+  // Every case is paired, so the Brier on the pairs is the Brier, and the difference is the midpoint's less it.
+  if (!exactly(s, SCORED_KEYS) || s.coverage_only !== false || s.seed !== SEED || !unit(brier) || paired_brier !== brier
+    || !unit(midpoint_brier) || !gap(difference)
+    || !(Math.abs(Number(difference) - (Number(midpoint_brier) - Number(brier))) <= AGREE) || !Array.isArray(interval)
+    || interval.length !== 2 || !interval.every(gap) || Number(interval[0]) > Number(interval[1])) return null;
+  return { coverage_only: false, n, clusters, brier, midpoint_brier, difference, interval: [interval[0], interval[1]] };
+}
+
+/** A comparison, or null when any part of it is unreadable or contradicts another part or the floors. */
+function readComparison(v: unknown): Comparison | null {
+  if (!isObject(v) || !exactly(v, ["format", "study_sha256", "decisions", "coverage", "common"]) || v.format !== COMPARISON
+    || !hash(v.study_sha256) || !Array.isArray(v.decisions) || v.decisions.length < 1 || v.decisions.length > MOST_CASES
+    || !v.decisions.every(readCase) || !isObject(v.coverage) || !exactly(v.coverage, ALTERNATIVES) || !isObject(v.common)
+    || !exactly(v.common, ALTERNATIVES)) return null;
+  const cases: Case[] = v.decisions;
+  if (new Set(cases.map(c => c.input_sha256)).size !== cases.length) return null;
+  // The common sample: each case judged on a settled outcome, in time, that all three alternatives forecast.
+  const common = cases.map(c => Object.hasOwn(JUDGED, c.effect)
+    && ALTERNATIVES.every(mode => c.alternatives[mode].probability_yes !== null));
+  const n = common.filter(Boolean).length;
+  const clusters = new Set(cases.filter((_, i) => common[i]).map(c => c.cutoff_ms)).size;
+  const coverage = {} as Record<Mode, Counted>;
+  const scores = {} as Record<Mode, Scored | CountsOnly>;
+  for (const mode of ALTERNATIVES) {
+    // The study's counts for the alternative, which its cases give.
+    const has = cases.filter(c => c.alternatives[mode].probability_yes !== null);
+    const no_forecast: Record<string, number> = {};
+    for (const c of cases) {
+      const skip = c.alternatives[mode].skip;
+      if (skip !== null) no_forecast[skip] = (no_forecast[skip] ?? 0) + 1;
+    }
+    coverage[mode] = { decisions: cases.length, forecasts: has.length,
+      resolved: has.filter(c => c.target_yes !== null).length, no_forecast };
+    const score = readScore(v.common[mode], n, clusters);
+    if (!same(coverage[mode], v.coverage[mode]) || !score) return null;
+    scores[mode] = score;
+  }
+  // The market alternative is the midpoint itself, which every alternative is paired with on the same cases.
+  const market = scores.market;
+  if (!market.coverage_only && (market.difference !== "0" || !same(market.interval, ["0", "0"])
+    || ALTERNATIVES.some(mode => { const s = scores[mode]; return s.coverage_only || s.midpoint_brier !== market.brier; })))
+    return null;
+  return { study_sha256: v.study_sha256, cases, common, coverage, scores };
 }
 
 /** The workstation refused. `code` is its reason. The loopback session checks send none. */
@@ -562,6 +704,82 @@ function Outcome({ verdict, claims, replay, heading }:
   </Result>;
 }
 
+/** An alternative's counts over every case: forecasts, those settled YES or NO, and why the rest have none. */
+function counted(c: Counted) {
+  const none = Object.keys(c.no_forecast).sort().map(skip => `${words(skip)} ${c.no_forecast[skip]}`).join(", ");
+  return `${plural(c.forecasts, "forecast")} · ${c.resolved} settled YES or NO` + (none && ` · no forecast: ${none}`);
+}
+
+/** What a case shows in a comparison. A case the study did not evaluate shows only why. */
+function CaseRow({ value: c, index, common }: { value: Case; index: number; common: boolean }) {
+  const effect = c.effect === "blocked" ? `Blocked · ${BLOCKED[c.reason as keyof typeof BLOCKS]}`
+    : JUDGED[c.effect] ?? `${words(c.effect)} · ${words(c.reason ?? "")}`;
+  return <tr>
+    <th scope="row">Case {index + 1}</th>
+    <td>{c.cutoff_ms === null ? "—" : utc(c.cutoff_ms)}</td>
+    <td>{c.outcome === null ? "—"
+      : words(c.outcome) + (c.target_yes === null ? "" : ` · YES ${c.target_yes === "1" ? "won" : "lost"}`)}</td>
+    {ALTERNATIVES.map(mode => {
+      const { probability_yes, skip } = c.alternatives[mode];
+      return <td key={mode}>{c.cutoff_ms === null ? "—" : probability_yes ?? `No forecast · ${words(skip ?? "")}`}</td>;
+    })}
+    <td>{effect}</td>
+    <td>{common ? "Yes" : "No"}</td>
+  </tr>;
+}
+
+/** The market midpoint's Brier less an alternative's on the common sample, and the 95% interval of that difference. */
+const against = (label: string, s: Scored): [string, ReactNode] => [`Midpoint minus ${label}`,
+  `${change(s.difference)} · 95% interval ${change(s.interval[0])} to ${change(s.interval[1])}`];
+
+/** Your cases compared: each case, each alternative's counts and, only above every floor, the common scores. */
+function Compared({ comparison, heading }: { comparison: Comparison; heading: RefObject<HTMLHeadingElement | null> }) {
+  const { cases, common, coverage, scores } = comparison;
+  const { market, spot, removed } = scores;
+  const blocked = cases.flatMap((c, i) => c.effect === "blocked" ? [i] : []);
+  return <Result title={`Your cases compared · ${plural(cases.length, "case")}`} heading={heading}>
+    <Facts items={[
+      ["Cases", cases.length],
+      ["Blocked in this home", blocked.length ? decisions(blocked, "case") : "None"],
+      ["Common sample", `${plural(market.n, "case")} · ${plural(market.clusters, "cutoff group")}`],
+      ["Study SHA-256", <code>{comparison.study_sha256}</code>],
+    ]} />
+    <p className="market-caution">You chose these cases, so nothing here keeps them from favoring one forecast. This is
+      research on recorded data, not market performance or a reason to trade. No replay, fill, order or balance is
+      shown, and nothing is saved or armed.</p>
+    {market.coverage_only ? <>
+      <p className="market-caution">{market.n === 0 ? "None of these cases is in the common sample, so nothing is scored."
+        : "Counts only: the common sample is below the coverage floors, so the workstation gives no score."}</p>
+      <ul>{market.missed.map(m => <li key={m.floor}>{COMMON_FLOORS[m.floor]}: needs {m.required}, {m.short} short</li>)}</ul>
+      <p className="market-note">The common sample holds the cases judged on a settled outcome, in time, that all three
+        alternatives forecast. Scores need {SCORED_FORECASTS} of them across {EVENT_GROUPS} cutoff groups.</p>
+    </> : !spot.coverage_only && !removed.coverage_only && <>
+      <Facts items={[
+        ["Market midpoint Brier", figure(market.brier)],
+        ["Spot blend Brier", figure(spot.brier)],
+        ["Prior without spot Brier", figure(removed.brier)],
+        against("spot blend", spot),
+        against("prior without spot", removed),
+      ]} />
+      <p className="market-note">Brier is the mean squared probability error, so lower is better. Midpoint minus an
+        alternative is the market midpoint's Brier less the alternative's, on the same cases, and its 95% interval
+        resamples whole cutoff groups. These figures describe the cases you chose and nothing more.</p>
+    </>}
+    <h4>Forecasts of each alternative</h4>
+    <Facts items={ALTERNATIVES.map((mode): [string, ReactNode] => [LABEL[mode], counted(coverage[mode])])} />
+    <div className="market-table study-panel-cases" tabIndex={0} role="region" aria-label="Each case">
+      <table>
+        <caption>Each case, in the order of your cases file</caption>
+        <thead><tr>
+          {["Case", "Cutoff", "Outcome", ...ALTERNATIVES.map(mode => LABEL[mode]), "Spot blend against the prior",
+            "In the common sample"].map(column => <th key={column} scope="col">{column}</th>)}
+        </tr></thead>
+        <tbody>{cases.map((c, i) => <CaseRow key={c.input_sha256} value={c} index={i} common={common[i]} />)}</tbody>
+      </table>
+    </div>
+  </Result>;
+}
+
 /** A problem to show. Each one gets its own id, so the same words a second time are a new alert. */
 type Problem = { text: string; id: number };
 
@@ -584,6 +802,7 @@ function disputed(verdict: Verdict): number | null {
 function Study() {
   const [cases, setCases] = useState<File>();
   const [created, setCreated] = useState<Created>();
+  const [compared, setCompared] = useState<Comparison>();
   const [study, setStudy] = useState<File>();
   const [inspected, setInspected] = useState<Inspected>();
   const [checked, setChecked] = useState<Verdict>();
@@ -594,6 +813,7 @@ function Study() {
   const body = useRef<HTMLDivElement>(null);
   const problemRef = useRef<HTMLParagraphElement>(null);
   const createdHeading = useRef<HTMLHeadingElement>(null);
+  const comparedHeading = useRef<HTMLHeadingElement>(null);
   const claimsHeading = useRef<HTMLHeadingElement>(null);
   const checkedHeading = useRef<HTMLHeadingElement>(null);
   const replayedHeading = useRef<HTMLHeadingElement>(null);
@@ -642,6 +862,7 @@ function Study() {
     // Other cases make each answer about the cases stale. The study file's claims stay.
     stop();
     setCreated(undefined);
+    setCompared(undefined);
     setChecked(undefined);
     setReplayed(undefined);
     setCases(chosen(next, "cases"));
@@ -694,6 +915,18 @@ function Study() {
       if (!answer) throw new Mismatch();
       focusNext.current = createdHeading;
       setCreated(answer);
+    });
+  }
+
+  function compare() {
+    const file = cases;
+    if (!file) return;
+    void run("compare", async signal => {
+      setCompared(undefined);
+      const answer = readComparison(await send("compare", { cases: await read(file, signal) }, signal));
+      if (!answer) throw new Mismatch();
+      focusNext.current = comparedHeading;
+      setCompared(answer);
     });
   }
 
@@ -772,7 +1005,12 @@ function Study() {
       <p className="market-note" id={casesNote}>A JSON list of 1 to 128 BTC study cases of at most 24 MiB, one per
         contract, each with exactly <code>recording</code>, <code>mapping</code>, <code>spot</code>, <code>pack</code>,{" "}
         <code>decision_ms</code> and <code>as_of_ms</code>. Each request sends it, and the workstation keeps none of it.</p>
+      <p className="market-note">Compare your cases runs the study on them in this home and shows, for each case, its
+        cutoff, outcome, the three forecasts and why any is missing. Scores appear only once {SCORED_FORECASTS} cases
+        that settled in time have all three forecasts, across {EVENT_GROUPS} cutoffs.</p>
+      <button type="button" disabled={!cases} aria-disabled={waiting} onClick={compare}>Compare your cases</button>
     </div>
+    {compared && <Compared comparison={compared} heading={comparedHeading} />}
     <div className="study-panel-step">
       <h3>2 · Make a study file</h3>
       <p className="market-note">Runs the study on your cases in this home. A decision this home blocks goes into the
