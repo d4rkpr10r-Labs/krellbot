@@ -43,6 +43,12 @@ The caps:
     (15 minutes) of wall time for the whole walk-forward, checked before
     each trial and before each out-of-sample run; a run already started
     finishes, because a backtest is never cut short.
+  * The opt-in ``expanded_v1`` profile (``EXPANDED_PROFILE``, ADR 0710)
+    raises only the first two caps: ``EXPANDED_FOLDS`` (16) folds and
+    ``EXPANDED_TRIALS`` (256) trials a fold. The pack still declares at most
+    64 variants, so the extra trials come from cost scenarios. Selection,
+    the time limit, the windows and the holdout rules stay the same. A
+    request without ``profile`` reads and writes exactly as before.
 
 The locked holdout (M29.6): no fold may touch it. A request whose fold
 windows overlap the strategy's lock, or the holdout bounds it declares, is
@@ -76,7 +82,9 @@ fold, ids ``f01-t01``, ``f01-t02``, ... (``DuplicateTrial`` refuses a
 repeat). ``walk-forward.json`` holds the plan and, per fold, its windows, its
 in-sample sweep as an M29.9 results document, the trial it chose, its
 out-of-sample run and the gap. Both are rewritten whole, the ledger first, as
-each trial and each out-of-sample run ends.
+each trial and each out-of-sample run ends. An ``expanded_v1`` fold writes one
+small progress file after each trial instead, and both in full at each fold
+boundary (``krellbot.api.fold_progress``).
 
 Arithmetic, in ``Decimal`` under M29.3's fixed 28-digit context
 (``backtest.metrics.RISK_CONTEXT``), from each receipt metric's shortest
@@ -135,6 +143,8 @@ WALK_FORWARD_SCHEMA_VERSION = "1"
 
 # The fold cap: a batch's window cap, so a walk-forward is no wider than a batch.
 MAX_WALK_FORWARD_FOLDS = MAX_BATCH_MEMBERS
+# The opt-in profile (ADR 0710): more folds and more trials a fold, nothing else.
+EXPANDED_PROFILE = "expanded_v1"
 EXPANDED_FOLDS = 16
 EXPANDED_TRIALS = 256
 # A fold's in-sample or out-of-sample length, in bars.
@@ -220,6 +230,7 @@ _SETUP_CODES = frozenset(
         "invalid_pack",
         "legacy_pack_not_runnable",
         "not_found",
+        "revision_changed",
         "pack_has_no_market",
         "pack_has_several_markets",
         "invalid_dataset",
@@ -298,8 +309,8 @@ def walk_forward_request_refusal(payload: Any) -> dict | None:
 
     if not isinstance(payload, dict):
         return _refusal(WALK_FORWARD_STRATEGY_MESSAGE)
-    if "profile" in payload and payload["profile"] != "expanded_v1":
-        return _refusal("The only optional walk-forward profile is expanded_v1.")
+    if "profile" in payload and payload["profile"] != EXPANDED_PROFILE:
+        return _refusal(f"The only optional walk-forward profile is {EXPANDED_PROFILE}.")
     if payload.get("pin_id") is not None:
         return _refusal(WALK_FORWARD_PIN_MESSAGE)
     if payload.get("confirmation") is True:
@@ -327,7 +338,7 @@ def walk_forward_size_refusal(pack: Any, payload: dict) -> dict | None:
         return None
     scenarios = len(cost_scenarios(payload))
     per_fold = grid * scenarios
-    limit = EXPANDED_TRIALS if payload.get("profile") == "expanded_v1" else MAX_SWEEP_TRIALS
+    limit = EXPANDED_TRIALS if payload.get("profile") == EXPANDED_PROFILE else MAX_SWEEP_TRIALS
     if per_fold <= limit:
         return None
     return _refusal(
@@ -659,7 +670,7 @@ def new_walk_forward_document(
             }
         )
     return {
-        **({"profile": "expanded_v1"} if plan.limit == EXPANDED_FOLDS else {}),
+        **({"profile": EXPANDED_PROFILE} if payload.get("profile") == EXPANDED_PROFILE else {}),
         "schema_version": WALK_FORWARD_SCHEMA_VERSION,
         "job_id": job_id,
         "basis": WALK_FORWARD_BASIS,
@@ -873,6 +884,9 @@ __all__ = [
     "CODE_WALK_FORWARD_TOO_LARGE",
     "CODE_WALK_FORWARD_TOO_MANY_FOLDS",
     "CODE_WALK_FORWARD_TOO_SHORT",
+    "EXPANDED_FOLDS",
+    "EXPANDED_PROFILE",
+    "EXPANDED_TRIALS",
     "GAP_METRICS",
     "GUARD_TRIAL_MESSAGE",
     "MAX_FOLD_BARS",

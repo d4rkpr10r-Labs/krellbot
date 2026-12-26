@@ -137,36 +137,6 @@ function text(detail: HTMLElement, testId: string): string {
   return (within(detail).getByTestId(testId).textContent ?? "").trim();
 }
 
-it("compares only the selected opening leg against recorded depth on demand", async () => {
-  const request = vi.fn(async (_url: string) => Response.json({
-    status:"partial", venue:"kraken", pair:"SUIUSD", base:"SUI", quote:"USD", bar_ts:9000,
-    sequence:4, age_ms:700, fee_bps:10, fee:"0.2005", filled:"2", remaining:"86.12345678", unused:"0",
-    original:FILLS.fills["9000"][0], other_legs:1, study_sha256:"d".repeat(64),
-    book_sha256:"b".repeat(64), receipt_sha256:"c".repeat(64), run_id:"a".repeat(64),
-  }));
-  vi.stubGlobal("fetch", request);
-  const detail = await decisionFor(makeClient(), 9000);
-  expect(request).not.toHaveBeenCalled();
-  fireEvent.click(within(detail).getByRole("button",{name:"Check recorded depth"}));
-  expect((await within(detail).findByText(/2 SUI filled/)).textContent).toContain("86.12345678 SUI unfilled");
-  expect(detail.textContent).toContain("0.2005 USD");
-  expect(detail.textContent).toContain("700 ms");
-  expect(detail.textContent).toContain("stop");
-  expect(request.mock.calls[0][0]).toBe("/api/v1/jobs/job-fills/recorded-depth/9000");
-  fireEvent.click(within(screen.getByTestId("research-trace-scroll")).getByRole("button",{name:"1000"}));
-  expect(screen.queryByText(/2 SUI filled/)).toBeNull();
-});
-
-it("does not print invented depth when the response has no market, quantity or fee fields", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
-    status:"filled", bar_ts:4000, age_ms:0, original:FILLS.fills["4000"][0],
-    study_sha256:"d".repeat(64), book_sha256:"b".repeat(64), receipt_sha256:"c".repeat(64), run_id:"a".repeat(64),
-  })));
-  const detail = await decisionFor(makeClient(), 4000);
-  fireEvent.click(within(detail).getByRole("button",{name:"Check recorded depth"}));
-  expect((await within(detail).findByText(/Depth unknown/)).textContent).toContain("matching fill");
-});
-
 // The J4.1 journey reads the detail's text with this pattern.
 const J4_DECISION = /(?:decision|action|target)\s*:?\s*(?:enter|exit|hold|stay flat)/i;
 
@@ -401,4 +371,14 @@ describe("research http client fills read", () => {
     );
     expect(await createHttpClient().getFills!("job-1")).toBeNull();
   });
+});
+
+it("keeps a protected flat signal out of the simulated buys", async () => {
+  const trace = TRACE.map((row) => row.bar_ts === 8000
+    ? { ...row, protections: { version: 1, status: "locked", reason: "stoploss_guard" } }
+    : row);
+  const client = makeClient({ getResult: vi.fn().mockResolvedValue({ ...STORED, trace }) });
+  const detail = await decisionFor(client, 8000);
+  expect(text(detail, "research-bar-decision")).toBe("Decision: stay flat");
+  expect(text(detail, "research-bar-decision-note")).toMatch(/stop.loss guard/i);
 });

@@ -188,6 +188,14 @@ def test_checkout_start_route_uses_injected_fake_processor(tmp_path: Path) -> No
     app.state.krellbot.checkout_transport = checkout_app.FakePaymentTransport(outcome="paid")
 
     headers = _session_headers(app)
+    status, _, body, _ = _post_json(app, "/api/v1/checkout/start", {"subscription": True}, headers=headers)
+    assert status == 200
+    pending = json.loads(body)
+    assert pending["status"] == "pending"
+    assert pending["url"] == "https://checkout.stripe.com/c/pay/" + pending["session_id"]
+    assert not checkout_app.has_entitlement(home, "paid-launch-dca")
+
+    # The legacy fake can still exercise payment completion separately.
     body_bytes = json.dumps({"sku": "paid-launch-dca"}).encode("utf-8")
     status, _h, body, _c = asgi_call(
         app,

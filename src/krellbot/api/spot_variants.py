@@ -10,17 +10,29 @@ from functools import partial
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from krellbot.application import spot_depth
-from krellbot.application.intrabar_detail import NUMBER, inspect_bar
+from krellbot.application import market_maker, spot_depth
+from krellbot.application.intrabar_detail import LEVEL, NUMBER, inspect_bar
 from krellbot.application.paper_replay_compare import REPLAY_VENUES, project_replay_compare
-from krellbot.application.spot_capture import PROVIDERS, SpotCaptureService
+from krellbot.application.spot_capture import (
+    PROVIDERS,
+    SpotCaptureService,
+    WatchlistBusy,
+    WatchlistFull,
+    WatchlistUnavailable,
+    WatchlistUnreadable,
+)
 from krellbot.application.spot_variants import bar_sensitivity, stop_variant
 from krellbot.backtest.engine import STOP_MODELS
 from krellbot.data import spot_books
+from krellbot.predictions.public_http import PredictionReadError
+
+# A bar time as the trace and the fills record give it: whole milliseconds, at most 15 digits.
+_BAR_TS = re.compile(r"0|[1-9][0-9]{0,14}")
 
 
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _PAPER_FILLS_PAIR, _gate_get, _gate_state_change
+    from krellbot.api.jobs import JOB_ERROR_NOT_FOUND
 
     headers = {"Cache-Control": "no-store"}
 
@@ -30,12 +42,12 @@ def register(app: FastAPI) -> None:
         denied = _gate_state_change(request, state)
         if denied is not None:
             return denied
-        invalid = JSONResponse({"code": "invalid_depth_scenario"}, status_code=400, headers=headers)
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > 2048:
-                return invalid
+                return JSONResponse({"code": "depth_request_too_large"}, status_code=413, headers=headers)
             raw.extend(chunk)
+        invalid = JSONResponse({"code": "invalid_depth_scenario"}, status_code=400, headers=headers)
         try:
             data = json.loads(raw, object_pairs_hook=_unique)
             if (
@@ -59,8 +71,32 @@ def register(app: FastAPI) -> None:
         try:
             body = await asyncio.to_thread(spot_depth.simulate, state.home, **data)
             return JSONResponse(body, headers=headers)
-        except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
+        except (ValueError, ArithmeticError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
             return JSONResponse({"code": "recorded_depth_unavailable"}, status_code=409, headers=headers)
+
+    @app.post("/api/v1/paper/maker-replay")
+    async def maker_replay(request: Request):
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 4096:
+                return JSONResponse({"code": "maker_request_too_large"}, status_code=413, headers=headers)
+            raw.extend(chunk)
+        try:
+            plan = json.loads(raw, object_pairs_hook=_unique)
+            if request.query_params or request.headers.get("content-type", "").split(";")[0] != "application/json":
+                raise ValueError
+            market_maker.validate(plan)
+        except (ValueError, TypeError, RecursionError):
+            return JSONResponse({"code": "invalid_maker_scenario"}, status_code=400, headers=headers)
+        try:
+            body = await asyncio.to_thread(market_maker.simulate, state.home, plan)
+            return JSONResponse(body, headers=headers)
+        except (ValueError, ArithmeticError, LookupError, OSError, TypeError, sqlite3.Error, RecursionError):
+            return JSONResponse({"code": "maker_books_unavailable"}, status_code=409, headers=headers)
 
     @app.get("/api/v1/paper/spot-books")
     @app.post("/api/v1/paper/spot-books")
@@ -84,6 +120,8 @@ def register(app: FastAPI) -> None:
                     return invalid
             elif len(q.multi_items()) == 1 and action == "capture":
                 report = await asyncio.to_thread(service.run_once, dict.fromkeys(PROVIDERS, 2))
+            elif len(q.multi_items()) == 1 and action == "reset":
+                await asyncio.to_thread(service.start_new_list)
             elif len(q.multi_items()) == 3 and action in ("watch", "unwatch"):
                 venue, pair = q.get("venue", ""), q.get("pair", "")
                 if not spot_books.supported(venue, pair):
@@ -95,25 +133,64 @@ def register(app: FastAPI) -> None:
             if report is not None:
                 body["pass"] = report
             return JSONResponse(body, headers=headers)
+        except PredictionReadError as exc:
+            return JSONResponse({"code": exc.code}, status_code=exc.status, headers=headers)
+        except (WatchlistUnreadable, WatchlistUnavailable, WatchlistFull, WatchlistBusy) as exc:
+            code = {
+                WatchlistUnreadable: "unreadable",
+                WatchlistUnavailable: "unavailable",
+                WatchlistFull: "full",
+                WatchlistBusy: "busy",
+            }[type(exc)]
+            return JSONResponse({"code": "spot_watchlist_" + code}, status_code=409, headers=headers)
         except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
             return JSONResponse({"code": "spot_capture_unavailable"}, status_code=409, headers=headers)
 
-    @app.get("/api/v1/jobs/{job_id}/recorded-depth/{stamp}")
-    def research_depth(request: Request, job_id: str, stamp: str):
-        from krellbot.application.research_depth import compare
+    @app.get("/api/v1/jobs/{job_id}/recorded-depth/{bar_ts}")
+    async def recorded_depth(request: Request, job_id: str, bar_ts: str):
+        """One Research bar's opening fill beside the book recorded at its open (ADR 0715).
+
+        Same session gate as the result route (``_gate_get``); read-only, and it places no order. The bar
+        time is checked before anything is read, and the reads run in a worker thread. A bar whose fill
+        cannot be compared is 409 ``depth_comparison_unavailable`` with its ``reason``; an answer whose
+        outcome is unknown says why. Every answer past the gate is ``no-store`` and names no path.
+        """
+        from krellbot.application import research_depth
 
         state = request.app.state.krellbot
         denied = _gate_get(request, state)
         if denied is not None:
             return denied
-        if request.query_params or not re.fullmatch(r"0|[1-9][0-9]{0,15}", stamp):
-            return JSONResponse({"code": "invalid_depth_request"}, status_code=400, headers=headers)
+        if request.query_params or not _BAR_TS.fullmatch(bar_ts):
+            invalid = {"code": "invalid_depth_request", "message": "Ask for one bar by its time in milliseconds."}
+            return JSONResponse(invalid, status_code=400, headers=headers)
+        if state.jobs.get(job_id) is None:
+            missing = {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"}
+            return JSONResponse(missing, status_code=404, headers=headers)
         try:
-            source = state.jobs.depth_source(job_id, int(stamp))
-            report = compare(state.home, int(stamp), *source)
-            return JSONResponse(report, headers=headers)
-        except (KeyError, TypeError, ValueError, OSError, ArithmeticError, RecursionError, sqlite3.Error):
-            return JSONResponse({"code": "depth_comparison_unavailable"}, status_code=409, headers=headers)
+            report, reason = await asyncio.to_thread(
+                research_depth.compare, state.home, state.jobs, job_id, int(bar_ts)
+            )
+        except (
+            ValueError,
+            ArithmeticError,
+            LookupError,
+            AttributeError,
+            OSError,
+            TypeError,
+            sqlite3.Error,
+            RecursionError,
+        ):
+            report, reason = None, research_depth.UNREADABLE
+        if report is None:
+            refusal = {
+                "schema_version": research_depth.SCHEMA_VERSION,
+                "code": "depth_comparison_unavailable",
+                "reason": reason,
+                "message": "This bar's fill cannot be compared with recorded depth.",
+            }
+            return JSONResponse(refusal, status_code=409, headers=headers)
+        return JSONResponse(report, headers=headers)
 
     @app.get("/api/v1/paper/spot-book")
     def preview(request: Request):
@@ -151,7 +228,7 @@ def register(app: FastAPI) -> None:
                 or data["venue"] not in REPLAY_VENUES
                 or not _PAPER_FILLS_PAIR.fullmatch(data["pair"])
                 or data["stop_model"] not in STOP_MODELS
-                or not all(NUMBER.fullmatch(data[k]) for k in ("stop", "take_profit"))
+                or not all(LEVEL.fullmatch(data[k]) for k in ("stop", "take_profit"))
                 or not 0 < Decimal(data["stop"]) < Decimal(data["take_profit"])
             ):
                 raise ValueError
@@ -175,8 +252,11 @@ def register(app: FastAPI) -> None:
             return denied
         q = request.query_params
         venue, pair, model = q.get("venue", ""), q.get("pair", ""), q.get("stop_model", "")
+        # A stop replay may also report one compared bar, named by the time its candle opened.
+        selected = q.get("selected_ms")
         if (
-            len(q.multi_items()) != 3
+            len(q.multi_items()) != (4 if selected is not None else 3)
+            or (selected is not None and (calculation is not stop_variant or not re.fullmatch("[0-9]{1,16}", selected)))
             or venue not in REPLAY_VENUES
             or not _PAPER_FILLS_PAIR.fullmatch(pair)
             or model not in STOP_MODELS
@@ -186,6 +266,8 @@ def register(app: FastAPI) -> None:
                 status_code=400,
                 headers=headers,
             )
+        if selected is not None:
+            calculation = partial(calculation, selected_ms=int(selected))
         return project(state, venue, pair, partial(calculation, stop_model=model))
 
     def project(state, venue: str, pair: str, calculation):

@@ -1,32 +1,54 @@
-# 0715. Check a simulated opening fill against a historical book
+# 0715. Check a Research fill against the book recorded at its bar's open
+
+## Context
+
+A single Research backtest fills at the next bar's open with candle
+slippage, and says nothing about the size a book could take then. The
+workstation records Kraken and Coinbase books every 15 seconds. An earlier
+draft of this check bound each new job's fills to its receipt in a new
+file, so jobs saved before it could never be checked, and a failed write
+made a job uncheckable for good.
 
 ## Decision
 
-A research bar describes a next-open order and gives no evidence of
-available size. Compare only its first opening leg, with the exact quantity
-and fee setting the backtest used. A stop inside that candle has no proven
-event time. Exclude it even if the same bar contains both legs.
+`GET /api/v1/jobs/{job_id}/recorded-depth/{bar_ts}` takes the session gate
+of the other job reads, refuses any query and any bar time that is not 1
+to 15 digits before it reads anything, answers an unknown job 404, and
+does its reading off the event loop. Every answer past the gate is
+`no-store`. It writes nothing.
 
-Use the last workstation observation at or before the bar open for that
-exact venue and symbol. Read the archive by timestamp to include older
-runs beyond the recent observations list. The maximum age is the 15 s
-watch interval. A known gap, missing row or excess age yields unknown.
-Never look ahead, fill across a gap or substitute a nearby symbol.
-The recorded opposing price ladder replaces fixed slippage. Include
-unfilled order quantity and unused opposing volume separately.
+It reads only the job's saved records, checked as the exact window export
+checks them: the run ID recomputes, the receipt has the recorded digest
+and states the run's inputs (as in the revision comparison, an older
+receipt need not state every one), and the trace has exactly one row at
+the bar's time. The fills record, read bounded and never through a link,
+must name the job and hold every leg the costs record counted for that
+receipt, as the paper comparison requires. A confirmation run is refused,
+as the window export and the revision comparison refuse one, and so is a
+bar inside the run's declared holdout, ends included, as the paper
+comparison never shows one. Altered amounts that keep the leg count are
+not detected, as elsewhere.
 
-Bind the original fills file and the canonical receipt digest together
-using SHA-256 in a separate local file created with a new job. The API
-also checks the run's model declaration. The comparison's digest covers
-the run, source fill, book, ordered matches and cash and quantity changes.
-These hashes detect inconsistent records. They cannot establish real
-execution, authenticate the author or protect a rewritten workstation.
+It walks the first leg on the bar with its exact quantity and the run's
+fee rate. A stop leg's time inside the bar is unknown, so a stop first on
+the bar reads unknown, and a stop later on it is left out. The book is the
+row stamped last at or before the open, on exactly `spot-{venue}` and the
+pair, at most 15 seconds old (one recording interval). The 64 recordings
+on each side of it must follow one another in time, and the rows stamped
+just before it and just after the open must be its neighbours in
+sequence. Otherwise the clock stepped near the open, or two rows share a
+time, and the outcome is unknown. A step further away, or a clock wrong
+without a step, cannot be seen. A bookless row at the open is a gap, and
+an older book never stands in. The archive must be a regular file, so a
+link, folder or pipe reads unknown without being opened.
 
 ## Consequences and reversal
 
-This is one isolated order. Partial fills do not rewrite the remainder of
-the strategy's historical ledger. No prices, volumes or trades come from
-an external provider during comparison. Missing files leave old jobs
-readable with no new estimate. Remove the comparison route and opt-in
-control to reverse the addition. The existing stored results and fill
-formats are unchanged.
+The result is one isolated order against one recorded book, with no
+wallet, and never evidence of a real fill. Partial fills never change the
+backtest, its balances or later decisions. No new file is stored, so
+nothing needs backing up, migrating or removing with a job, and older
+results are checked as they are. Runs from before M31.7 keep no costs
+record and are refused. The holdout lock store is not read: like the
+trace and the paper comparison's bars, this reading follows the run's own
+declared holdout. Removing the route and the panel reverses the change.
