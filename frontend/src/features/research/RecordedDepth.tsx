@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { formatMarket } from "../../components/format/marketName";
+import { CarriedDepthFill } from "../paper/DepthFill";
 import { units } from "./BarAndFills";
 import { RECORDED_DEPTH_MAX_AGE_MS, type FillLeg, type RecordedDepth as Depth, type RecordedDepthRead } from "./client";
 import "./RecordedDepth.signal.css";
@@ -309,6 +310,8 @@ export function RecordedDepth({ jobId, barTs, leg, receipt, read }: RecordedDept
       <p className="kbot-research__recorded-depth-status" role="status" data-testid="research-recorded-depth-status">
         {status}
       </p>
+      {/* A compared check can be carried into the depth, delay and queue study (M-04b, ADR 0717). */}
+      <CarriedDepthFill key={asked} latest={depth} busy={busy} />
     </section>
   );
 }
