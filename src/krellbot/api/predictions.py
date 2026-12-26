@@ -93,6 +93,9 @@ _PUBLIC_MESSAGES = (
     "Another capture pass is still running.",
     "The local capture archive could not be read or written.",
     "The local forecast records could not be read.",
+    "The local forecast records could not be read or written.",
+    "Check the contract, the counts, the source and both times.",
+    "The estimate changed after review. Review it again.",
     "The local store is busy. Try again shortly.",
     "The saved event family limits could not be read. Restore them before freezing a split.",
     "The local capture archive could not be read. Repair or move it before freezing a split.",
@@ -792,6 +795,51 @@ def register(app: FastAPI) -> None:
             return _error(exc)
         except ValueError:
             return _error(PredictionReadError(400, "invalid_forecast", "Invalid forecast declaration."))
+
+    @app.post("/api/v1/prediction-forecasts/estimate")
+    async def estimate_forecast(request: Request):
+        """Preview a forecast worked out locally from typed counts, or declare the one that was reviewed.
+
+        It reads no provider. A preview writes nothing. A confirmation is declared through the registry.
+        """
+        from krellbot.application.forecast_estimate import EstimateChanged, estimate
+        from krellbot.application.forecasts import ForecastRegistry
+        from krellbot.storage.database import StoreBusy, StoreError
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 8192)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            data = await run_in_threadpool(estimate, ForecastRegistry(state.home), body)
+            return JSONResponse(data, headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except EstimateChanged:
+            return _error(
+                PredictionReadError(409, "estimate_changed", "The estimate changed after review. Review it again.")
+            )
+        except StoreBusy:
+            # Another writer holds the store. Nothing was registered, so it can be retried.
+            return _error(
+                PredictionReadError(409, "forecasts_busy", "The local store is busy. Try again shortly.", retry_after=1)
+            )
+        except (StoreError, OSError):
+            # The transaction rolled back, so nothing was registered.
+            return _error(
+                PredictionReadError(
+                    503, "forecasts_unavailable", "The local forecast records could not be read or written."
+                )
+            )
+        except ValueError:
+            return _error(
+                PredictionReadError(
+                    400, "invalid_estimate", "Check the contract, the counts, the source and both times."
+                )
+            )
 
     @app.post("/api/v1/prediction-forecasts/observe")
     async def observe_forecast(request: Request):
