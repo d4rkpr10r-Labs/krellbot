@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from itertools import permutations
 from pathlib import Path
@@ -141,6 +142,23 @@ def confirm(question):
             return answer == "yes"
 
 
+def clear_screen():
+    """Wipe the terminal and its scrollback once a task is graded, so no grade shows above the next task.
+
+    Grades stay visible while they are typed, so the moderator can still see and correct each answer
+    before Enter. Piped or redirected sessions print exactly what they always did.
+    """
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    sys.stdout.flush()
+    if os.name == "nt":
+        if os.system("cls") != 0:
+            print("The screen was not cleared. Clear it before the next task.", flush=True)
+    else:
+        # Home, erase the screen, then erase the scrollback (some terminals keep an erased screen there).
+        print("\x1b[H\x1b[2J\x1b[3J", end="", flush=True)
+
+
 def attempt(path):
     input(f"\n{start(path)}\nPress Enter to show the task and start the timer. ")
     began = clock()
@@ -148,12 +166,14 @@ def attempt(path):
     input("Press Enter at the first final answer or give-up, or at 5 minutes. ")
     elapsed_ms = max(1, (clock() - began + 999_999) // 1_000_000)
     on_time = confirm("Did the timer stop at that moment, not early by mistake?")
-    return {
+    graded = {
         "path": path,
         "elapsed_ms": elapsed_ms if on_time else None,
         "unaided": confirm("Unaided: no hint, no help and nothing pressed for them?"),
         "parts": [confirm(f"Part {i} fully correct by the answer key?") for i in (1, 2, 3)],
     }
+    clear_screen()
+    return graded
 
 
 def collect(code, folder):

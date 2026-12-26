@@ -92,6 +92,13 @@ python scripts/comprehension.py collect P01 ~/krell-study
   unaided.
 - Grade each part privately, straight after the task. Give no feedback
   until all three tasks are over.
+- Once a task is graded, the script wipes the terminal and its
+  scrollback, so the next task never shows below a grade. Your answers
+  stay visible while you type them. Use an ordinary terminal window,
+  not tmux, screen or a pipe. Before the first session, run one made-up
+  session and check that scrolling up shows no earlier grade. If the
+  script ever says the screen was not cleared, clear the terminal from
+  its menu before you press Enter.
 - After all three tasks ask again, then type `save`. Anything else, or Ctrl-C
   at any point, saves nothing. Each code saves once.
 - If someone withdraws after saving, delete their file.

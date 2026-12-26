@@ -96,6 +96,8 @@ python scripts/competitive_trial.py collect P01 ~/krell-trial
 - Give no hints and press nothing for them. If you helped, answer no to
   unaided. Grade each part privately with that tool's key, using the
   C-09 scoring rules. Give no feedback until all six tasks are over.
+- Once a task is graded, the script wipes the terminal and its
+  scrollback, as in C-09. Use the same terminal checks.
 - After the six tasks ask again, then type `save`. Anything else, or
   Ctrl-C at any point, saves nothing. If someone withdraws after saving,
   delete their file.
