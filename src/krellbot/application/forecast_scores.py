@@ -22,7 +22,7 @@ from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import _ARCHIVE, ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.predictions.edge import MAX_AGE_MS
-from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame
+from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame, own_unit, read_before_open
 from krellbot.storage.database import StoreBusy, _classify_operational_error
 from krellbot.storage.read_only import read_sqlite_snapshot
 
@@ -147,6 +147,9 @@ def sample_baseline(row, data):
             if frame.market.event_ticker != row["event_ticker"]:
                 return None
             if not trading_eligibility(frame.market, now_ms=frame.at_ms).eligible:
+                return None
+            # The replay's rules (ADR 1163), applied by ADR 1158: the venue's own unit, nothing read before the opening.
+            if not own_unit(frame.market) or read_before_open(frame.market, frame.book):
                 return None
             if row["declared_ms"] - min(frame.market.observed_at_ms, frame.book["observed_at_ms"]) > MAX_AGE_MS:
                 return None

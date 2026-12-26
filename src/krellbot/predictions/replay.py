@@ -231,6 +231,21 @@ def _frame(raw, identity, limit=LEVELS):
     return _RecordedObservation(at, market, book, fees, raw.get("instrument"))
 
 
+def read_before_open(market, book):
+    """Whether the market record, or the recorded ``book`` when there is one, was read before the opening time.
+
+    Such a read is not trading evidence, even in a capture that ended after the opening (ADR 1163). A read exactly at
+    the opening counts. The replay, the frozen BTC study and the forecast midpoint all apply this one rule (ADR 1158).
+    """
+    read = market.observed_at_ms if book is None else min(book["observed_at_ms"], market.observed_at_ms)
+    return read < market.open_ts_ms
+
+
+def own_unit(market):
+    """Whether the market settles in its venue's own unit. The replay refuses a recording in any other (ADR 1163)."""
+    return market.payoff.currency == UNITS[market.id.provider]
+
+
 @dataclass(frozen=True)
 class _RecordedObservation:
     at_ms: int
@@ -258,9 +273,8 @@ class _RecordedObservation:
             book = rows[index]["book"]
         if book is None:
             raise ValueError("no_recorded_book")
-        # A decision or a fill reads the book after every check of the market itself. A market record or book read
-        # before the opening time is not trading evidence, even in a capture that ended after it.
-        if min(book["observed_at_ms"], self.market.observed_at_ms) < self.market.open_ts_ms:
+        # A decision or a fill reads the book after every check of the market itself.
+        if read_before_open(self.market, book):
             raise ValueError("before_open_time")
         return {
             **book,
@@ -373,7 +387,7 @@ def _check_tokens(rows, market_id):
         raise ValueError("Polymarket condition or outcome token mismatch.")
 
 
-def _check_trading_terms(provider, frames, book_reads):
+def _check_trading_terms(frames, book_reads):
     """Refuse a recording in another unit, or one that moves its opening past a book it could use (ADR 1163).
 
     Every observation must settle in the venue's own unit. An observation with a book, eligible at its capture and
@@ -383,7 +397,7 @@ def _check_trading_terms(provider, frames, book_reads):
     used = None  # the earliest read of an observation that can decide or fill
     for frame, book_read in zip(frames, book_reads, strict=True):
         market = frame.market
-        if market.payoff.currency != UNITS[provider]:
+        if not own_unit(market):
             raise ValueError(UNIT_MISMATCH)
         if used is not None and market.open_ts_ms > used:
             raise ValueError(OPENING_MOVED)
@@ -446,7 +460,7 @@ def _validated_recording(recording, recording_sha256, *, minimum):
     fee_identity = _fee_identity(provider, frames)
     if any(b <= a for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order observations by strictly increasing capture time.")
-    _check_trading_terms(provider, frames, book_reads)
+    _check_trading_terms(frames, book_reads)
     return identity, frames, stamps, fee_identity, recorded_digest, books
 
 
