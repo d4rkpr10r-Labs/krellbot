@@ -3030,6 +3030,12 @@ _CLOSE_MESSAGES = {
     "config_busy": "Another command is updating this run's settings. Try again in a moment. Nothing was sent.",
 }
 
+# What the paper loss check after a close found (``_check_loss_after_close``), added to the close's own words.
+_LOSS_CHECK_MESSAGES = {
+    "held": " The paper loss check then froze new entries everywhere. Review or release the freeze in Operations.",
+    "pending": " The paper loss check did not finish. Every new buy still checks the paper loss limits first.",
+}
+
 
 @dataclass(frozen=True)
 class ClosePositionResult:
@@ -3042,6 +3048,9 @@ class ClosePositionResult:
     ``close_position`` names). ``sold_qty`` is the quantity
     journaled as executed (paper); a live close journals 0 and is settled
     later. ``gate_message`` carries the live gate's own words for its codes.
+    ``loss_check`` is what the paper loss check after a paper close that
+    changed something found, ``"held"`` or ``"pending"``
+    (``_check_loss_after_close``); it never changes the other fields.
     """
 
     code: str
@@ -3052,10 +3061,12 @@ class ClosePositionResult:
     requested_qty: Decimal | None = None
     sold_qty: Decimal | None = None
     gate_message: str | None = None
+    loss_check: str | None = None
 
     @property
     def message(self) -> str:
-        return _CLOSE_MESSAGES.get(self.code) or self.gate_message or self.code
+        words = _CLOSE_MESSAGES.get(self.code) or self.gate_message or self.code
+        return words + _LOSS_CHECK_MESSAGES.get(self.loss_check or "", "")
 
 
 def close_position(
@@ -3112,6 +3123,11 @@ def close_position(
     and a live close under the kill switch leaves the venue's next tick, its
     exits, stops and reconcile running. Entries come back when the arm is
     disarmed and armed again, or, on paper, with ``paper.resume_entries``.
+
+    A paper close that changed something then runs the tick's paper loss
+    check before it answers, still under the tick lock
+    (``_check_loss_after_close``): a limit it reaches freezes new entries
+    now, not at the next tick. The close stands whatever that check finds.
     """
     if not isinstance(venue, str) or not venue or not isinstance(pair, str) or not pair:
         return ClosePositionResult(code="bad_input")
@@ -3136,9 +3152,39 @@ def close_position(
         return ClosePositionResult(code="tick_running", mode=armed.mode)
     try:
         now = clock() if clock is not None else _now_seconds()
-        return _close_locked(home, venue, pair, open_venue=open_venue, now=now)
+        observed: list[tuple[dict, Candle]] = []
+        result = _close_locked(home, venue, pair, open_venue=open_venue, now=now, observed=observed)
+        if result.mode == "paper" and result.effect == "changed":
+            result = dataclasses.replace(result, loss_check=_check_loss_after_close(home, venue, pair, observed))
+        return result
     finally:
         lock.release()
+
+
+def _check_loss_after_close(home: Path, venue: str, pair: str, observed: list[tuple[dict, Candle]]) -> str | None:
+    """The scheduled run's paper loss check, once a paper close changed something; see ``ClosePositionResult``.
+
+    As a tick does, it first saves the latest closed candle the close read as
+    the pair's mark (``global_loss.record_close``), so what the run still holds
+    is valued from the close's own read, then calls
+    ``live_gate.check_paper_loss``: the same limits, price age, freeze and
+    generation. It runs after the sale, holding only the venue's tick lock,
+    and reads nothing over the network: the mark's lock and then the entry
+    lock are each waited for within their bound, one after the other, in the
+    tick's order. Whatever fails here leaves the close as it stands and
+    answers ``"pending"``: every paper entry's admission checks the limits
+    again under the entry lock, so a failure only delays the freeze.
+    """
+    try:
+        if observed:
+            from krellbot.application import global_loss
+
+            pack, bar = observed[0]
+            global_loss.record_close(home, venue, pair, pack, bar)
+        return live_gate.check_paper_loss(home)
+    except Exception as exc:  # noqa: BLE001 — the sale is done, and its answer must say so
+        print(f"close: paper loss check pending: {type(exc).__name__}", flush=True)
+        return "pending"
 
 
 def _close_gate(
@@ -3178,8 +3224,13 @@ def _close_locked(
     *,
     open_venue: Callable[[list[kb_config.ArmedPack]], Any] | None,
     now: float,
+    observed: list[tuple[dict, Candle]] | None = None,
 ) -> ClosePositionResult:
-    """Everything after the tick lock; see ``close_position``."""
+    """Everything after the tick lock; see ``close_position``.
+
+    Once a paper close has read its rules and candles, it adds them to
+    ``observed`` as ``(rules, latest candle)``, for the loss check after it.
+    """
     config = kb_config.load_config(home)
     armed = kb_config.find_armed(config, venue, pair)
     if armed is None:
@@ -3221,6 +3272,8 @@ def _close_locked(
             close_pack = tick_rules(home, armed)[0]
         except (OSError, ValueError, TypeError, RecursionError):
             pass
+        if observed is not None:
+            observed.append((close_pack, candles[-1]))
     try:
         snap = venue_obj.snapshot()
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):

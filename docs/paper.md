@@ -256,8 +256,14 @@ This is what the engine does today.
   (never other holdings of the same coin) and journals what the paper venue
   executed (reason `close`). It then holds new entries with
   `closed_by_operator_at` until you resume new buys, or stop the run and arm
-  it again. It refuses, writing nothing, while ownership is ambiguous, an
-  order on the venue is unresolved, a tick is running, or nothing is owned.
+  it again. Before it answers, it runs the tick's
+  [paper loss check](global-paper-loss.md) on the latest closed candle it
+  read, so a sale that reaches a loss limit freezes new entries at once, as
+  does loss evidence that is stale or cannot be read. The
+  receipt then says so, or says that the check did not finish; the close
+  stands either way. It refuses, writing nothing, while ownership is
+  ambiguous, an order on the venue is unresolved, a tick is running, or
+  nothing is owned.
   It runs under the kill switch. On Hyperliquid and HollaEx it prices the
   sale from the venue's own public candles, the ones the run's tick reads.
   On live it is settled from the venue's record (see

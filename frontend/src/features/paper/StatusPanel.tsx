@@ -202,14 +202,24 @@ type PanelState = {
   unknownOutcome: string | null;
   /** Backend-confirmed raise-stop echo, mirrored verbatim from `message`. */
   raiseStopEcho: string | null;
-  /** Backend-confirmed close echo, mirrored verbatim from `message`. */
-  closeEcho: string | null;
+  /**
+   * Backend-confirmed close echo, mirrored verbatim from `message`, with the
+   * confirmed market, pack and paper arm it belongs to.
+   */
+  closeEcho: CloseEcho | null;
   /** Owned position read from `GET /api/v1/paper/position`; null = none read. */
   position: PaperPosition | null;
   /** Honest failure surface for a position read that did not decode. */
   positionError: string | null;
   /** Resting stop read for the confirmed market; null = none read yet. */
   restingStop: RestingStopRead | null;
+};
+
+type CloseEcho = {
+  message: string;
+  market: string | null;
+  pack: string | undefined;
+  arm: string | undefined;
 };
 
 const INITIAL_STATE: PanelState = {
@@ -1162,6 +1172,17 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       return {
         ...state,
         status: next,
+        // A Close receipt, and what its loss check found, stays only with
+        // the same armed market, pack and paper arm.
+        closeEcho:
+          next.armed === true &&
+          state.closeEcho !== null &&
+          state.closeEcho.market !== null &&
+          state.closeEcho.market === marketIdentity(next) &&
+          state.closeEcho.pack === next.pack_id &&
+          state.closeEcho.arm === next.paperArmId
+            ? state.closeEcho
+            : null,
         unavailable: false,
         unknownOutcome: null,
         sentence: next.armed ? sentenceFor(next.entries_paused) : state.sentence,
@@ -1254,7 +1275,14 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
         status: nextStatus,
         sentence: action.sentence ?? state.sentence,
         raiseStopEcho: action.raiseStopEcho ?? state.raiseStopEcho,
-        closeEcho: action.closeEcho ?? state.closeEcho,
+        closeEcho: action.closeEcho
+          ? {
+              message: action.closeEcho,
+              market: marketIdentity(nextStatus),
+              pack: nextStatus?.pack_id,
+              arm: nextStatus?.paperArmId,
+            }
+          : state.closeEcho,
         position: keepPosition ? state.position : null,
         positionError: keepError ? state.positionError : null,
         restingStop: keptRestingStop(nextStatus, state.restingStop),
@@ -3451,7 +3479,7 @@ function ClientStatusPanel({
               </div>
               {state.closeEcho !== null ? (
                 <p role="status" data-testid="paper-close-position-ok">
-                  {state.closeEcho}
+                  {state.closeEcho.message}
                 </p>
               ) : null}
               <div

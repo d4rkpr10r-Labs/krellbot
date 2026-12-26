@@ -15,6 +15,11 @@ export type PaperStatus = {
   pack_id?: string;
   /** How many packs are armed; status projects one of them. */
   armed_count?: number;
+  /**
+   * The paper arm's number, from the `X-Krellbot-Paper-Arm` response header:
+   * it keeps the Close receipt with its arm. Display only, never a command input.
+   */
+  paperArmId?: string;
 };
 
 export type PaperCommandResult = {
@@ -564,7 +569,12 @@ async function getJson(url: string): Promise<PaperStatus> {
     throw new Error(`paper status failed: ${response.status}`);
   }
   const raw = (await response.json()) as Record<string, unknown>;
-  return adaptStatus(raw);
+  const status = adaptStatus(raw);
+  const arm = response.headers?.get?.("X-Krellbot-Paper-Arm");
+  if (status.armed && status.mode === "paper" && arm && /^[1-9][0-9]{0,63}$/.test(arm)) {
+    status.paperArmId = arm;
+  }
+  return status;
 }
 
 async function postCommand(

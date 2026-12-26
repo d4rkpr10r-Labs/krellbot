@@ -5166,7 +5166,13 @@ def create_app(
             },
             armed_count,
         )
-        return JSONResponse(body, status_code=200)
+        # The body keeps its closed shape. The paper arm's number lets the
+        # panel tell a re-arm of the same market and pack from a refresh, so
+        # a Close receipt never outlives its arm. Display only, never a command input.
+        headers = {"Cache-Control": "no-store"}
+        if armed.mode == "paper" and armed.arm_id and re.fullmatch(r"[1-9][0-9]{0,63}", armed.arm_id):
+            headers["X-Krellbot-Paper-Arm"] = armed.arm_id
+        return JSONResponse(body, status_code=200, headers=headers)
 
     @app.get("/api/v1/paper/health")
     async def paper_health(request: Request) -> Response:
