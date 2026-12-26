@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import time
@@ -133,9 +134,32 @@ def _record_bid(home, run, market, book, stamp, side, trace=None):
         coordinate = native.payout - price if run["provider"] == "kalshi" and side == "no" else price
         if not market.price_grid.check(coordinate).ok:
             price = None
-    # Without a loss limit the mark only values the display, which then reads stale or unknown.
+    # A listing can still say open outside its trading hours (ADR 1173). A book read outside them never renews a
+    # price, but one without a usable bid still records an unknown price.
+    opened, closed = _bid_hours(market)
+    if price is not None and not (opened <= min(market.observed_at_ms, stamp) and stamp < closed):
+        price = stamp = None
+    _save_mark(home, run, market, side, price, stamp)
+
+
+def _bid_hours(market):
+    """The trading hours a held or entry bid must be read in: from this record's opening up to its close (ADR 1173).
+
+    Kalshi's close is when trading ends, though its listing can still say open after it. Polymarket trades until it
+    stops accepting orders, which this record already says, so its ``endDate`` never ends a bid. Buys still stop there.
+    """
+    close = math.inf if market.id.provider == "polymarket" else market.close_ts_ms
+    return market.open_ts_ms, close
+
+
+def _save_mark(home, run, market, side, price=None, stamp=None):
+    """Save a bid read for ``side``. In the same lock hold, a cached bid read outside the market's hours is withdrawn.
+
+    Without a read (``stamp`` None) it only withdraws. Without a loss limit the mark only values the display, which
+    then reads stale or unknown.
+    """
     try:
-        global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp)
+        global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp, hours=_bid_hours(market))
     except OSError as exc:
         if global_loss.enabled(home):
             raise ValueError("paper_mark_unavailable") from exc
@@ -408,21 +432,29 @@ class PredictionRuns:
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]
-            if status == "open":
-                # A valuation read serves current value and the workstation limit, not this strategy.
-                # Its private trace checks the outcome token mapping and never enters the comparison.
-                check = {}
-                observe_market(check, market, native_ids)
-                try:
-                    current, stamp = _book(client, run, self.now, check)
-                except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
-                    # A failed, stale or malformed read observed nothing. The last bid stays and ages out.
-                    pass
-                else:
+            # A market record older than one this position already took may carry superseded hours (ADR 1173). Like
+            # any out-of-date read, it observes nothing and the last bid ages out. Only an open or pending holding
+            # takes its value from the bid.
+            if status in ("open", "pending") and market.observed_at_ms >= position["observed_ms"]:
+                read = None
+                if status == "open":
+                    # A valuation read serves current value and the workstation limit, not this strategy.
+                    # Its private trace checks the outcome token mapping and never enters the comparison.
+                    check = {}
+                    observe_market(check, market, native_ids)
+                    try:
+                        read = _book(client, run, self.now, check)
+                    except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
+                        pass  # A failed, stale or malformed read observed nothing.
+                if read is not None:
                     # A holding whose buying recorded no pair keeps the first one a valuation read confirms.
                     prediction_identity.keep(ledger.store, run, check.get("native_sha256"), self._save)
                     # A book that was read without a usable bid records an unknown price.
-                    _record_bid(self.home, run, market, current, stamp, position["leg"], check)
+                    _record_bid(self.home, run, market, *read, position["leg"], check)
+                else:
+                    # Whatever the listing says, a cached bid read outside this record's hours is withdrawn. One read
+                    # within them stays and ages out.
+                    _save_mark(self.home, run, market, position["leg"])
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",
