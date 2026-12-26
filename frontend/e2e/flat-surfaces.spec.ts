@@ -537,6 +537,12 @@ for (const viewport of VIEWPORTS) {
           timeout: 20_000,
         });
       }
+      if (view.nav === "Operations") {
+        // The first health push adds a timestamp in the bottom eight pixels
+        // at 1440×900. Wait for that reading before taking the three shots.
+        await expect(page.getByTestId("ops-health-connection")).toHaveText("Live");
+        await expect(page.getByTestId("ops-paper-health")).toContainText("Read at");
+      }
       await expectFlat(page, view.nav);
       await expectGradientAtBottom(page, view.nav);
       for (const state of view.states) {
