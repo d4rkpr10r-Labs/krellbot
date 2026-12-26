@@ -2299,16 +2299,20 @@ def create_app(
             # cancels the stop, sells, journals what executed and holds new
             # entries. A refusal sends nothing; on paper it can keep the one
             # installment record the next tick would have written (see
-            # run.close_position).
+            # run.close_position). The paper panel also sends the arm number
+            # its status showed (``arm_id``), and the engine refuses a close
+            # of any other run; a request without one closes the run armed now.
             from krellbot.run import ClosePositionResult, close_position
 
             venue = inner.get("venue")
             pair = inner.get("pair")
             confirmation = inner.get("confirmation")
+            arm_id = inner.get("arm_id")
             if (
                 not isinstance(venue, str)
                 or not isinstance(pair, str)
                 or (confirmation is not None and not isinstance(confirmation, str))
+                or (arm_id is not None and not isinstance(arm_id, str))
             ):
                 closed = ClosePositionResult(code="bad_input")
             else:
@@ -2317,6 +2321,7 @@ def create_app(
                     venue=venue,
                     pair=pair,
                     confirmation=confirmation,
+                    arm_id=arm_id,
                     open_venue=s.close_venue_opener,
                     home=s.home,
                 )
@@ -5168,7 +5173,8 @@ def create_app(
         )
         # The body keeps its closed shape. The paper arm's number lets the
         # panel tell a re-arm of the same market and pack from a refresh, so
-        # a Close receipt never outlives its arm. Display only, never a command input.
+        # a Close receipt never outlives its arm, and Close sends it back so
+        # it never closes another run than the one shown (``positions.close``).
         headers = {"Cache-Control": "no-store"}
         if armed.mode == "paper" and armed.arm_id and re.fullmatch(r"[1-9][0-9]{0,63}", armed.arm_id):
             headers["X-Krellbot-Paper-Arm"] = armed.arm_id

@@ -144,6 +144,10 @@ CLOSE_HELD = "close_held"
 CLOSED_BY_STOP = "closed_by_stop"
 # Close code when such a fill sold all the balance showed, but less than the journal attributes.
 CLOSE_UNRESOLVED = "close_unresolved"
+# Close code when the paper run a close names or first read was armed again, or
+# was stopped once the close held the venue's tick lock (a stop before then is
+# ``not_armed``). Nothing is cancelled or sold.
+PAPER_RUN_CHANGED = "paper_run_changed"
 # Tick ``intent_refused`` code (and close refusal) when the arm's stop could not
 # be confirmed cancelled: the exit is held and nothing is sold.
 STOP_CANCEL_FAILED = "stop_cancel_failed"
@@ -3028,7 +3032,14 @@ _CLOSE_MESSAGES = {
         "Check that the Krellbot home folder can be written."
     ),
     "config_busy": "Another command is updating this run's settings. Try again in a moment. Nothing was sent.",
+    PAPER_RUN_CHANGED: (
+        "The paper run you reviewed was stopped or armed again, so nothing was cancelled or sold. "
+        "If a run is armed on this venue and pair now, review it, then confirm the close again."
+    ),
 }
+
+# An arm number a close may name: what the paper status shows (``X-Krellbot-Paper-Arm``).
+_ARM_NUMBER = re.compile(r"[1-9][0-9]{0,63}")
 
 # What the paper loss check after a close found (``_check_loss_after_close``), added to the close's own words.
 _LOSS_CHECK_MESSAGES = {
@@ -3074,6 +3085,7 @@ def close_position(
     venue: object,
     pair: object,
     confirmation: object,
+    arm_id: object = None,
     open_venue: Callable[[list[kb_config.ArmedPack]], Any] | None = None,
     home: Path | None = None,
     clock: Callable[[], float] | None = None,
@@ -3086,20 +3098,37 @@ def close_position(
     the tick computes it, in Decimal, never external units), journals what
     executed and holds new entries with ``closed_by_operator_at``.
 
+    ``arm_id`` is the arm number of the run the operator reviewed, as the
+    paper status shows it (``X-Krellbot-Paper-Arm``), or None when the caller
+    names none (an older page, the live panel, another caller). When given,
+    a close of any other run is refused with ``paper_run_changed``.
+
     Refusals write nothing (no config, journal or ledger change), with one
     exception on paper: once the snapshot is read, a scheduled fill whose
     tick record was lost is journaled from the wallet's receipt before what
     the arm owns is worked out, as the tick journals it
     (``_journal_unrecorded_installment``), and a later refusal keeps that
-    record. The order of checks: well-formed input, the typed pair, the
-    arm, the live gate (on live the restore fence refuses; the kill switch
-    alone does not), the tick lock, unreadable or open obligations on the
-    venue and mode, ambiguous ownership. Only then is
+    record. The order of checks: well-formed input (an ``arm_id`` that is
+    not an arm number the status could show is ``bad_input``), the typed
+    pair, the arm, the arm number when one is given, the live gate (on live
+    the restore fence refuses; the kill switch alone does not), the tick
+    lock, the arm again, unreadable or open obligations on the venue and
+    mode, ambiguous ownership. Only then is
     ``open_venue(armed_for_venue)`` called (default: ``cli.venue_for_tick``),
     which returns ``(venue_obj, reader)`` or a refusal string; a candle must
     be readable (a paper run with no rules to follow reads none:
     ``strategy_rules_unavailable``) and the snapshot must show nothing unrecorded (an unlinked
     sell is ambiguous ownership) and an owned quantity above zero.
+
+    A paper close acts only on the run it first read: the same run
+    (``_same_run``) from the same armed bytes (``pack_sha256``). When it
+    reads the arm again under the tick lock, nothing armed is still
+    ``not_armed`` and another run is refused with ``paper_run_changed``.
+    After the candles and before the snapshot, and under the config lock
+    before the marker is saved, a run stopped or armed again is refused with
+    ``paper_run_changed`` (``_paper_run_changed``). After that last check
+    the close completes: a run stopped once its stop is cancelled keeps the
+    sale, and a run armed again then is not held by it.
 
     Then, under the config lock: the marker is saved, ``cancel_stops`` runs
     and a fresh snapshot must show no stop resting on the pair, else the
@@ -3133,6 +3162,8 @@ def close_position(
         return ClosePositionResult(code="bad_input")
     if confirmation is not None and not isinstance(confirmation, str):
         return ClosePositionResult(code="bad_input")
+    if arm_id is not None and not (isinstance(arm_id, str) and _ARM_NUMBER.fullmatch(arm_id)):
+        return ClosePositionResult(code="bad_input")
     if not confirmation:
         return ClosePositionResult(code="confirmation_required")
     if confirmation != pair:
@@ -3143,6 +3174,9 @@ def close_position(
     armed = kb_config.find_armed(config, venue, pair)
     if armed is None:
         return ClosePositionResult(code="not_armed")
+    if arm_id is not None and armed.arm_id != arm_id:
+        # The operator reviewed another run than the one armed now.
+        return ClosePositionResult(code=PAPER_RUN_CHANGED, mode=armed.mode)
     refused = _close_gate(home, venue, armed, config)
     if refused is not None:
         return refused
@@ -3153,7 +3187,7 @@ def close_position(
     try:
         now = clock() if clock is not None else _now_seconds()
         observed: list[tuple[dict, Candle]] = []
-        result = _close_locked(home, venue, pair, open_venue=open_venue, now=now, observed=observed)
+        result = _close_locked(home, venue, pair, open_venue=open_venue, now=now, observed=observed, first=armed)
         if result.mode == "paper" and result.effect == "changed":
             result = dataclasses.replace(result, loss_check=_check_loss_after_close(home, venue, pair, observed))
         return result
@@ -3225,16 +3259,25 @@ def _close_locked(
     open_venue: Callable[[list[kb_config.ArmedPack]], Any] | None,
     now: float,
     observed: list[tuple[dict, Candle]] | None = None,
+    first: kb_config.ArmedPack | None = None,
 ) -> ClosePositionResult:
     """Everything after the tick lock; see ``close_position``.
 
     Once a paper close has read its rules and candles, it adds them to
     ``observed`` as ``(rules, latest candle)``, for the loss check after it.
+
+    ``first`` is the arm the close read before it took the lock: a paper
+    close refuses with ``paper_run_changed`` here once another run is armed
+    (nothing armed is ``not_armed``), and after the candles and in
+    ``_set_closed_marker`` once that run was stopped or armed again. The
+    stop is cancelled only after the last of these checks.
     """
     config = kb_config.load_config(home)
     armed = kb_config.find_armed(config, venue, pair)
     if armed is None:
         return ClosePositionResult(code="not_armed")
+    if first is not None and _paper_run_changed(first, armed):
+        return ClosePositionResult(code=PAPER_RUN_CHANGED, mode=first.mode)
     mode = armed.mode
     identity = _ownership_identity(armed, venue)
     view = kb_obligations.read_obligations(home)
@@ -3274,6 +3317,14 @@ def _close_locked(
             pass
         if observed is not None:
             observed.append((close_pack, candles[-1]))
+        # The candle read can take a while, and a stop or arm can land meanwhile:
+        # the run is checked again before its snapshot is read.
+        try:
+            replaced = _paper_run_changed(armed, kb_config.find_armed(kb_config.load_config(home), venue, pair))
+        except OSError:
+            return ClosePositionResult(code="config_busy", mode=mode)
+        if replaced:
+            return ClosePositionResult(code=PAPER_RUN_CHANGED, mode=mode)
     try:
         snap = venue_obj.snapshot()
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
@@ -3347,8 +3398,9 @@ def _close_locked(
     with kb_config._paper_command_transaction(home) as acquired:
         if not acquired:
             return ClosePositionResult(code="config_busy", mode=mode)
-        if not _set_closed_marker(home, armed, int(now)):
-            return ClosePositionResult(code="config_busy", mode=mode)
+        marker_refused = _set_closed_marker(home, armed, int(now))
+        if marker_refused is not None:
+            return ClosePositionResult(code=marker_refused, mode=mode)
         own = _own_order_coids(home, armed, venue, identity, candles, view)
         baseline = _stops_on(snap_orders, pair)
         # The stops the snapshot shows, and those the cancel's own complete
@@ -3995,21 +4047,28 @@ def _held_by_own_stops(
     return held_by(snap, armed.pair, base=base, own=_own_order_coids(home, armed, venue, identity, candles, view))
 
 
-def _set_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> bool:
-    """Save ``closed_by_operator_at`` on the arm; False when the arm changed or config cannot be written.
+def _set_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> str | None:
+    """Save ``closed_by_operator_at`` on the arm; the close's refusal code when it was not saved.
 
-    The caller holds the config lock and the venue's tick lock.
+    The caller holds the config lock and the venue's tick lock: a stop waits
+    for the config lock, and an arm finds this record, so the run checked
+    here is the run whose stop the caller then cancels. A paper arm must
+    still be the run the close read (``_paper_run_changed``), else
+    ``paper_run_changed``. ``config_busy`` when a live arm's pack or mode
+    changed, or config cannot be written.
     """
     config = kb_config.load_config(home)
     target = kb_config.find_armed(config, armed.venue, armed.pair)
+    if _paper_run_changed(armed, target):
+        return PAPER_RUN_CHANGED
     if target is None or (target.pack_id, target.mode) != (armed.pack_id, armed.mode):
-        return False
+        return "config_busy"
     target.closed_by_operator_at = at
     try:
         kb_config.save_config(home, config)
     except OSError:
-        return False
-    return True
+        return "config_busy"
+    return None
 
 
 def _clear_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> None:
@@ -4724,6 +4783,17 @@ def _same_run(a: kb_config.ArmedPack, b: kb_config.ArmedPack) -> bool:
         b.armed_at_ts,
         b.arm_id,
     )
+
+
+def _paper_run_changed(read: kb_config.ArmedPack, now: kb_config.ArmedPack | None) -> bool:
+    """Whether a paper close's run (``read``) is gone from its market (``now``): stopped, or armed again.
+
+    The same run from the same armed bytes (``pack_sha256``) is unchanged
+    whatever its holds, marker or stop say. A live close is never bound here.
+    """
+    if read.mode != "paper":
+        return False
+    return now is None or not _same_run(read, now) or now.pack_sha256 != read.pack_sha256
 
 
 def _may_have_live_arm(home: Path, venue: str) -> bool:

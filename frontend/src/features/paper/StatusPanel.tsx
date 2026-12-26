@@ -504,11 +504,16 @@ async function postRaiseStop(
  * the typed pair itself and refuses with HTTP 200 ``ok: false`` bodies; a
  * non-2xx response is a transport failure and maps to the unknown-outcome
  * path. Never retried: a close is never sent twice.
+ *
+ * ``armId`` is the paper arm number of the run the status showed, when it
+ * showed one: the backend then refuses to close any other run
+ * (``paper_run_changed``). Without it the body is unchanged.
  */
 async function postClosePosition(
   venue: string,
   pair: string,
   confirmation: string,
+  armId?: string,
 ): Promise<PaperCommandResult> {
   const response = await fetch("/api/v1/commands", {
     method: "POST",
@@ -520,7 +525,12 @@ async function postClosePosition(
     body: JSON.stringify({
       schema_version: "1",
       command: "positions.close",
-      payload: { venue, pair, confirmation },
+      payload: {
+        venue,
+        pair,
+        confirmation,
+        ...(armId !== undefined ? { arm_id: armId } : {}),
+      },
     }),
   });
   if (!response.ok) {
@@ -2705,7 +2715,12 @@ function ClientStatusPanel({
     return "followed";
   };
 
-  const refreshStatus = async (source: "manual" | "auto" = "manual"): Promise<void> => {
+  // ``focusFrom``: a press that asked for this read, watched as the panel's
+  // own Stop is, so a stop note it brings takes focus as after that Stop.
+  const refreshStatus = async (
+    source: "manual" | "auto" = "manual",
+    focusFrom: StopFocus | null = null,
+  ): Promise<void> => {
     if (inFlightRef.current) {
       if (source === "manual" && autoReadInFlightRef.current) {
         manualReadQueuedRef.current = true;
@@ -2728,7 +2743,7 @@ function ClientStatusPanel({
       if (stoppedSinceShown(shown, next, statusSelect)) {
         // Stopped from the fleet or the armed records: follow another
         // running strategy, as after this panel's own Stop.
-        if ((await followAfterStop(shown, epoch, null)) !== "none") {
+        if ((await followAfterStop(shown, epoch, focusFrom)) !== "none") {
           return;
         }
       }
@@ -2801,6 +2816,7 @@ function ClientStatusPanel({
     command: CommandName,
     action: () => Promise<PaperCommandResult>,
     onConfirmed: () => { status: PaperStatus | null; sentence?: EntriesSentence },
+    focusFrom: StopFocus | null = null,
   ): Promise<void> => {
     if (inFlightRef.current) {
       return;
@@ -2811,6 +2827,7 @@ function ClientStatusPanel({
     }
     inFlightRef.current = true;
     const epoch = ++epochRef.current;
+    let rereadRun = false;
     setStoppedNote(null);
     dispatch({ type: "command-start", command });
     try {
@@ -2838,7 +2855,16 @@ function ClientStatusPanel({
           type: "command-refused",
           message: refusalMessage(command, result),
         });
-        if (command === "close" && result?.effect === "changed") {
+        if (
+          command === "close" &&
+          (result?.code === "paper_run_changed" || result?.code === "not_armed")
+        ) {
+          // The run shown was stopped or armed again, and nothing was sent.
+          // Once this command ends, read the market again as Refresh status
+          // does: the run there now shows, or the stop is said, and a new
+          // run's pair must be typed again before it can be closed.
+          rereadRun = true;
+        } else if (command === "close" && result?.effect === "changed") {
           // The stop was cancelled and new buys held even though nothing
           // sold (or the outcome is not known yet): read the server state
           // once so the panel does not keep showing the stop and position.
@@ -2896,6 +2922,9 @@ function ClientStatusPanel({
       inFlightRef.current = false;
       if (command === "stop_live" && epoch !== epochRef.current) {
         dispatch({ type: "live-stop-superseded" });
+      }
+      if (rereadRun && epoch === epochRef.current) {
+        await refreshStatus("auto", focusFrom);
       }
     }
   };
@@ -3011,11 +3040,18 @@ function ClientStatusPanel({
   const [closeFirst, setCloseFirst] = useState(false);
   const stopChoiceId = useId();
   const closeInput = useRef<HTMLInputElement>(null);
-  // Clear old confirmations before controls for another strategy can be used.
+  // Clear old confirmations before controls for another strategy, or another
+  // run of the same one, can be used.
   useLayoutEffect(() => {
     setCloseFirst(false);
     setCloseConfirmValue("");
-  }, [state.status?.venue, state.status?.pair, state.status?.pack_id, state.status?.armed]);
+  }, [
+    state.status?.venue,
+    state.status?.pair,
+    state.status?.pack_id,
+    state.status?.armed,
+    state.status?.paperArmId,
+  ]);
   const closeConfirmId = useId();
   const closeDisclosureId = useId();
   const closeConfirmed =
@@ -3027,16 +3063,27 @@ function ClientStatusPanel({
   const handleClose = (): Promise<void> => {
     const current = state.status;
     const confirmation = closeConfirmValue;
+    // A run found stopped takes Close away: its stop note takes focus, as
+    // after the panel's own Stop.
+    const focusFrom = watchStopFocus(document);
     return runCommand(
       "close",
-      () => postClosePosition(current?.venue ?? "", current?.pair ?? "", confirmation),
+      // The run the operator reviewed: the backend closes no other one.
+      () =>
+        postClosePosition(
+          current?.venue ?? "",
+          current?.pair ?? "",
+          confirmation,
+          current?.paperArmId,
+        ),
       () => {
         setCloseConfirmValue("");
         setCloseFirst(false);
         // A close holds new buys; the follow-up status read reconciles it.
         return { status: current, sentence: "Entries paused" as EntriesSentence };
       },
-    );
+      focusFrom,
+    ).finally(() => focusFrom.release());
   };
 
   const release = useReleasePolicy();

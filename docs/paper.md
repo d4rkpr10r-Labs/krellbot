@@ -264,6 +264,16 @@ This is what the engine does today.
   stands either way. It refuses, writing nothing, while ownership is
   ambiguous, an order on the venue is unresolved, a tick is running, or
   nothing is owned.
+  It closes only the run the panel showed, whose arm number the panel
+  sends (a request that names none closes the run armed when it starts).
+  If that run is armed again before its stop is cancelled, the close is
+  refused with `paper_run_changed`. If it is only stopped, the answer is
+  `not_armed` when that happened before the close took the venue's tick
+  lock, and `paper_run_changed` after. Either way nothing is cancelled or
+  sold, and the panel reads the market again: it says the run was
+  stopped, or shows the new run, whose pair must be typed again. Once the
+  stop is cancelled, the sale completes even if the run is stopped
+  meanwhile ([ADR 0631](adr/0631-paper-close-reviewed-run.md)).
   It runs under the kill switch. On Hyperliquid and HollaEx it prices the
   sale from the venue's own public candles, the ones the run's tick reads.
   On live it is settled from the venue's record (see
