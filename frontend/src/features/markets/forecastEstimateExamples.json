@@ -1,0 +1,223 @@
+{
+  "busy": {
+    "body": {
+      "error": {
+        "code": "forecasts_busy",
+        "message": "The local store is busy. Try again shortly."
+      }
+    },
+    "retry_after": "1",
+    "status": 409
+  },
+  "changed": {
+    "body": {
+      "error": {
+        "code": "estimate_changed",
+        "message": "The estimate changed after review. Review it again."
+      }
+    },
+    "retry_after": null,
+    "status": 409
+  },
+  "inputs": {
+    "as_of_ms": 960000,
+    "cases": 10,
+    "expires_at_ms": 4560000,
+    "market_id": "123",
+    "provider": "polymarket",
+    "source": "My list of ten comparable rulings",
+    "yes": 8
+  },
+  "invalid": {
+    "body": {
+      "error": {
+        "code": "invalid_estimate",
+        "message": "Check the contract, the counts, the source and both times."
+      }
+    },
+    "retry_after": null,
+    "status": 400
+  },
+  "list_after": {
+    "forecasts": [
+      {
+        "as_of_ms": 960000,
+        "decided_ms": null,
+        "declared_ms": 1000017,
+        "expires_at_ms": 4560000,
+        "horizon": "resolution",
+        "input_version": "past-outcomes-v1/8-of-10",
+        "market_id": "123",
+        "not_open_ms": null,
+        "outcome": "pending",
+        "outcome_ms": null,
+        "pack_revision": null,
+        "probability_yes": "0.750000000000",
+        "provider": "polymarket",
+        "run_id": null,
+        "source": "My list of ten comparable rulings",
+        "target_yes": null,
+        "undecided_ms": null
+      }
+    ]
+  },
+  "list_before": {
+    "forecasts": []
+  },
+  "not_registered": {
+    "registered": false
+  },
+  "other_inputs": {
+    "as_of_ms": 960000,
+    "cases": 3,
+    "expires_at_ms": 4560000,
+    "market_id": "KXRATE-26JAN",
+    "provider": "kalshi",
+    "source": "My list of ten comparable rulings",
+    "yes": 0
+  },
+  "other_preview": {
+    "forecast": {
+      "as_of_ms": 960000,
+      "expires_at_ms": 4560000,
+      "horizon": "resolution",
+      "input_version": "past-outcomes-v1/0-of-3",
+      "market_id": "KXRATE-26JAN",
+      "probability_yes": "0.200000000000",
+      "provider": "kalshi",
+      "source": "My list of ten comparable rulings"
+    },
+    "sha256": "af0c42d2946142988a72c44783f3c5446f0d8b53db346a753f6e0835e269c6c4"
+  },
+  "preview": {
+    "forecast": {
+      "as_of_ms": 960000,
+      "expires_at_ms": 4560000,
+      "horizon": "resolution",
+      "input_version": "past-outcomes-v1/8-of-10",
+      "market_id": "123",
+      "probability_yes": "0.750000000000",
+      "provider": "polymarket",
+      "source": "My list of ten comparable rulings"
+    },
+    "sha256": "1f2f5f99ab93747c12eb80fe56d2791a171fcb48d998879a4fbf370e2c6793c2"
+  },
+  "probabilities": [
+    [
+      0,
+      1,
+      "0.333333333333"
+    ],
+    [
+      1,
+      1,
+      "0.666666666667"
+    ],
+    [
+      0,
+      2,
+      "0.250000000000"
+    ],
+    [
+      2,
+      2,
+      "0.750000000000"
+    ],
+    [
+      1,
+      3,
+      "0.400000000000"
+    ],
+    [
+      2,
+      3,
+      "0.600000000000"
+    ],
+    [
+      3,
+      7,
+      "0.444444444444"
+    ],
+    [
+      8,
+      10,
+      "0.750000000000"
+    ],
+    [
+      5,
+      10,
+      "0.500000000000"
+    ],
+    [
+      7,
+      12,
+      "0.571428571429"
+    ],
+    [
+      0,
+      8190,
+      "0.000122070312"
+    ],
+    [
+      2,
+      8190,
+      "0.000366210938"
+    ],
+    [
+      8186,
+      8190,
+      "0.999389648438"
+    ],
+    [
+      8188,
+      8190,
+      "0.999633789062"
+    ],
+    [
+      123456,
+      654321,
+      "0.188678985761"
+    ],
+    [
+      500000,
+      999998,
+      "0.500001000000"
+    ],
+    [
+      0,
+      1000000,
+      "0.000000999998"
+    ],
+    [
+      1,
+      1000000,
+      "0.000001999996"
+    ],
+    [
+      999999,
+      1000000,
+      "0.999998000004"
+    ],
+    [
+      1000000,
+      1000000,
+      "0.999999000002"
+    ]
+  ],
+  "registered": {
+    "registered": true
+  },
+  "scores": {
+    "state": "unlocked"
+  },
+  "unavailable": {
+    "body": {
+      "error": {
+        "code": "forecasts_unavailable",
+        "message": "The local forecast records could not be read."
+      }
+    },
+    "retry_after": null,
+    "status": 503
+  }
+}

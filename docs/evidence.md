@@ -76,3 +76,41 @@ Paper vs fixture honesty: [paper.md](paper.md).
 - Never present backtest curves, fixture candles, or paper P&L as live
   market performance.
 - Telemetry stays opt-in; this panel does not encourage silent upload.
+
+## Related research and forward paper
+
+Open **Packs → Show evidence** on an installed pack. **Related research**
+lists completed, interrupted, failed and cancelled search jobs where run
+records can be checked. Expand a sweep, walk-forward or shared-capital
+backtest to see its job ID, run IDs and whether each run names the current
+pack bytes. A search may have tested other variants under the same pack ID.
+A portfolio appears once when its ordered inputs include these bytes.
+For separately funded pools, each pool must also match its own inputs:
+the same packs in the same order, market, interval, capital, costs and
+window, in its pack list and in its result. If any pool differs, the whole
+study is unavailable and counts as an unverifiable job, so no pack is
+linked to another pack's result. This checks internal consistency only.
+Anyone who can rewrite all the local evidence can also replace a hash.
+Unverifiable jobs are counted across the home because their membership may
+be unknown. Related jobs keep their own outcomes and cannot validate a pack
+or turn a development fold into a holdout result.
+
+**Forward paper** shows simulated tick-linked counts. Its ownership ledger
+also reads attributed exits. It shows quantities in base units, weighted
+buy and sell prices and realized and unrealized P&L in quote units. Net
+P&L deducts fees. The mark is the last simulated fill on the pair, which
+can be stale. Partial sales or unknown fees leave net P&L unavailable.
+A missing or ambiguous join cannot establish a zero balance. Paper
+ownership follows pack ID, venue and pair across revisions. These figures
+provide no assurance of market performance.
+
+The workstation requests v2 with the `X-Krellbot-Evidence: 2` header on
+`GET /api/v1/packs/{pack_id}/evidence`. Omitting the header preserves v1.
+
+### When net paper P&L is unavailable
+
+A run can have enough recorded prices to calculate a number even if its wallet
+shows less of the asset than the fills imply. Pack Evidence shows net only
+when the run's attributed fills agree with the journal, the shared wallet covers all claims on the
+holding and the figures are complete. Mismatched or unchecked quantities keep
+net unavailable. The fill quantities and prices remain visible for diagnosis.

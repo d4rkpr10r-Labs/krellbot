@@ -1,16 +1,4 @@
-/**
- * Every 'Stop paper run' control says what it does today: it removes the arm
- * only, the paper position and its resting stop stay in place unmanaged, and
- * Close position sells it first. Beside it, 'Pause new buys' says it
- * stops new entries only.
- *
- * Engine evidence: `PaperService.disarm` and `run.disarm_pack` only remove the
- * armed record (the paper venue state keeps the balance and the resting stop);
- * `run.tick` evaluates armed records only. `entries_paused` suppresses the
- * entry branch while the exit, stop-repair and `raise_stop` branches run.
- *
- * Every client here is an in-memory vi.fn() fake; no engine state is touched.
- */
+/** Every Stop control explains managed exits and the typed close alternative. All clients are local fakes. */
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ArmedRecordsList } from "./ArmedRecordsList";
@@ -53,9 +41,9 @@ function stopRunControls(): HTMLElement[] {
 }
 
 describe("stop-run disclosure copy", () => {
-  it("says the position and stop stay unmanaged and Close position sells it first", () => {
+  it("says exits stay managed by default and explains how to sell first", () => {
     expect(STOP_RUN_DISCLOSURE).toBe(
-      "Stop paper run removes the arm only. Any open paper position and its resting stop stay in place, unmanaged: nothing raises or re-places that stop or acts on an exit signal for it. To sell the position first, use Close position: it cancels the stop, sells only what this strategy owns and pauses new buys.",
+      "Stop paper run keeps managed exits by default. New buys end. On each paper tick, the strategy manages exits and stops until its position is sold. To sell now, use Close position in Paper controls first. Stop the run after the sale is confirmed.",
     );
   });
 

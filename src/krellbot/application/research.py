@@ -80,10 +80,12 @@ import math
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, DecimalException
 from pathlib import Path
 
+from krellbot.application.timed_equity import marks as equity_marks
 from krellbot.backtest import engine as backtest_engine
 from krellbot.backtest.engine import Backtester, BarRecord
 from krellbot.backtest.metrics import (
@@ -91,6 +93,7 @@ from krellbot.backtest.metrics import (
     INTERVAL_MIN_ROUND_TRIPS,
     INTERVAL_Z,
     ReturnUncertainty,
+    buy_and_hold_curve,
     longest_drawdown,
     return_risk,
     round_trip_return_uncertainty,
@@ -98,8 +101,9 @@ from krellbot.backtest.metrics import (
 )
 from krellbot.backtest.receipt import build_receipt
 from krellbot.backtest.trades import legs_by_bar_ts, record_legs, round_trips, trade_list_to_json
-from krellbot.data import TF_MS, GapError, check_gaps
+from krellbot.data import TF_MS, GapError, cache, check_gaps
 from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha256_bytes
+from krellbot.domain.spot_fill_models import declaration as fill_model
 from krellbot.domain.trace import shared_decision_trace
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
@@ -267,6 +271,33 @@ class ResearchResult:
     # what the job layer records (`research.holdout_locks.HoldoutCheck`);
     # ``None`` otherwise. Never part of `legacy_receipt` or `detail`.
     holdout_check: HoldoutCheck | None = None
+    # Attached to the result without changing the canonical receipt or trace.
+    fill_model: dict | None = None
+    # Each bar's (time, equity mark, buy-and-hold mark) as exact text, for the
+    # research charts only; never in the receipt, detail or stored result.
+    timed_equity: list | None = None
+
+
+@dataclass
+class _CostReuse:
+    """One nominal run and its two cost variants. No state survives this call."""
+
+    body: bytes | None = None
+    parsed: cache.CsvParse | None = None
+    nominal: Backtester | None = None
+
+    def read(self, body: bytes) -> cache.CsvParse:
+        # Read and compare every byte again. Any change takes the normal
+        # independent parse path and must also pass the receipt digest check.
+        if self.parsed is None:
+            self.parsed = parse_csv_with_counts(body)
+            self.body = body
+        return self.parsed if self.body == body else parse_csv_with_counts(body)
+
+
+# Cost scenarios share only one nominal invocation. Keep the public
+# run(request) contract and isolate concurrent calls on the same service.
+_cost_scope: ContextVar[tuple[object, ResearchRequest, _CostReuse] | None] = ContextVar("cost_scope", default=None)
 
 
 class ResearchService:
@@ -329,7 +360,12 @@ class ResearchService:
         if with_analytics is None:
             with_analytics = self._analytics
         resolved: dict = {}
-        result = self._run(request, resolved, with_analytics=with_analytics, checkpoint=self._checkpoint)
+        scope = _cost_scope.get()
+        reuse = None
+        if scope is not None and scope[0] is self and scope[1] is request:
+            reuse = scope[2]
+            _cost_scope.set(None)  # The nominal run owns it, never a nested call.
+        result = self._run(request, resolved, with_analytics=with_analytics, checkpoint=self._checkpoint, _reuse=reuse)
         coverage = resolved.get("coverage")
         return result if coverage is None else replace(result, coverage=coverage)
 
@@ -338,7 +374,9 @@ class ResearchService:
         request: ResearchRequest,
         resolved: dict,
         *,
+        _reuse: _CostReuse | None = None,
         with_coverage: bool = True,
+        with_trace: bool = True,
         with_analytics: bool = False,
         checkpoint: Checkpoint | None = None,
     ) -> ResearchResult:
@@ -439,7 +477,7 @@ class ResearchService:
         slippage_mult = float(request.slippage_mult) if request.slippage_mult is not None else 1.0
 
         candles, manifest_sha, dropped_at, refusal = self._resolve_candles(
-            request, venue=request.venue, pair=pair, tf=timeframe
+            request, venue=request.venue, pair=pair, tf=timeframe, _reuse=_reuse
         )
         if refusal is not None:
             return ResearchResult(
@@ -605,6 +643,13 @@ class ResearchService:
                 slippage_bps=slippage_bps,
                 slippage_mult=slippage_mult,
             )
+            # Only the engine's own class reuses signals. A stand-in, subclass or
+            # not, evaluates every cost scenario itself.
+            if _reuse is not None and type(runner) is backtest_engine.Backtester:
+                if _reuse.nominal is None:
+                    _reuse.nominal = runner
+                else:
+                    runner._reuse_cost_signals(_reuse.nominal)
             runners.append(runner)
             return runner.run()
 
@@ -675,7 +720,14 @@ class ResearchService:
                 refusal=refusal,
             )
 
-        trace = self._build_trace(receipt_pack, candles)
+        # Score-only cost reruns keep all ledger, protection and refusal
+        # checks. Their explanations would repeat the nominal run and are
+        # never displayed, so they carry no trace rows to annotate.
+        trace = self._build_trace(receipt_pack, candles) if with_trace else []
+        # Preserve the rule target. A held signal is still a signal.
+        if with_trace and (protections := getattr(bt, "protections", None)):
+            for row, report in zip(trace, protections, strict=True):
+                row["protections"] = report
         detail = {
             "schema_version": SCHEMA_VERSION,
             "venue": request.venue,
@@ -727,16 +779,31 @@ class ResearchService:
             except ArithmeticError:
                 # As for costs: the receipt stands and the analytics read unavailable.
                 analytics = None
+        # Each bar's exact equity and buy-and-hold marks, for the research
+        # charts only (ADR 0814): the receipt's own curves, recomputed in the
+        # receipt's context, and never part of the receipt or the trace.
+        timed_equity = None
+        if with_analytics and _runs_targets(bt):
+            try:
+                benchmark = buy_and_hold_curve(
+                    records, Decimal(request.starting_cash), fee_bps, slippage_bps, slippage_mult
+                )
+            except ArithmeticError:
+                benchmark = None
+            if benchmark is not None:
+                timed_equity = equity_marks(records, benchmark)
         _reach(checkpoint, PHASE_RECEIPT, resolved)
         return ResearchResult(
             ok=True,
             legacy_receipt=receipt,
+            fill_model=fill_model("next_open", timeframe),
             detail=detail,
             refusal=None,
             fills=fills,
             costs=costs,
             holdout_check=holdout_check,
             analytics=analytics,
+            timed_equity=timed_equity,
         )
 
     def run_with_cost_reruns(self, request: ResearchRequest) -> ResearchResult:
@@ -759,7 +826,12 @@ class ResearchService:
 
         # Only the nominal run builds the trade list and risk metrics (when
         # this service builds them at all); the reruns need only their return.
-        result = self.run(request)
+        reuse = _CostReuse() if request.dataset_csv is not None else None
+        token = _cost_scope.set((self, request, reuse) if reuse is not None else None)
+        try:
+            result = self.run(request)
+        finally:
+            _cost_scope.reset(token)
         if not result.ok or result.costs is None:
             return result
         fee_bps = int(result.costs["fee_bps"])
@@ -770,13 +842,16 @@ class ResearchService:
         data_sha = receipt.get("data_manifest_sha256")
         data_sha = data_sha if isinstance(data_sha, str) else None
         nominal = _nominal_resolved(result)
-        gross = self.cost_rerun_return_pct(request, fee_bps=0, slippage_bps=0, data_manifest_sha256=data_sha)
+        gross = self.cost_rerun_return_pct(
+            request, fee_bps=0, slippage_bps=0, data_manifest_sha256=data_sha, _reuse=reuse
+        )
         _reach(self._checkpoint, PHASE_GROSS_RERUN, nominal)
         stressed = self.cost_rerun_return_pct(
             request,
             fee_bps=stressed_fee_bps,
             slippage_bps=stressed_slippage_bps,
             data_manifest_sha256=data_sha,
+            _reuse=reuse,
         )
         _reach(self._checkpoint, PHASE_STRESSED_RERUN, nominal)
         costs = {
@@ -799,6 +874,7 @@ class ResearchService:
         fee_bps: int,
         slippage_bps: int,
         data_manifest_sha256: str | None = None,
+        _reuse: _CostReuse | None = None,
     ) -> Decimal | None:
         """Rerun ``request`` at another fee and slippage; its exact return in percent.
 
@@ -812,7 +888,12 @@ class ResearchService:
         """
 
         rerun = self.cost_rerun(
-            request, fee_bps=fee_bps, slippage_bps=slippage_bps, data_manifest_sha256=data_manifest_sha256
+            request,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+            data_manifest_sha256=data_manifest_sha256,
+            with_trace=False,
+            _reuse=_reuse,
         )
         if rerun is None or not rerun.ok or rerun.costs is None:
             return None
@@ -826,6 +907,8 @@ class ResearchService:
         fee_bps: int,
         slippage_bps: int,
         data_manifest_sha256: str | None = None,
+        with_trace: bool = True,
+        _reuse: _CostReuse | None = None,
     ) -> ResearchResult | None:
         """Rerun ``request`` at another fee and slippage; the rerun's whole result.
 
@@ -837,11 +920,14 @@ class ResearchService:
         window pin and reaches no checkpoint. A refusal comes back as the
         refused result. ``None`` only when ``data_manifest_sha256`` is given
         and the rerun scored other dataset bytes than that digest names, so
-        no figure is ever read from other data.
+        no figure is ever read from other data. A caller reading only the
+        return may omit the explanation by passing with_trace=False.
         """
 
         rerun_request = replace(request, fee_bps=int(fee_bps), slippage_bps=int(slippage_bps), pin_id=None)
-        rerun = self._run(rerun_request, {}, with_coverage=False, with_analytics=False)
+        rerun = self._run(
+            rerun_request, {}, with_coverage=False, with_analytics=False, with_trace=with_trace, _reuse=_reuse
+        )
         if (
             rerun.ok
             and data_manifest_sha256 is not None
@@ -913,6 +999,7 @@ class ResearchService:
         venue: str,
         pair: str,
         tf: str,
+        _reuse: _CostReuse | None = None,
     ) -> tuple[list[Candle] | None, str | None, tuple[int, ...] | None, dict | None]:
         """Return (candles, manifest_sha, dropped_at, refusal).
 
@@ -931,7 +1018,7 @@ class ResearchService:
                 return None, None, None, refusal
             try:
                 body = csv_path.read_bytes()
-                parsed = parse_csv_with_counts(body)
+                parsed = _reuse.read(body) if _reuse is not None else parse_csv_with_counts(body)
                 candles = parsed.candles
                 dropped_at = parsed.dropped_at
                 digest = sha256_bytes(body)

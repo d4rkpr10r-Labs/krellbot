@@ -588,6 +588,7 @@ def _run_phase(
     before = None if path is None else _fingerprint(path)
     closes = PHASES[phase]
 
+    venue.mode = mode
     rc = run.tick(venue=VENUE, venue_obj=venue, reader=lambda _v, _p: _bars(closes), clock=lambda: NOW, home=home)
 
     # The tick completed, journaled each arm on this bar, and left the cache as it was.
@@ -705,6 +706,7 @@ def test_valid_cache_decides_paid_entries_as_before(mode, state, home, monkeypat
     _write_valid(home, cache)
     venue = _Venue()
 
+    venue.mode = mode
     rc = run.tick(venue=VENUE, venue_obj=venue, reader=lambda _v, _p: _bars(ENTRY), clock=lambda: NOW, home=home)
 
     assert rc == 0

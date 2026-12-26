@@ -43,7 +43,16 @@ Sources (all read-only):
      ``rate_limited`` alert per venue: a count of every stop, ``last_ts``,
      and a ``first_ts`` from the first stop after the venue's latest ack
      (the first stop when none follows it).
- 11. A broken license cache (M46.A7): a ``catalog/license-cache.json``
+ 11. Stop cancels not confirmed (M46.K7): an armed run whose stop cancel
+     record (``run.STOP_CANCEL_DIR``) is there ⇒ one critical
+     ``stop_cancel_held`` alert per (venue, pair), dated from the record's
+     last write, or 0 while that write is dated after the read
+     (:func:`stop_cancel_holds`). The record holds the run's new buys and
+     stop raises, and once a stop it names has left the book its exits,
+     Close and stop repair too, until the venue's record of that stop is
+     read; one that cannot be read holds all of them, and is listed too,
+     naming no order.
+ 12. A broken license cache (M46.A7): a ``catalog/license-cache.json``
      the tick cannot read as a license cache
      (``entitlements.license_cache_fault``) ⇒ one warning
      ``license_cache_broken`` alert whose code names the file. The tick
@@ -57,12 +66,14 @@ Alerts are deduped, severity-sorted (critical first), and ordered by
 ``last_ts`` descending inside each severity band. Acknowledgements
 persist in ``<home>/run/alerts-ack.json`` keyed by alert id; a new
 occurrence with a greater ``last_ts`` un-acknowledges the alert. For the
-ongoing ``scheduler_stale``, ``unresolved_order_aging``, ``feed_stale``
-and ``stop_price_unavailable`` conditions the occurrence is ``first_ts``,
-so an ack holds until the condition clears and recurs. ``tick_failure``
-is dated from its ``last_error`` write, and ``license_cache_broken`` from
-the file's last change (0 when that time is unknown or ahead of the read).
-A corrupt ack file is treated as empty and overwritten on the next ack.
+ongoing ``scheduler_stale``, ``unresolved_order_aging``, ``feed_stale``,
+``stop_price_unavailable`` and ``stop_cancel_held`` conditions the
+occurrence is ``first_ts``, so an ack holds until the condition clears
+and recurs (a rewritten stop cancel record is a new occurrence).
+``tick_failure`` is dated from its ``last_error`` write, and
+``license_cache_broken`` from the file's last change (0 when that time
+is unknown or ahead of the read). A corrupt ack file is treated as empty
+and overwritten on the next ack.
 """
 
 from __future__ import annotations
@@ -73,11 +84,13 @@ import sqlite3
 from collections.abc import Iterable
 from collections.abc import Mapping as _Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Protocol
 
+from krellbot import config as kb_config
 from krellbot import paths as kb_paths
-from krellbot.application import live_gate
+from krellbot.application import live_gate, watch_activity
 from krellbot.doctor import TICK_STALE_SECONDS
 
 SCHEMA_VERSION = "1"
@@ -91,6 +104,17 @@ METADATA_REFUSAL_KEY = "metadata_refusal"
 # refused, for cash (``insufficient_cash``) or the pair's minimums
 # (``minimum_not_met``). Its value is the code; the alert's kind is the key.
 ENTRY_SKIPPED_KEY = "entry_skipped"
+# ``run.RULES_KEPT_COPY`` and ``run.RULES_UNAVAILABLE``: a numbered paper run
+# whose strategy file can't be read follows the copy kept when it started and
+# holds new buys; with neither the file nor the copy it reads no candle, so its
+# stop goes unchecked. Both are states, not one bar's events: the tick records
+# each on every check while it lasts. An occurrence runs from the first record
+# of a (venue, pair) that carries the code until a later record of that pair
+# shows those rules read again (``_rules_read_again``), so its checks notify
+# once, an ack holds while it lasts, and losing them again raises it again.
+RULES_KEPT_CODE = "strategy_file_unreadable"
+RULES_UNAVAILABLE_CODE = "strategy_rules_unavailable"
+_RULES_LOST_CODES = (RULES_KEPT_CODE, RULES_UNAVAILABLE_CODE)
 
 KIND_TICK_FAILURE = "tick_failure"
 KIND_SCHEDULER_STALE = "scheduler_stale"
@@ -108,12 +132,18 @@ STOP_PRICE_UNAVAILABLE_KEY = "stop_price_unavailable"
 RATE_LIMIT_RECORD_KIND = "rate_limit"
 KIND_RATE_LIMITED = "rate_limited"
 RATE_LIMITED_CODE = "rate_limit_stop"
+# An armed run held by its stop cancel record (``run.STOP_CANCEL_DIR``): the
+# kind, and the code the tick journals for the hold (``run.STOP_CANCEL_UNRECONCILED``).
+KIND_STOP_CANCEL_HELD = "stop_cancel_held"
+STOP_CANCEL_HELD_CODE = "stop_cancel_unreconciled"
 # A license cache file the tick reads as no license; the alert's code is the
 # file's path under the home.
 KIND_LICENSE_CACHE_BROKEN = "license_cache_broken"
 # ``run.RECONCILED_REASON``: a record that accounts a reconciled intent's
 # outcome, not a tick that maintained a stop.
 _RECONCILED_REASON = "reconciled"
+# ``run.CLOSE_REASON``: an operator's close. It sells at a bar, but no rule of the run decides it.
+_CLOSE_REASON = "close"
 
 # Unresolved orders older than this surface as operator-supervision alerts.
 UNRESOLVED_AGING_SECONDS = 3600
@@ -126,10 +156,16 @@ STALE_CANDLE_TIMEFRAMES = 2
 # Conditions that stay true between reads. Their ``last_ts`` is the read time
 # (``now``) or the latest read that still shows them; the occurrence began at
 # ``first_ts`` (the venue's last tick, the order's first stamp, the tick that
-# first read a stale candle, the tick that first found no stop price) and
-# lasts until the condition clears.
+# first read a stale candle, the tick that first found no stop price, the
+# stop cancel record's last write) and lasts until the condition clears.
 _ONGOING_KINDS = frozenset(
-    {KIND_SCHEDULER_STALE, KIND_UNRESOLVED_ORDER_AGING, KIND_FEED_STALE, KIND_STOP_PRICE_UNAVAILABLE}
+    {
+        KIND_SCHEDULER_STALE,
+        KIND_UNRESOLVED_ORDER_AGING,
+        KIND_FEED_STALE,
+        KIND_STOP_PRICE_UNAVAILABLE,
+        KIND_STOP_CANCEL_HELD,
+    }
 )
 
 RESTORE_FENCE_REASON_PREFIX = "home restored"
@@ -343,15 +379,16 @@ def _read_journal_dicts(home: Path) -> list[dict]:
     return out
 
 
-def _iter_journal_records(home: Path) -> list[tuple[int, str, dict]]:
+def _iter_journal_records(home: Path) -> list[tuple[int, str, dict, int | float | None]]:
     """Read every tick of every ``<home>/journal/*.jsonl`` file.
 
     Unparseable lines are skipped silently; the file must not be
-    created on a missing home. Returns ``(ts, venue, detail_dict)``
-    tuples in the order the journal wrote them.
+    created on a missing home. Returns ``(ts, venue, detail_dict, bar)``
+    tuples in the order the journal wrote them, ``bar`` being the candle
+    the tick read (``_read_candle``).
     """
 
-    out: list[tuple[int, str, dict]] = []
+    out: list[tuple[int, str, dict, int | float | None]] = []
     for record in _read_journal_dicts(home):
         ts_raw = record.get("ts")
         kind = record.get("kind")
@@ -365,8 +402,26 @@ def _iter_journal_records(home: Path) -> list[tuple[int, str, dict]]:
             continue
         if not isinstance(detail, dict):
             continue
-        out.append((ts_raw, venue, detail))
+        out.append((ts_raw, venue, detail, _read_candle(record)))
     return out
+
+
+def _rules_read_again(code: str, detail: dict, bar: float | None) -> bool:
+    """Whether a record of the run's (venue, pair) shows the rules that ``code`` lost read again.
+
+    Only a check reads rules, and only one that read a bar: a record of a
+    reconciled order or an operator's close reads a bar but no rules, and a
+    check cut short reads none. Any such check read some rules, so it ends
+    ``strategy_rules_unavailable``, one that followed the copy included. Only
+    one without a refusal ends ``strategy_file_unreadable``: every bar the
+    copy decides carries one, its own hold or a hold set before or over it.
+    So a lost file stays one occurrence while the copy is lost too; lost rules
+    are raised beside it, and the copy coming back ends only those.
+    """
+
+    if bar is None or detail.get("reason") in (_RECONCILED_REASON, _CLOSE_REASON):
+        return False
+    return code == RULES_UNAVAILABLE_CODE or not detail.get(INTENT_REFUSED_KEY)
 
 
 def _bucket_journal_refusal(
@@ -403,13 +458,25 @@ def _collect_journal_refusals(home: Path) -> list[Alert]:
     the tick cannot fund, like a held ``intent_refused``: each bar adds to
     the one alert's count and ``last_ts``, its ``first_ts`` stays, so it
     notifies once per occurrence and an ack holds until a later skip.
+    Lost strategy rules are states instead (``_RULES_LOST_CODES``): each
+    such alert counts and dates only its latest occurrence.
     """
 
     buckets: dict[tuple[str, str | None, str | None, str | None], dict[str, object]] = {}
-    for ts, venue, detail in _iter_journal_records(home):
+    # The (code, venue, pair) whose lost rules were read again since that code's latest record.
+    rules_back: set[tuple[str, str, str | None]] = set()
+    for ts, venue, detail, bar in _iter_journal_records(home):
         reason = detail.get("reason")
         raw_pair = detail.get("pair")
         pair = raw_pair if isinstance(raw_pair, str) else None
+        for lost_code in _RULES_LOST_CODES:
+            lost = (INTENT_REFUSED_KEY, lost_code, venue, pair)
+            if detail.get(INTENT_REFUSED_KEY) == lost_code:
+                if (lost_code, venue, pair) in rules_back:
+                    rules_back.discard((lost_code, venue, pair))
+                    del buckets[lost]  # lost again: a new occurrence
+            elif lost in buckets and _rules_read_again(lost_code, detail, bar):
+                rules_back.add((lost_code, venue, pair))
         if reason == REASON_LIVE_REFUSED:
             raw_code = detail.get("code")
             code = raw_code if isinstance(raw_code, str) else None
@@ -541,7 +608,7 @@ def _occurrence_ts(alert: Alert) -> int:
     starts at ``first_ts`` and lasts until the condition clears.
     """
 
-    if alert.kind in _ONGOING_KINDS:
+    if alert.kind in _ONGOING_KINDS or (alert.kind == INTENT_REFUSED_KEY and alert.code in _RULES_LOST_CODES):
         return alert.first_ts
     return alert.last_ts
 
@@ -832,6 +899,118 @@ def current_arm_ticks(records: Iterable[object], armed: ArmedFeed) -> list[dict]
     return out
 
 
+def read_journal_records(home: Path) -> list[dict]:
+    """Return every valid tick record under ``<home>/journal/*.jsonl``.
+
+    Malformed lines and unreadable files are skipped, never fatal: the
+    history view is read-only evidence over an append-only journal, so a
+    torn last line must not take the panel down. Paper health and the
+    Operations status both read through this, so a run never reads two ways.
+    """
+
+    journal_dir = Path(home) / "journal"
+    if not journal_dir.is_dir():
+        return []
+    records: list[dict] = []
+    for path in sorted(journal_dir.glob("*.jsonl")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
+
+
+# Tick refusal codes that are a deliberate hold the person chose, not a fault:
+# the daily loss limit holding new buys. Paper health reports them as
+# ``held`` (with the code as ``held_reason``), and such a check still counts
+# as a successful one. The pause has its own ``paused`` state from config.
+# ``loss_limit_unavailable`` (the loss could not be measured) stays a refusal.
+DELIBERATE_HOLD_CODES = frozenset({"daily_loss_limit"})
+
+
+def tick_refusal_code(record: dict) -> str | None:
+    """Return the refusal code a tick record carries, else ``None``.
+
+    Refusal paths in the engine write a literal code: the live gate and
+    store refusals carry ``detail.code``, per-pack send refusals carry
+    ``detail.intent_refused``, and an instrument-metadata refusal carries
+    ``detail.metadata_refusal``. A plain decision ``reason`` is NOT a
+    refusal, so it is never reported as one.
+    """
+
+    detail = record.get("detail")
+    if not isinstance(detail, dict):
+        return None
+    for key in ("code", "intent_refused", "metadata_refusal"):
+        value = detail.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def paper_health_state(
+    armed: kb_config.ArmedPack, records: list[dict], *, timeframe_seconds: int | None, now: float
+) -> tuple[str, str | None]:
+    """Paper health's state of ``armed``'s current arm, and the code of a ``held`` check.
+
+    ``records`` are the arm's ticks, oldest first (``current_arm_ticks``).
+    One rule for ``GET /api/v1/paper/health`` and the Operations status, so
+    the same run never reads two ways.
+    """
+
+    latest = records[-1] if records else None
+    detail = latest.get("detail", {}) if latest else {}
+    reason = detail.get("reason")
+    refusal = tick_refusal_code(latest) if latest else None
+    bar_ts = latest.get("bar_ts") if latest else None
+    candle_stale = latest is not None and not candle_is_fresh(
+        bar_ts_ms=bar_ts, read_at=latest["ts"], timeframe_seconds=timeframe_seconds
+    )
+    try:
+        has_fill = any(Decimal(str(detail.get(k, "0"))) > 0 for k in ("entry_qty", "exit_qty", "stop_qty"))
+    except (InvalidOperation, ValueError):
+        has_fill = False
+    if kb_config.entries_held(armed):
+        return "paused", None
+    if armed.armed_at_ts <= 0:
+        return "unavailable", None
+    if detail.get("kill_switch") or detail.get("ensure_stop_failed") or detail.get("entries_blocked"):
+        return "blocked", None
+    if reason == "fetch_error":
+        return "feed_error", None
+    if reason == "check_incomplete":
+        return "check_incomplete", None
+    if refusal == "metadata_stale":
+        return "stale_rules", None
+    if refusal and refusal not in DELIBERATE_HOLD_CODES:
+        return "refused", None
+    if reason == "no_candles":
+        return "no_candles", None
+    if latest and (timeframe_seconds is None or not isinstance(bar_ts, (int, float))):
+        return "unavailable", None
+    if candle_stale:
+        return "stale_candles", None
+    if latest and now - latest["ts"] >= max(7200, (timeframe_seconds or 0) + 7200):
+        return "stale_check", None
+    # A deliberate hold reads as held only on a check that is otherwise
+    # good: a stale candle or an out-of-date check is a fault, and wins.
+    if refusal in DELIBERATE_HOLD_CODES:
+        return "held", refusal
+    if latest:
+        return ("filled" if has_fill else "checked"), None
+    return "waiting", None
+
+
 def _read_candle(record: dict) -> int | float | None:
     """The ``bar_ts`` of the candle a tick read, or ``None`` when it read none.
 
@@ -1004,6 +1183,105 @@ def _collect_stop_price_unavailable(home: Path) -> list[Alert]:
     ]
 
 
+@dataclass(frozen=True)
+class StopCancelHold:
+    """One armed run its stop cancel record holds (``run.STOP_CANCEL_DIR``).
+
+    ``order_ids`` are the stop orders the record names; none when it cannot be
+    read. ``written_at`` is the record's last write (unix seconds), or None.
+    """
+
+    venue: str
+    pair: str
+    mode: str
+    order_ids: tuple[str, ...]
+    written_at: int | None
+
+    def to_dict(self) -> dict[str, object]:
+        return {"venue": self.venue, "pair": self.pair, "mode": self.mode, "order_ids": list(self.order_ids)}
+
+
+def stop_cancel_holds(home: Path) -> list[StopCancelHold]:
+    """Each armed run whose stop cancel record is there, sorted by venue, pair and mode.
+
+    The record is the one ``run.tick`` and the close read for the run's
+    identity (``run._stop_cancel_path``): while it is there they hold the
+    run's exits, Close, stop repair, stop raises and new buys, or only its
+    stop raises and new buys while the venue shows the stop still resting.
+    A record no armed run owns holds nothing and is not listed. A record that
+    cannot be read is listed naming no order, as the tick then holds the run.
+    One whose presence cannot be checked is left out, so it costs no other
+    run's row. Reads only: no file is created or changed.
+
+    The armed runs come from ``config.load_config``, whose ``OSError`` or
+    ``ValueError`` propagates: unknown is not empty.
+    """
+
+    from krellbot import config as kb_config
+    from krellbot import run as kb_run
+
+    home = Path(home)
+    cfg = kb_config.load_config(home)
+    out: list[StopCancelHold] = []
+    for armed in cfg.armed:
+        try:
+            # A name that cannot be encoded has no record path, so no tick wrote one.
+            path = kb_run._stop_cancel_path(home, kb_run._ownership_identity(armed, armed.venue))
+            if not path.exists():
+                continue
+        except (OSError, ValueError):
+            continue
+        try:
+            terms = kb_run._stop_cancel_terms(path)
+        except (OSError, ValueError, RecursionError):
+            terms = None
+        try:
+            written_at: int | None = int(path.stat().st_mtime)
+        except (OSError, ValueError, OverflowError):
+            written_at = None
+        order_ids = tuple(terms[0]) if terms is not None else ()
+        out.append(StopCancelHold(armed.venue, armed.pair, armed.mode, order_ids, written_at))
+    return sorted(out, key=lambda hold: (hold.venue, hold.pair, hold.mode))
+
+
+def _collect_stop_cancel_held(home: Path, *, now: int) -> list[Alert]:
+    """Raise a critical alert for each armed run its stop cancel record holds.
+
+    One occurrence per record write: ``first_ts`` is the record's last write,
+    so polls notify once and an ack holds until the record is written again
+    (an exit or a Close records a new cancel, or a tick or a check of the stop
+    narrows it to the stops still resting). A write dated after the read (the
+    clock moved back) is dated 0, an unknown time, until the clock passes it,
+    so every poll until then is one occurrence too. The alert names the venue
+    and pair only, never an order id or a path. A record that cannot be read
+    still raises it; armed runs that cannot be read raise none.
+    """
+
+    try:
+        holds = stop_cancel_holds(home)
+    except (OSError, ValueError, RecursionError):
+        return []
+    out: list[Alert] = []
+    for hold in holds:
+        written_at = hold.written_at
+        occurred_at = written_at if written_at is not None and written_at <= int(now) else 0
+        out.append(
+            Alert(
+                id=_alert_id(KIND_STOP_CANCEL_HELD, STOP_CANCEL_HELD_CODE, hold.venue, hold.pair),
+                kind=KIND_STOP_CANCEL_HELD,
+                severity=SEVERITY_CRITICAL,
+                code=STOP_CANCEL_HELD_CODE,
+                venue=hold.venue,
+                pair=hold.pair,
+                count=1,
+                first_ts=occurred_at,
+                last_ts=int(now),
+                acknowledged=False,
+            )
+        )
+    return out
+
+
 def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Alert]:
     """Collect alerts from every read-only source and return them in a
     stable order.
@@ -1032,6 +1310,7 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
         (``rate_limited``)
       * a license cache file the tick cannot read as one
         (``license_cache_broken``)
+      * armed runs held by a stop cancel record (``stop_cancel_held``)
 
     The function never creates any file. An empty home yields ``[]``
     and leaves the filesystem untouched.
@@ -1045,12 +1324,30 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
     alerts.extend(_collect_journal_refusals(Path(home)))
     alerts.extend(_collect_rate_limited(Path(home), acks))
     alerts.extend(_collect_stop_price_unavailable(Path(home)))
+    alerts.extend(_collect_stop_cancel_held(Path(home), now=now))
     alerts.extend(_collect_tick_failure(Path(home), now=now))
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
     alerts.extend(_collect_feed_stale(Path(home)))
     if read_license_cache:
         alerts.extend(_collect_license_cache_broken(Path(home), now=now))
+    for venue, market, stamp in watch_activity.recent_activity(home, now):
+        kind = watch_activity.KIND
+        code = "yes_midpoint_moved_10pp"
+        alerts.append(
+            Alert(
+                _alert_id(kind, code, venue, market),
+                kind,
+                SEVERITY_WARNING,
+                code,
+                venue,
+                market,
+                1,
+                stamp,
+                stamp,
+                False,
+            )
+        )
     alerts = _apply_acks(alerts, acks)
     return _order(alerts)
 
@@ -1114,6 +1411,7 @@ __all__ = [
     "KIND_RATE_LIMITED",
     "KIND_RESTORE_FENCE",
     "KIND_SCHEDULER_STALE",
+    "KIND_STOP_CANCEL_HELD",
     "KIND_STOP_PRICE_UNAVAILABLE",
     "KIND_TICK_FAILURE",
     "KIND_UNRESOLVED_ORDER_AGING",
@@ -1122,11 +1420,13 @@ __all__ = [
     "SEVERITY_CRITICAL",
     "SEVERITY_WARNING",
     "STALE_CANDLE_TIMEFRAMES",
+    "STOP_CANCEL_HELD_CODE",
     "TIMEFRAME_SECONDS",
     "UNRESOLVED_AGING_SECONDS",
     "Alert",
     "ArmedFeed",
     "FeedFreshness",
+    "StopCancelHold",
     "acknowledge",
     "candle_is_fresh",
     "collect",
@@ -1134,4 +1434,5 @@ __all__ = [
     "current_arm_ticks",
     "feed_freshness",
     "pack_timeframe_seconds",
+    "stop_cancel_holds",
 ]
