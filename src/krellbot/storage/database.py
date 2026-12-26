@@ -147,12 +147,13 @@ class OperationalStore:
         existing = getattr(self._local, "conn", None)
         if existing is not None:
             return existing
-        if self.path.exists() and self.path.read_bytes()[:16] not in {
-            b"",
-            b"SQLite format 3\x00",
-        }:
-            raise StoreCorrupt("database header is not sqlite")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            # Only identify the file here. SQLite validates the schema below.
+            with self.path.open("rb", buffering=0) as database:
+                if database.read(16) not in {b"", b"SQLite format 3\x00"}:
+                    raise StoreCorrupt("database header is not sqlite")
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
             conn = sqlite3.connect(self.path, isolation_level=None, timeout=0.05, check_same_thread=False)
         except (sqlite3.DatabaseError, OSError) as exc:
