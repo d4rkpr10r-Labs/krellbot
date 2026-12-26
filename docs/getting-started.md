@@ -5,6 +5,19 @@ public release is paper-only and places no live orders. Try a free crypto
 strategy or test a forecast on Kalshi or Polymarket.
 Neither path requires an exchange account or API key.
 
+## Returning to a paper run
+
+If Welcome appears after restarting, choose **Open saved paper runs** to
+see your crypto paper runs that are still on, including ones with new buys
+paused. Opening Run does not start another strategy or place an order. If
+the shortcut is missing, choose **Let’s go**, then **Skip setup** and
+**Run** to check what is saved before starting anything.
+
+The shortcut does not appear for a run you stopped, even if it still holds
+a position, or for a prediction-market paper run on its own. In Run, choose
+**Advanced** and look under **Paper runs** for a stopped run. Prediction
+runs are listed at the top of Run.
+
 ## Install
 
 On Windows, use the [portable ZIP](#windows-x86-64-portable-zip).
@@ -63,9 +76,7 @@ unchanged and save the exact error message for a [bug report](#report-a-bug).
 
 ## Your first run
 
-On a fresh install, the first screen says **Try a pretend trading bot or
-explore prediction markets**. Choose **Let’s go** to try a crypto strategy
-with simulated money. **Browse markets** takes you
+On a fresh install, choose where to start. **Browse markets** takes you
 straight to [prediction markets](#try-a-prediction-market). It saves no
 crypto strategy and starts no run. You can always choose **Workspace** to
 start a crypto strategy later.
@@ -335,7 +346,12 @@ the new build after an upgrade has not been verified yet.
 
 To roll back, install the previous archive again. When the home holds only
 paper and prediction state, the previous build reads it as it is, with one
-exception below. A home with live state follows [Downgrades](#downgrades).
+exception below, and writes to it as it is: the order indexes a newer
+build adds to `ops.sqlite` use SQLite's JSON functions, and every write
+there keeps them up. Such writes were verified with SQLite 3.45.1, 3.46.1
+and 3.53.1; a runtime without the JSON functions is untested and may fail
+to write. Keep a backup of the home before upgrading. A home with live
+state follows [Downgrades](#downgrades).
 
 If you saved **Settings → Agents & limits** in the newer build and roll back
 to v0.9.9, v0.9.9 keeps the file but cannot read its format. Releases before
@@ -444,13 +460,15 @@ until you add a key and the scheduler runs a tick. See
 
 A pack is a JSON file. The format is open. You can write your own and put it in `~/.krellbot/packs/`. The client reads the file. It does not run code inside it.
 
-The packs we maintain are a separate download. Those names stay off the public page. $39 a month downloads them.
+The maintained pack catalogue costs **$39 a month**. To activate it, open
+**Settings → Trust & billing → Redeem activation key**, enter the key from
+your subscription, and choose **Redeem**. You can use your own packs,
+free starters and community packs without a subscription.
 
-```
-krellbot setup <license-key>
-```
-
-A pack you write does not need that key.
+Use Stripe’s billing portal to manage payments or cancel. Cancellation keeps
+access through the paid period. The initial subscription purchase has a
+14-day refund window. Stripe processes refunds, and a full refund revokes
+the associated entitlement. Your statutory consumer rights still apply.
 
 To share an unpaid community pack (separate from paid catalogue SKUs), see
 the authoring checklist in

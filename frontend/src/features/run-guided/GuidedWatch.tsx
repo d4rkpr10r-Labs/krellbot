@@ -76,6 +76,7 @@ import {
   positionText,
   runEntriesText,
 } from "./watchFacts";
+import { lastCheckOf, type RunRead } from "./botActivity";
 
 export type WatchClient = Partial<
   Pick<PaperClient, "getStatus" | "getHealth" | "getPosition" | "getChart" | "getDailyLossLimit" | "pauseEntries">
@@ -212,7 +213,7 @@ export function useGuidedPauses(): GuidedPauses {
 }
 
 /** A status read for this market that answered, and its number. */
-type StatusReadAnswer = { read: number; entriesPaused: boolean; client: WatchClient };
+type StatusReadAnswer = { read: number; entriesPaused: boolean };
 
 /** A status read that says nothing about this market's new buys: it failed, or didn't name this run. */
 type StatusReadMiss = { read: number; reason: string };
@@ -401,6 +402,8 @@ export type WatchRunFactsProps = {
   onStatusMutated?(): void;
   /** Pause new buys per market, kept by GuidedRun across remounts; without it, kept here. */
   pauses?: GuidedPauses;
+  /** Told the run's strategy and last market check whenever these reads change them. */
+  onRunRead?(read: RunRead): void;
 };
 
 type LossLimitRow = { text: string; caution: boolean };
@@ -416,6 +419,7 @@ export function WatchRunFacts({
   onGone,
   onStatusMutated,
   pauses: keptPauses,
+  onRunRead,
 }: WatchRunFactsProps): JSX.Element {
   const { venue, pair } = market;
   const select = useMemo<PaperStatusSelect>(() => ({ venue, pair }), [venue, pair]);
@@ -462,18 +466,15 @@ export function WatchRunFacts({
         (next) => {
           if (cancelled) return;
           setStatus({ status: "ready", value: next });
-          const matches = forMarket(next, select);
-          if (matches && next.mode === "paper" && typeof next.entries_paused === "boolean") {
-            setLastStatusRead({ read, entriesPaused: next.entries_paused, client });
+          if (forMarket(next, select)) {
+            setLastStatusRead({ read, entriesPaused: next.entries_paused === true });
           } else {
             setLastStatusMiss({
               read,
               reason:
                 next.armed !== true
                   ? `the status read says no run is armed on ${select.venue} ${select.pair}`
-                  : matches
-                    ? "the status read didn't confirm the paper run's entry setting"
-                    : `the status read didn't name ${select.venue} ${select.pair}`,
+                  : `the status read didn't name ${select.venue} ${select.pair}`,
             });
           }
           if (next.armed !== true) {
@@ -569,14 +570,18 @@ export function WatchRunFacts({
 
   const statusValue = status.status === "ready" && forMarket(status.value, select) ? status.value : null;
   const packId = statusValue?.pack_id ?? row?.pack_id ?? null;
+
+  // What your bot did reads the ledger by these reads' strategy and last check.
+  const lastCheck = lastCheckOf(health);
+  const onRunReadRef = useRef(onRunRead);
+  onRunReadRef.current = onRunRead;
+  useEffect(() => {
+    onRunReadRef.current?.({ packId, lastCheck });
+  }, [packId, lastCheck]);
+
   const strategyLabel = engineStrategyLabel(strategies, packId, select) ?? label;
   const fleetPaused = status.status === "loading" && !showFleetFallback ? null : row?.entries_paused ?? null;
-  const paused = statusValue === null ? fleetPaused :
-    typeof statusValue.entries_paused === "boolean" ? statusValue.entries_paused : null;
-  // The same client's confirmed setting stands during a background refresh.
-  // A failed reply, incomplete status or client change cannot authorize a pause.
-  const confirmed = statusValue?.mode === "paper" && statusValue.entries_paused === false &&
-    lastStatusRead?.client === client ? lastStatusRead : null;
+  const paused = statusValue !== null ? statusValue.entries_paused === true : fleetPaused;
   // Advanced offers its controls only for a paper run; the status read
   // decides, and the runs row stands in until it answers.
   const paperRun = (statusValue?.mode ?? row?.mode) === "paper";
@@ -706,7 +711,7 @@ export function WatchRunFacts({
           market={market}
           outcome={pauseOutcome}
           pauses={pauses}
-          lastStatusRead={confirmed}
+          lastStatusRead={lastStatusRead}
           onConfirmed={() => {
             onStatusMutatedRef.current?.();
           }}

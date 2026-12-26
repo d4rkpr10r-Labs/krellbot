@@ -1,101 +1,120 @@
 # Offline examples
 
-## Explore an ETH stop
+## ETH stop example
 
-On Workspace, select **Try an ETH stop example**. These saved simulations
-use 24 synthetic hourly candles for ETH-USD on Coinbase and 1,000 simulated
-USD. No key, network connection or paper account is needed. Looking at
-another stop distance changes only this example.
+On Workspace, choose **Try a stop example**. It works before the local
+session connects and needs no key or internet connection. It never
+leaves Workspace and changes no paper run, balance, order or setting.
 
-At the original distance of two average true ranges, the rising stop
-sells on bar 11. The static stop sells one bar later. The gap means the
-simulated fill can be below the trigger. Select seven average true ranges
-to see both rules hold through bar 11 and exit on bar 12. These are
-illustrations on a single synthetic day. They do not select an optimal
-distance or estimate the amount available to trade.
+The example uses the 24 synthetic hourly ETH-USD candles for Coinbase
+behind the 24-bar comparison in
+[Find where paper and replay diverged](paper-comparison.md). They are
+made up: not market data, a forecast or a result. A breakout strategy
+bought ETH during the rally. Bar 9 closed at 3601.79 USD and bar 10
+opened at 3061.52 USD. Bars count from 0, as **Why different?** counts
+them.
 
-Open **Rules and evidence for this distance** for the strategy, costs,
-pack, input, scenario, decision and ledger hashes. The comparison screen
-uses zero-based indices 10 and 11 for the same two bars.
+The example compares **Static v1** and **Ratcheted v1**, the rules that
+**Rerun the other rule** compares, in the engine's own words for each
+rule and for next-open fills. Each stop sits a multiple of the average
+true range (ATR) below the close of an entry signal. Choose 1, 2, 4 or
+7 × ATR to see the simulation saved for that distance. Choosing one
+recalculates nothing. **Reset stop distance** returns to 2 × ATR, the
+strategy's own. The screen shows at most 8 decimal places of a price;
+hover over a price with a mouse to see its exact saved value.
 
-## Reproduce the evidence
+| Distance | Static v1 | Ratcheted v1 |
+| --- | --- | --- |
+| 1, 2 or 4 × ATR | Holds through bar 10, sells on bar 11 at 2652.4031350 | Sells at bar 10's open less slippage, 3059.9892400 |
+| 7 × ATR | Holds through bar 10, sells on bar 11 at 2652.4031350 | Holds through bar 10, sells on bar 11 at 2652.4031350 |
 
-Run `python -m pytest tests/test_guided_spot.py` in the frozen development
-environment. It reproduces each trial with a private temporary dataset.
-The source is the J10 ETH breakout fixture in tests/fixtures/candles.
-For an intentional refresh, `python -m tests.test_guided_spot` rewrites
-only the example JSON. Review changes to all eight receipts and confirm
-the explanation still matches before accepting the update.
+At 2 × ATR the ratcheted stop rests at 3403.11301269531268. Bar 10 opens
+below it, so the stop sells at that open, less slippage. The static
+stop, 2963.885000000000210, stays below bar 10's low of 3009.57. Bar
+10's close meets the exit rule, but bar 11 opens at 2653.73, below the
+stop, so the stop sells at that open, less slippage, instead of the
+queued exit. A stop price is never a guaranteed fill. Each simulation
+starts with 1,000 USD and pays the 1.20% Coinbase paper fee and 0.05%
+slippage on each fill. Executable size is unknown. The example does not
+pick a best distance.
 
-## Try the three starter strategies
+The example's file loads only when you open it. If it cannot load, or
+its contents no longer fit the example's sentences, the example says it
+is unavailable and shows no numbers.
 
-In the first-run wizard, Workspace starter chooser or Strategies under Free Starter Examples, expand
-**Explore a pinned run** on any starter. All three use the same 49
-synthetic hourly Kraken SUI/USD candles even if you plan to run on a
-different market. Each example shows a buy signal, the next open fill,
-a same-bar stop if one occurred, and the final value including open
-positions.
+## Keep the example true
 
-Select 5%, 10% or the original allocation. This changes how much of
-1,000 simulated USD the example can use for a buy. The original rules,
-your saved settings and any active paper account remain unchanged. A
-smaller order limits exposure on that trade. It cannot guarantee a
-maximum loss.
+`tests/test_eth_stop_example_matches_the_engine.py` reruns both rules at
+every distance through `stop_variant`, the call behind **Rerun the other
+rule**, with a dataset stored in a temporary folder. It keeps only what
+the example shows and fails when
+`frontend/src/features/onboarding/ethStopExample.json` differs. It also
+checks that the Krellbot home is untouched. After an intended engine
+change, rewrite that file, then review the diff and the sentences above:
 
-The inputs extend the J11 moving-average crossover fixture with five
-synthetic bars that include a high-volume rise and reversal. Run
-`python -m pytest tests/test_pinned_starter_runs.py` to reproduce all
-nine results and check catalogue coverage. Use
-`python -m tests.test_pinned_starter_runs` for a deliberate refresh
-and review each changed receipt.
+```sh
+uv run python -m tests.test_eth_stop_example_matches_the_engine
+```
 
-## Check a running strategy before pausing buys
+## Starter example runs
 
-After starting your own paper run, open **Run**. A list can show **On**
-while the workstation is still confirming the selected market. **Pause new
-buys** stays disabled until a status reply confirms this paper run can
-take the action. If the status check fails, check the run again before
-acting. Viewing a pinned example cannot pause a strategy.
+In the first-run wizard, Workspace's starter chooser or Strategies under
+**Free Starter Examples**, choose **See an example run** on a starter.
+Every starter the catalogue ships has one: Dual moving average, Mean
+reversion and Range breakout. Opening one makes no API request and
+changes no strategy, paper run, balance, order or setting, nor the
+market or starter you choose. In Strategies it leaves the draft you are
+editing as it is and keeps its unsaved changes and cursor position:
+only **Use** replaces the draft, as it always has. The first one you open loads its
+code from the local app.
 
-## Replay a waiting decision on Kalshi or Polymarket
+All three use the same 84 synthetic hourly SUI/USD candles for Kraken,
+the starters' own market, whatever market you choose for your run. They
+are not market data, a forecast or a result. They were made up so that
+each starter makes one gain and one loss: the exit rule sells one trade
+at a gain and a stop sells the other at a loss. The totals do not show
+which starter is better. Bars count from 0.
 
-Start the local workstation. Choose **Run** and expand **Prediction
-paper runs** even if you have no runs. Open **Why is the paper run
-waiting?** and choose **Example venue**. These fixtures use the local
-replay engine without a provider connection, credentials or a saved run.
+The trade-off is buy size, the share of the balance each buy may spend,
+fees included. Choose 5%, 10% or the starter's own share to see the
+simulation saved for it. Choosing one recalculates nothing. The trades
+fall on the same bars at every size: a bigger share gains more on the
+trade that rises and loses more on the one that falls. **Reset buy
+size** returns to the starter's own share. Each run ends with no SUI
+and this cash, in USD after fees:
 
-**Replay the repeated book** keeps the decision pending. The second
-check returned the original observation, so no money was spent.
-**Replay a later book** finds a fresh quote with enough size two seconds
-after the decision. The example fills five YES contracts at 0.50 each.
-After fees the remaining balance is 97.4125 USD on Kalshi or 97.4375
-pUSD on Polymarket. Settlement is still unknown.
+| Starter | 5% | 10% | Own share |
+| --- | --- | --- | --- |
+| Dual moving average | 999.77 | 999.44 | 997.83 at 25% |
+| Mean reversion | 997.85 | 995.62 | 990.95 at 20% |
+| Range breakout | 1,004.72 | 1,009.39 | 1,018.60 at 20% |
 
-Choose **Restart the example** and repeat the two steps to see the same
-result. Changes in depth, price or fees can give different results on
-other recordings.
+Bar 82 opens at 20.20, below the Dual moving average and Mean reversion
+stops, so each sells at that open, less slippage: 20.1899000. The Range
+breakout stop, 24.72411698893721075, sells on bar 80 at that price, less
+slippage. A stop price is never a guaranteed fill. Each simulation
+fills at the next bar's open, starts with 1,000 USD and pays the 0.40%
+Kraken paper fee and 0.05% slippage on each fill. Executable size is
+unknown. The example does not pick a best size.
 
-## Review the example before starting your own run
+The example's file loads only when you open one. In Workspace's chooser
+and in Strategies a run shows only for the starter rules it used: the
+browser compares a digest of the starter's pack with the one saved with
+the run. If the file cannot load, its contents no longer fit the
+example's sentences or the rules differ, the example says it is
+unavailable and shows no numbers.
 
-On a spot starter card, **Explore a pinned run** keeps the example on
-Kraken SUI/USD. Changing **Example allocation** affects only that example.
-After choosing a strategy, check **Before this paper run** and the costs
-above **Start paper run**. They describe the selected market and saved
-strategy. For example, choosing Coinbase BTC/USD does not change the
-Kraken example or copy its trial allocation into your account.
+## Keep the starter examples true
 
-In **Markets**, open an eligible event contract and choose **Paper trade
-this market**. Expand **Try the pinned Kalshi example** or **Try the
-pinned Polymarket example** above the setup fields. This is a separate
-synthetic market with its own 90% YES forecast. Neither replay step starts
-a run or supplies your estimate. At the example price, five YES contracts
-cost 2.50 plus fees. Settlement at zero would lose 2.5875 USD on Kalshi
-or 2.5625 pUSD on Polymarket.
+`tests/test_starter_run_examples_match_the_engine.py` runs every starter
+the catalogue lists at each buy size through the backtest engine and the
+trade list Research shows, on synthetic candles it builds in code. It
+keeps only what the example shows or checks and fails when
+`frontend/src/features/onboarding/starterRuns.json` differs, so a
+changed engine answer, a changed starter or a starter added without an
+example fails there. After an intended change, rewrite that file, then
+review the diff and the sentences above:
 
-Close the example and review your own forecast or pack. Check the contract,
-minimum edge, size, limits and blocking conditions before choosing Start.
-Obtaining a current public book is separate from the offline replay.
-After **Check market now**, a complete fill shows the estimated advantage
-after fees at decision time and which side a later book could fill. A
-missing or inconsistent receipt leaves that explanation unknown. Open
-**Paper order receipts** for the actual simulated amounts.
+```sh
+uv run python -m tests.test_starter_run_examples_match_the_engine
+```
