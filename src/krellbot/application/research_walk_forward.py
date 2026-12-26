@@ -230,6 +230,7 @@ _SETUP_CODES = frozenset(
         "invalid_pack",
         "legacy_pack_not_runnable",
         "not_found",
+        "revision_changed",
         "pack_has_no_market",
         "pack_has_several_markets",
         "invalid_dataset",

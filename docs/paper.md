@@ -167,6 +167,28 @@ verified with SQLite 3.45.1, 3.46.1 and 3.53.1. A runtime without the JSON
 functions is untested and may fail to write. Keep a backup of the home
 before upgrading.
 
+### When a price read spans a candle close
+
+A scheduled check reads each market's recent candles. It uses the candle
+that is still forming only for prices, because its close can change until
+the exchange settles it. A candle can close while that read is under way.
+The strategy decides only on candles that had closed when the read began,
+going by the earlier of the computer clock's readings just before and just
+after the read. A candle that closed during the read is left to the next
+check, and the check prints
+`<venue> <pair>: skipped a candle that closed during the price read; the next check uses it unless a newer candle has closed by then`.
+Each check decides only on the newest closed candle. So the next check
+decides on the skipped candle's final close if it runs before the following
+candle closes; if it runs later, it decides on that newer candle and the
+skipped one is never decided.
+Nothing is refused: stops, exits and Close position work as usual. If the
+pack's timeframe cannot be read, the check records `fetch_error` with
+`UnknownCandleTimeframe` for that market, as for any failed read
+([ADR 0721](adr/0721-paper-candle-boundaries.md)). A paper run whose
+strategy file can't be read uses the timeframe of the copy kept when it
+started, and with no matching copy reads no candles at all (**Strategy
+file can't be read**, below).
+
 ## Stop, pause, Stop paper run and the kill switch
 
 This is what the engine does today.
@@ -191,6 +213,33 @@ This is what the engine does today.
   placing the stop fails, the tick market-exits the owned qty.
 - **Pause new buys** sets `entries_paused`. It stops new entries only.
   Exits, stop repair and `raise_stop` keep running.
+- **Strategy file can't be read.** Starting a paper run keeps a copy of the
+  exact strategy it checked, under `run/managed-exits/`; a run started
+  before copies were kept, or whose copy was damaged, gets one at its next
+  check while its file is unchanged. If the strategy file is later deleted,
+  or replaced by something Krellbot can't read (not a file, not JSON, cut
+  short, over 1 MiB, not a JSON object), the run keeps managing its position from that
+  copy: the stop, the strategy's exit, the holding time, profit sales and
+  the trail run as started, and candles are read at the strategy's own
+  timeframe, for **Close position** too. An edit made to the file before it
+  was lost stops applying, so the started rules can sell at once or move a
+  trailing stop. New buys are held (`strategy_file_unreadable`, recorded on
+  each bar the copy decides and raised in Operations once per loss of the
+  file) until the file can be read again: put it back, or stop and start
+  the run, which is the way after a home move or restore.
+  One bad read on a bar that buys, such as one taken while the file is being
+  saved, costs that bar's buy. A file holding any JSON object is followed,
+  as before. If the copy can't be read or no longer matches either, nothing is
+  guessed: no candles are read for the run, online or offline, so Krellbot
+  can't check its stop until the file is back. A limit buy that was waiting
+  is left alone meanwhile: a check the copy decides cancels it, and if the
+  file comes back first, it waits on from the next bar read, so a bar that
+  crossed its price meanwhile doesn't fill it. New buys stay held
+  (`strategy_rules_unavailable`), every check records it, Operations raises
+  it once while it lasts, the exchange's other runs are checked as usual,
+  and **Close position** sends nothing and says why. Put the original file
+  back at the path the run was started from: after a home move too, that
+  is the only way such a run recovers.
 - **Stop paper run** ends new buys. The default keeps managed exits.
   The run leaves the active list. With a position, its pinned strategy
   continues to check exits, repair its stop and raise it on paper ticks
@@ -207,8 +256,24 @@ This is what the engine does today.
   (never other holdings of the same coin) and journals what the paper venue
   executed (reason `close`). It then holds new entries with
   `closed_by_operator_at` until you resume new buys, or stop the run and arm
-  it again. It refuses, writing nothing, while ownership is ambiguous, an
-  order on the venue is unresolved, a tick is running, or nothing is owned.
+  it again. Before it answers, it runs the tick's
+  [paper loss check](global-paper-loss.md) on the latest closed candle it
+  read, so a sale that reaches a loss limit freezes new entries at once, as
+  does loss evidence that is stale or cannot be read. The
+  receipt then says so, or says that the check did not finish; the close
+  stands either way. It refuses, writing nothing, while ownership is
+  ambiguous, an order on the venue is unresolved, a tick is running, or
+  nothing is owned.
+  It closes only the run the panel showed, whose arm number the panel
+  sends (a request that names none closes the run armed when it starts).
+  If that run is armed again before its stop is cancelled, the close is
+  refused with `paper_run_changed`. If it is only stopped, the answer is
+  `not_armed` when that happened before the close took the venue's tick
+  lock, and `paper_run_changed` after. Either way nothing is cancelled or
+  sold, and the panel reads the market again: it says the run was
+  stopped, or shows the new run, whose pair must be typed again. Once the
+  stop is cancelled, the sale completes even if the run is stopped
+  meanwhile ([ADR 0631](adr/0631-paper-close-reviewed-run.md)).
   It runs under the kill switch. On Hyperliquid and HollaEx it prices the
   sale from the venue's own public candles, the ones the run's tick reads.
   On live it is settled from the venue's record (see
@@ -239,6 +304,14 @@ includes the in-progress bar, `pricing_close` is that forming close (not
 only the last closed close); otherwise it is the latest closed close. A
 stop fill lands at `min(stop, open) * (1 - sell_slip)` before any signal
 fill on the same bar. Strategy evaluation still acts on closed bars only.
+
+Protective stops can act on a low seen while a candle is still forming. If
+a read spans a close, the wallet counts as fully checked only the candles
+that had closed when the read began and, for a stop just placed or
+repaired, when it became active. A later check, also after a restart, still
+compares that candle's final low with the stop. When a read returns lows
+from two candles, the wallet checks them in time order and fills a resting
+stop once.
 
 ### Reading a paper tick
 
@@ -362,6 +435,16 @@ each paper wallet has recorded; a wallet keeps all of its fills. Event counts
 include earlier runs and settled contracts. Counts span
 generations and do not measure current holdings. The summary omits the freeze
 reason, forecasts and paths. A changed generation invalidates the read.
+
+Below the counts, **Forward paper accounts** lists each
+[forward paper account](forward-paper.md#during-an-entry-freeze) that holds
+something now or holds cash back for a resting buy: its kind, venue, markets
+and status, the exact amount of each asset it holds and the cash held back. It
+shows no price, cost or result. A freeze stops these accounts' new buys but
+closes nothing they hold. An account file that cannot be read makes the whole
+summary unavailable, as a damaged arm or wallet does. Without such an account
+the list and the `forward` field of
+`GET /api/v1/operations/entry-freeze/committed` are left out.
 
 **Release entry freeze** in Operations allows fresh decisions. It does not
 resume paused runs. A busy or damaged gate reports a control error separately

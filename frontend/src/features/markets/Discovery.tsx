@@ -1,11 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useId, useLayoutEffect, useReducer, useRef, useState, type Ref } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { PROVIDERS, type Provider } from "./client";
 import "./Discovery.css";
 
 const BASE = "/api/v1/prediction-discovery";
-/** The trial and the feed expire a book older than this, as the engine does. */
+/** The engine's age limit, for an answer from before the feed stated its own `max_age_ms`. */
 const MAX_AGE_MS = 60_000;
 type Group = { provider: Provider; market_ids: string[] };
 /** The exact object the feed names and the trial route takes back. */
@@ -21,6 +21,8 @@ const reasons = {
   not_open: "This contract is unavailable for new exposure.",
   depth_unknown: "A valid two-sided YES book is unavailable.",
   need_comparable_book: "Need another comparable book. Scan the same group again after 15 seconds.",
+  forecast_withheld: "The frozen forecast evaluation withholds this market until its test set is revealed, so it offers no trial.",
+  forecasts_unavailable: "The local forecast records could not be read, so no trial is offered. Open Forecast evaluation to check them.",
 };
 /** A watchlist read cannot be scanned again, so its rows wait for a capture or a scan from Browse contracts. */
 const WATCHED_NEED_BOOK = "Need another comparable book. Read the feed again after its next capture, or scan it in Browse contracts.";
@@ -37,11 +39,13 @@ type Item = {
   midpoint: string | null; bid: string | null; ask: string | null;
   change_points: string | null; from_bid: string | null; from_ask: string | null;
   at_ms: number | null; book_ms: number | null; from_ms: number | null; open_ms: number | null; close_ms: number | null;
+  /** When the market record in the latest capture was read. Absent from answers that predate it. */
+  market_observed_ms?: number | null;
 };
 /** A row with a comparable window. Only these carry a trial. */
 type Windowed = Item & { trial: Pin; from_ms: number; at_ms: number; book_ms: number;
   change_points: string; from_bid: string; from_ask: string; bid: string; ask: string; midpoint: string };
-type Feed = { version: 1; now_ms: number; items: Item[] };
+type Feed = { version: 1; now_ms: number; max_age_ms?: number; items: Item[] };
 type Coverage = { attempts: Record<Provider, number>; backlog: Record<Provider, number>; captured: number; gaps: number };
 type Order = { intent: keyof typeof intents; requested: string; filled: string };
 type Decision = { at_ms: number; status: string; reason: string; order?: Order };
@@ -81,13 +85,18 @@ function validItem(r: unknown): r is Item {
     && times.every(t => t === null || time(t)) && prices.every(p => p === null || decimal(p))
     && (!matches.includes("new") || r.open_ms !== null) && (!matches.includes("closing_soon") || r.close_ms !== null)))
     return false;
+  // The market record comes with its capture: known exactly when the capture is, and never read after it.
+  const market = r.market_observed_ms;
+  if (market !== undefined && (market === null ? r.at_ms !== null
+    : !time(market) || r.at_ms === null || market > (r.at_ms as number))) return false;
   if (r.trial === null) return r.reason !== null && known(reasons, r.reason) && !matches.includes("mover");
   return r.reason === null && validPin(r.trial, r) && times.every(time) && prices.every(decimal)
     && (r.from_ms as number) < (r.at_ms as number);
 }
 
 function validFeed(f: unknown): f is Feed {
-  return isObject(f) && f.version === 1 && time(f.now_ms) && Array.isArray(f.items) && f.items.every(validItem)
+  return isObject(f) && f.version === 1 && time(f.now_ms) && (f.max_age_ms === undefined || time(f.max_age_ms))
+    && Array.isArray(f.items) && f.items.every(validItem)
     && new Set(f.items.map(keyOf)).size === f.items.length;
 }
 
@@ -163,6 +172,16 @@ function failure(error: unknown, action: "read" | "scan" | "trial", scanned = ac
   return `${subject} unavailable. ${again}.`;
 }
 
+/**
+ * Time since a read was sent, which includes the server's work and a slow answer. Wall time counts a computer's
+ * sleep; monotonic time ignores a clock that is set back. The larger is kept, so it never runs backward.
+ */
+function since(): () => number {
+  const wall = Date.now(), steady = performance.now();
+  let age = 0;
+  return () => (age = Math.max(age, Date.now() - wall, performance.now() - steady));
+}
+
 export function useDiscovery() {
   const [feed, setFeed] = useState<Feed & Partial<Coverage>>();
   const [group, setGroup] = useState<Group>();
@@ -173,6 +192,8 @@ export function useDiscovery() {
   const heading = useRef<HTMLHeadingElement>(null);
   const reading = useRef<AbortController | null>(null);
   const running = useRef(new Map<string, AbortController>());
+  const clock = useRef<() => number>(() => 0);
+  const legacy = useRef(false);
   // Each read starts a new generation. Answers from an earlier one are dropped.
   const generation = useRef(0);
   useEffect(() => () => {
@@ -195,9 +216,15 @@ export function useDiscovery() {
     select("all");
     heading.current?.focus();
     try {
+      const age = since();
       const next = await request(contracts ? "/scan" : "", ctl.signal, contracts);
       if (contracts ? !validScan(next, contracts) : !validFeed(next)) throw new Mismatch();
-      if (current === generation.current) setFeed(next as Feed & Partial<Coverage>);
+      if (current === generation.current) {
+        // An older engine states no limit. Its answer is aged from when it is shown, as it was before.
+        legacy.current = (next as Feed).max_age_ms === undefined;
+        clock.current = legacy.current ? () => 0 : age;
+        setFeed(next as Feed & Partial<Coverage>);
+      }
     } catch (e) {
       if (!ctl.signal.aborted && current === generation.current) setError(failure(e, contracts ? "scan" : "read"));
     } finally {
@@ -227,7 +254,15 @@ export function useDiscovery() {
     // A filter change keeps the answer. A newer read or leaving Markets drops it.
     if (!ctl.signal.aborted && current === generation.current) setTrials(all => ({ ...all, [key]: state }));
   }
-  return { feed, group, busy, error, read, filter, select, heading, trials, trial };
+  /** Milliseconds since the shown feed was requested, or for an older engine's answer, since it was shown. */
+  const elapsed = () => clock.current();
+  /** The feed is on screen: start an older engine's clock, once. */
+  const shown = () => {
+    if (!legacy.current) return;
+    legacy.current = false;
+    clock.current = since();
+  };
+  return { feed, group, busy, error, read, filter, select, heading, trials, trial, elapsed, shown };
 }
 
 type Discovery = ReturnType<typeof useDiscovery>;
@@ -270,6 +305,20 @@ function movement(row: Windowed) {
   return `YES bid and ask both ${way} by at least ${size} percentage points over ${plural(seconds, "second")}.`;
 }
 
+/**
+ * Why the workstation would now refuse this row's evidence, as its trial route does: the contract closed, or the
+ * market record or book is over the limit. A row with no book and no match shows nothing that ages.
+ */
+function expiry(row: Item, asOf: number, limit: number): string | null {
+  if (row.book_ms === null && row.matches.length === 0) return null;
+  if (row.close_ms !== null && asOf >= row.close_ms) return "The contract has closed.";
+  // An answer without the market record's own time dates it by its capture.
+  const market = row.market_observed_ms ?? row.at_ms, book = row.book_ms;
+  const oldest = Math.min(market ?? Infinity, book ?? Infinity);
+  if (!(asOf - oldest > limit)) return null;
+  return `The ${oldest === book ? "book" : "market record"} is over ${plural(limit / 1000, "second")} old.`;
+}
+
 function decision(e: Decision) {
   const head = e.status === "waiting" ? "Waiting for a later book" : sentence(words(e.status));
   const why = e.status === "waiting" && e.reason === "awaiting_post_intent_book" ? ""
@@ -289,7 +338,10 @@ function TrialResult({ report, heading }: { report: Replay; heading: Ref<HTMLHea
   </section>;
 }
 
-function Row({ row, asOf, url, discovery }: { row: Item; asOf: number; url: (item: Item) => string; discovery: Discovery }) {
+function Row({ row, asOf, limit, clock, refresh, url, discovery }: {
+  row: Item; asOf: number; limit: number; clock: () => number; refresh: () => void;
+  url: (item: Item) => string; discovery: Discovery;
+}) {
   const id = useId();
   const box = useRef<HTMLLIElement>(null);
   const result = useRef<HTMLHeadingElement>(null);
@@ -307,11 +359,12 @@ function Row({ row, asOf, url, discovery }: { row: Item; asOf: number; url: (ite
     if (state?.status === "done") result.current?.focus();
     if (state?.status === "failed") refusal.current?.focus();
   }, [state?.status]);
-  const expired = row.book_ms !== null && (asOf - Math.min(row.book_ms, row.at_ms ?? row.book_ms) > MAX_AGE_MS
-    || (row.close_ms !== null && asOf >= row.close_ms));
+  const replaying = state?.status === "busy";
+  const why = expiry(row, asOf, limit);
+  // A running trial waits for the workstation's answer, which is its one outcome. Expiry shows again once it is in.
+  const expired = why !== null && !replaying;
   const scanned = Boolean(discovery.group);
   const reason = row.reason === "need_comparable_book" && !scanned ? WATCHED_NEED_BOOK : row.reason && reasons[row.reason];
-  const replaying = state?.status === "busy";
   const button = useRef<HTMLButtonElement>(null);
   const note = useRef<HTMLSpanElement>(null);
   const wasExpired = useRef(expired);
@@ -342,15 +395,22 @@ function Row({ row, asOf, url, discovery }: { row: Item; asOf: number; url: (ite
       : row.midpoint !== null && <span className="market-note">YES bid {row.bid} · ask {row.ask} · midpoint {row.midpoint}
         {" · "}book at <Time ms={row.book_ms} /></span>}
     {reason && <span className="market-note">{reason}</span>}
-    {expired && <span className="market-caution" id={id + "-expired"} tabIndex={-1} ref={note}>
-      {`Snapshot expired. ${scanned ? "Scan the group again" : "Read again"} for current matches.`}</span>}
     {windowed && (state?.status === "done" ? <TrialResult report={state.report} heading={result} />
       : state?.status === "failed" ? <p role="alert" tabIndex={-1} ref={refusal}>{state.message}</p>
       // A busy trial stays focusable until its result takes focus, so it is aria-disabled and guarded.
       : <button type="button" ref={button} disabled={expired} aria-disabled={replaying || undefined}
-        aria-describedby={id + "-title" + (expired ? " " + id + "-expired" : "")}
-        onClick={() => { if (!replaying) void discovery.trial(windowed); }}>
+        aria-describedby={id + "-title" + (expired ? ` ${id}-why ${id}-expired` : "")}
+        onClick={() => {
+          if (replaying) return;
+          // Timers can run late (a hidden tab, a busy page), so a click reads the clock itself.
+          if (expiry(row, clock(), limit) !== null) return refresh();
+          void discovery.trial(windowed);
+        }}>
         {replaying ? "Replaying…" : "Try on paper"}</button>)}
+    {/* Below the button, so turning it off moves nothing above. Not live: a screen reader hears no countdown. */}
+    {expired && <span className="market-note" id={id + "-why"}>{why}</span>}
+    {expired && <span className="market-caution" id={id + "-expired"} tabIndex={-1} ref={note} aria-describedby={id + "-why"}>
+      {`Snapshot expired. ${scanned ? "Scan the group again" : "Read again"} for current matches.`}</span>}
   </li>;
 }
 
@@ -367,18 +427,26 @@ function coverage(scan: Coverage, group: Group) {
 
 export function DiscoveryFeed({discovery, url}:{ discovery: Discovery; url: (item: Item) => string }) {
   const {feed, group, busy, error, read, filter, select, heading} = discovery;
-  const [elapsed, advance] = useState(0);
-  // The server's clock plus time on screen, so a skewed local clock cannot keep a trial open.
-  useEffect(() => {
-    advance(0);
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  // Each render reads the clock, so the first one already shows what has expired. A layout effect starts the
+  // timer before the browser can paint, and showing a hidden tab, whose timers may have been held back, checks again.
+  useLayoutEffect(() => {
     if (!feed) return;
-    const start = Date.now();
-    const interval = window.setInterval(() => advance(Date.now() - start), 1000);
-    return () => window.clearInterval(interval);
+    discovery.shown();
+    const interval = window.setInterval(refresh, 1000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [feed]);
   const items = feed?.items.filter(item => filter === "all" || item.matches.includes(filter));
   const scanned = group && feed?.attempts ? feed as Feed & Coverage : undefined;
   const shown = busy || error ? undefined : feed;
+  // The server's clock plus time since the read was sent, so a skewed local clock cannot keep a trial open.
+  const clock = () => (shown?.now_ms ?? 0) + discovery.elapsed();
+  const limit = shown?.max_age_ms ?? MAX_AGE_MS;
+  const asOf = clock();
   return <section className="market-panel" aria-label="Discovery feed">
     <div className="market-heading">
       <h2 tabIndex={-1} ref={heading} data-market-tool="feed">Discovery feed</h2>
@@ -410,6 +478,6 @@ export function DiscoveryFeed({discovery, url}:{ discovery: Discovery; url: (ite
         : group ? "No observations returned." : "No saved contracts yet."}</p>}
     </div>
     {shown && items?.length ? <ul className="discovery-list">{items.map(row => <Row key={keyOf(row)} row={row}
-      asOf={shown.now_ms + elapsed} url={url} discovery={discovery} />)}</ul> : null}
+      asOf={asOf} limit={limit} clock={clock} refresh={refresh} url={url} discovery={discovery} />)}</ul> : null}
   </section>;
 }

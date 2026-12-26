@@ -22,6 +22,13 @@ paper experiment** in Prediction markets. Until a revision is validated, none
 of these is offered, and the Prediction markets hint shows only while the
 editor holds the validated revision unchanged.
 
+Give each field one value in each object. Strategies refuses to save JSON that
+names a field twice in one object, such as two `max_account_pct` values or an
+escaped spelling of the same name, and keeps the text as typed. It does not
+open a pack file that does so, and **Import a strategy pack** in Prediction
+markets refuses one before any preview. Separate objects, such as two markets,
+may use the same names. See [ADR 0720](adr/0720-unambiguous-pack-input.md).
+
 **Export pack** in Strategies downloads the saved revision on screen as its
 exact stored bytes, through a read-only route that needs the workstation
 session. The browser checks that their SHA-256 is the revision id before it
@@ -63,10 +70,29 @@ example, "Password: none needed" and words between slashes ("Plan B: /buy/
 dips"). [ADR 1010](adr/1010-pack-export-and-routing.md) gives the full rule and
 more examples of both; neither list is complete.
 
+A saved revision is used only as the bytes it was saved with: its id is their
+SHA-256. If its file in the Krellbot home is later replaced or damaged,
+opening, validating, researching, exporting and starting it are refused with
+`revision_changed`, and an import does not count it as already here.
+Krellbot never saves over that file. Move `<id>.json` out of the drafts
+folder (keep it if you want to look at it), then save the revision again:
+it is stored as a new draft. Any other rules save as a new revision, even
+from the changed one. The library still lists such a revision until it is
+used. Krell may still show its confirmation card for one, but confirming it
+starts nothing. A paper start runs a copy of the checked bytes, so a later
+change to the draft file does not reach that run. Apply revision instead
+moves a run to the revision's draft file, which the run then reads on each
+check. A paper run reads at most 1 MiB of its strategy, so a larger
+revision can be opened, validated and researched but not run on paper. A
+change to the details file beside a revision alone (`<id>.meta.json`) is
+not checked. See [ADR 0719](adr/0719-draft-identity-on-use.md).
+
 ## Spot execution plans (1.1)
 
 In **Strategies → Technical JSON**, start with a v1 document, change
-`schema_version` to `1.1` and add this top-level `execution` object.
+`schema_version` to `1.1` and add this top-level `execution` object. Or open a
+complete plan from **Strategies → Plan examples**
+([trading modes](trading-modes.md#start-from-a-plan-example)).
 
 ```json
 {

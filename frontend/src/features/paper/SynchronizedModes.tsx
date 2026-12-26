@@ -14,7 +14,7 @@ export type BacktestLane = {
   status: string; reason: string | null; fills_complete: boolean; settings: BacktestSetting[]; last_bar_ms: number | null;
 };
 
-type Side = { signal: string; position: string | null } | null;
+type Side = { signal: string | null; position: string | null } | null;
 type Bar = { bar_ts: number; paper: Side; replay: Side; backtest?: BacktestBar | null; markers?: DecisionMarker[] };
 /** One lane on one bar; `absent` when the lane is known to have no bar there, so nothing is drawn. */
 type Reading = { signal: string | null; filled: boolean; text: string; absent?: boolean };

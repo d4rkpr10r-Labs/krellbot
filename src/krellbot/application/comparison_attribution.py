@@ -40,13 +40,13 @@ def _categories(row: dict) -> dict[str, str]:
         evidence = dict.fromkeys(CATEGORIES, "unknown")
         if cls == "bar_missing":
             evidence["data"] = "different"
-        elif row["reason_code"] not in ("duplicate_ticks", "tick_unreadable"):
+        elif row["reason_code"] not in ("duplicate_ticks", "tick_unreadable", "run_identity_unknown"):
             evidence["data"] = "paired"
         return evidence
     evidence = {
         # Paired refers only to the timestamp. Legacy ticks did not preserve full input candles.
         "data": "paired",
-        "gate": "different" if row["gate"] is not None else "not_applicable",
+        "gate": "not_applicable" if row["gate"] is None else "same" if cls == "match" else "different",
         "decision": "same" if cls == "match" else "different",
         "size": _fills(row, "qty"),
         "price": _fills(row, "price"),

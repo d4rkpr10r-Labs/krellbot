@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEv
 import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
 import { GridReplay } from "./GridReplay";
+import { parsePackJson, REPEATED_FIELD, REPEATED_FIELD_IN_FILE, repeatsAField } from "./packJson";
 import { EditorCsvExport } from "./EditorCsvExport";
 import { summarizeDraftState } from "./draftStateLabel";
 import type {
@@ -12,6 +13,7 @@ import type {
   ValidationError,
 } from "./client";
 import { OwnedStrategyForm } from "./OwnedStrategyForm";
+import { PlanExamples } from "./PlanExamples";
 import { StarterPicker } from "./StarterPicker";
 import type { StarterExample } from "./StarterPicker.client";
 import {
@@ -92,6 +94,8 @@ const MARKETS_HINT = {
 type ImportRefusal = {
   message: string;
   fromFile: boolean;
+  /** The text is JSON that names one field twice (ADR 0720). */
+  repeatedField?: boolean;
 };
 
 /** The draft, client and revision identity an asynchronous Save or
@@ -106,9 +110,17 @@ type DraftOpScope = {
   validateSeq: number | null;
 };
 
+/** Why `parsePack` returned null for `text`: a field named twice, or not a pack. */
+function packRefusal(text: string, fromFile: boolean): ImportRefusal {
+  if (repeatsAField(text)) {
+    return { message: fromFile ? REPEATED_FIELD_IN_FILE : REPEATED_FIELD, fromFile, repeatedField: true };
+  }
+  return { message: "Invalid JSON", fromFile };
+}
+
 function parsePack(text: string): Pack | null {
   try {
-    const value = JSON.parse(text);
+    const value = parsePackJson(text);
     if (value && typeof value === "object" && !Array.isArray(value)) {
       return value as Pack;
     }
@@ -275,8 +287,13 @@ export function Editor({
   // edits deliberately do NOT bump it: saving the currently edited draft
   // keeps applying its result (existing policy).
   const draftLifetime = useRef(0);
+  // The copy a mount opened stays named until a fresh draft replaces it.
+  const [copyShown, setCopyShown] = useState(copiedDraft !== undefined);
   const seedFreshDraft = (): void => {
     draftLifetime.current += 1;
+    // A starter, a plan example, a pack file or a new strategy is not that copy.
+    setCopyShown(false);
+    setRunningCopyOrigin(null);
   };
   // Latest-value mirrors readable from promise continuations after awaits.
   const clientRef = useRef(client);
@@ -384,6 +401,8 @@ export function Editor({
     () => (rawJson.trim() === "" ? true : readOwnedStrategy(currentPack) !== null),
     [rawJson, currentPack],
   );
+  // The form can't show text that names a field twice: say so, not that the pack is unsupported.
+  const repeatedField = useMemo(() => currentPack === null && repeatsAField(rawJson), [currentPack, rawJson]);
   // Unreadable JSON mid-edit leaves a starter a starter.
   const starterDraft =
     starterId !== null && (currentPack === null || currentPack.id === starterId);
@@ -439,6 +458,9 @@ export function Editor({
         setOwnedForm({ ...ownedForm, name: nextLabel });
       }
       setRawJson(JSON.stringify(merged, null, 2));
+    } else if (repeatsAField(rawJson)) {
+      // Rewriting the text would keep one of the two values: it stays as written.
+      setImportError(packRefusal(rawJson, false));
     } else {
       const seed: Pack = { label: nextLabel };
       setRawJson(JSON.stringify(seed, null, 2));
@@ -480,7 +502,7 @@ export function Editor({
   const requireValidPack = (): Pack | null => {
     const pack = parsePack(rawJson);
     if (!pack) {
-      setImportError({ message: "Invalid JSON", fromFile: false });
+      setImportError(packRefusal(rawJson, false));
       return null;
     }
     if (importError !== null) {
@@ -625,8 +647,9 @@ export function Editor({
 
   // Reads and seeds the draft from a chosen pack file. The Import button
   // never calls this: only an explicit file selection does. A file that
-  // does not parse refuses with "Invalid JSON" on the import-error
-  // surface and leaves the current draft untouched; that refusal is
+  // does not parse refuses with "Invalid JSON", and one that names a field
+  // twice with words saying so, on the import-error surface; either
+  // leaves the current draft untouched, and that refusal is
   // sticky against Import until another file is chosen or the raw JSON
   // is edited. After every completed read (success, refusal or read
   // error) the picker's value is cleared so choosing the same file
@@ -649,7 +672,7 @@ export function Editor({
       const text = typeof reader.result === "string" ? reader.result : "";
       const pack = parsePack(text);
       if (!pack) {
-        setImportError({ message: "Invalid JSON", fromFile: true });
+        setImportError(packRefusal(text, true));
         return;
       }
       // An imported file is a seed for a NEW draft, exactly like a starter
@@ -808,7 +831,9 @@ export function Editor({
         aria-live="polite"
         aria-atomic="true"
       >
-        {saving ? "Saving…" : exporting ? "Exporting…" : importError !== null ? (
+        {saving ? "Saving…" : exporting ? "Exporting…" : importError?.repeatedField ? (
+          "Repeated field; save blocked"
+        ) : importError !== null ? (
           <>Invalid <span>JSON</span>; save blocked</>
         ) : saveError !== null ? `Save failed: ${saveError}` : saveOutcome !== null ? "Saved" : ""}
       </div>
@@ -849,6 +874,11 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <StarterPicker onPick={handleStarterPick} compact={hasDraft} />
+              <PlanExamples
+                onOpen={handleStarterPick}
+                draft={rawJson}
+                unsavedWork={hasDraft && (lastSummary === null || editedSinceSave)}
+              />
               {ownedForm && formSupported ? (
                 <OwnedStrategyForm
                   state={ownedForm}
@@ -857,7 +887,12 @@ export function Editor({
                   onApply={(pack) => handleOwnedApply(pack)}
                 />
               ) : null}
-              {!formSupported && starterDraft ? (
+              {repeatedField ? (
+                <p className="kbot-strategy-editor__unsupported" data-testid="owned-strategy-form-repeated-field">
+                  {REPEATED_FIELD}
+                </p>
+              ) : null}
+              {!formSupported && starterDraft && !repeatedField ? (
                 <p
                   className="kbot-strategy-editor__json-only"
                   data-testid="owned-strategy-form-json-only"
@@ -865,7 +900,7 @@ export function Editor({
                   {JSON_ONLY_LINE}
                 </p>
               ) : null}
-              {!formSupported && !starterDraft ? (
+              {!formSupported && !starterDraft && !repeatedField ? (
                 <p
                   className="kbot-strategy-editor__unsupported"
                   data-testid="owned-strategy-form-unsupported"
@@ -885,7 +920,7 @@ export function Editor({
                     : `Copy of the running revision ${runningCopyOrigin.revision_id} — unsaved draft; Save creates a new revision`}
                 </p>
               ) : null}
-              {copiedDraft ? (
+              {copiedDraft && copyShown ? (
                 <p
                   className="kbot-strategy-editor__copy-origin"
                   data-testid="editor-copy-origin"

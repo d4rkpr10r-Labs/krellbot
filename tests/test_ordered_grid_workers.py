@@ -15,13 +15,14 @@ import json
 import multiprocessing
 import os
 import pickle
+import signal
 import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 import pytest
@@ -703,6 +704,45 @@ def test_a_process_left_once_another_has_ended_is_stopped_before_the_close_retur
             if process.is_alive():
                 process.kill()
             process.join()
+
+
+def _close_its_files_then_stay() -> None:
+    """A process that closes its files, which readies its sentinel, then goes on running."""
+
+    # Every file but the standard streams, among them the pipe whose other end is the process's sentinel.
+    listing = "/proc/self/fd" if os.path.isdir("/proc/self/fd") else "/dev/fd"
+    for fd in [int(name) for name in os.listdir(listing)]:
+        if fd > 2:
+            with suppress(OSError):  # the listing's own, closed already
+                os.close(fd)
+    time.sleep(60)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="On Windows a process's sentinel is its handle, which is ready only once the process has ended",
+)
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_a_process_that_closed_its_files_has_ended_before_the_close_returns(monkeypatch, in_flight):
+    """A sentinel is ready once its process closes its files, a moment before the process ends, or long before."""
+
+    from multiprocessing.connection import wait
+
+    monkeypatch.setattr(trial_workers, "_GRACE_SECONDS", 0.1)
+    process = multiprocessing.get_context("spawn").Process(target=_close_its_files_then_stay)
+    process.start()
+    try:
+        # Its sentinel is ready, yet it is still running.
+        assert wait([process.sentinel], 60) and process.exitcode is None
+        trial_workers._end([process], in_flight=in_flight)
+        # It did not end by itself, so the close stopped it, and returned only once it had ended: no longer a child.
+        # On macOS a child too slow to act on the first signal within the grace is ended by the second.
+        assert process.exitcode in (-signal.SIGTERM, -signal.SIGKILL)
+        assert process not in multiprocessing.active_children()
+    finally:
+        if process.exitcode is None:
+            process.kill()
+        process.join()
 
 
 def test_a_trial_in_flight_at_the_close_hands_back_its_outcome_however_long_it_takes(monkeypatch):

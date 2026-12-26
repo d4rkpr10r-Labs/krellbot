@@ -51,7 +51,7 @@ const VENUE_REASON: Record<string, string> = {
   invalid: "the capture cannot be read or does not match this market",
   source_change: "the capture's resolution source differs from these terms",
   terms_change: "the capture's rule text or close time differs from these terms",
-  ineligible: "the market cannot trade at the reference time, or the capture is dated after it",
+  ineligible: "the market cannot trade at the reference time, the capture is dated after it, or its market record or book was read before the market opened",
   currency_mismatch: "the market does not settle in this venue's own cash",
   settlement: "the market already has a result",
   no_depth: "the capture has no book",

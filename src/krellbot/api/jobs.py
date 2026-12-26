@@ -708,21 +708,24 @@ def _record_text(record: Any, section: str, key: str) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _pack_identity(path: Path) -> dict:
+def _pack_identity(path: Path, pack: dict | None = None) -> dict:
     """Resolve a pack file's receipt identity and strategy id, or nothing.
 
     ``pack_sha256`` is the receipt's identity: canonical JSON of the
     editor-stripped pack (``backtest.receipt.pack_sha256``), never the
     file's raw-byte hash. A file that is not a JSON object resolves nothing.
+    A saved revision's ``pack``, already read and checked against its id
+    (``_resolve_pack_path``), is used instead of reading ``path`` again.
     """
 
     from krellbot.backtest.receipt import pack_sha256
     from krellbot.strategy_ir.v1 import strip_editor
 
-    try:
-        pack = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    if pack is None:
+        try:
+            pack = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
     if not isinstance(pack, dict):
         return {}
     out: dict = {"pack_sha256": pack_sha256(strip_editor(pack))}
@@ -732,15 +735,19 @@ def _pack_identity(path: Path) -> dict:
     return out
 
 
-def _pack_markets(pack_path: Any) -> list[tuple[str, str]]:
-    """The ``(venue, pair)`` markets a pack file names, in order; none when it cannot say."""
+def _pack_markets(pack_path: Any, pack: dict | None = None) -> list[tuple[str, str]]:
+    """The ``(venue, pair)`` markets a pack file names, in order; none when it cannot say.
+
+    A saved revision's checked ``pack`` is used instead of reading ``pack_path`` again.
+    """
 
     if not pack_path:
         return []
-    try:
-        pack = json.loads(Path(str(pack_path)).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    if pack is None:
+        try:
+            pack = json.loads(Path(str(pack_path)).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
     markets = pack.get("markets") if isinstance(pack, dict) else None
     if not isinstance(markets, list):
         return []
@@ -759,17 +766,18 @@ def _market_words(markets: list[tuple[str, str]]) -> str:
     return ", ".join(f"{venue} {pair}" for venue, pair in markets)
 
 
-def _resolve_market(pack_path: Any, venue: Any, pair: Any) -> tuple[str, Any, dict | None]:
+def _resolve_market(pack_path: Any, venue: Any, pair: Any, pack: dict | None = None) -> tuple[str, Any, dict | None]:
     """The venue and pair a research request runs, or a plain-words refusal.
 
     A request that names a venue keeps it. One that names none runs the pack's
     only market; a pack with several markets needs one named (a ``pair`` that
     matches exactly one market names it). A venue the pack has no market for is
     refused with the pack's markets named. A pack that names no markets resolves
-    nothing here: the research run refuses that pack in its own words.
+    nothing here: the research run refuses that pack in its own words. A saved
+    revision's checked ``pack`` is read instead of ``pack_path``.
     """
 
-    markets = _pack_markets(pack_path)
+    markets = _pack_markets(pack_path, pack)
     venue_text = venue if isinstance(venue, str) and venue else ""
     pair_text = pair if isinstance(pair, str) and pair else None
     if not markets:
@@ -2059,6 +2067,114 @@ class JobManager:
             bound = False
         return (series, None) if bound else (None, JOB_ERROR_EQUITY_UNREADABLE)
 
+    def window_evidence(self, job_id: str) -> tuple[dict, dict | None, dict | None] | None:
+        """A succeeded research.backtest's stored result, run record and coverage record (ADR 0718).
+
+        ``None`` for any other job, and ``None`` for a record the job never
+        kept. Nothing is copied: these records are replaced whole, never
+        changed in place, and the caller only reads them.
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if (
+                internal is None
+                or internal.kind != JOB_KIND_RESEARCH_BACKTEST
+                or internal.job.state != JOB_STATE_SUCCEEDED
+                or not isinstance(internal.result, dict)
+            ):
+                return None
+            return internal.result, internal.run, internal.coverage
+
+    def revision_runs(self, job_id: str) -> tuple[dict | None, list[dict]]:
+        """``job_id``'s run record and the research.backtest jobs that ran a saved revision of its strategy (V-09).
+
+        The record is ``None`` for an unknown job or one with no run record,
+        and nothing is listed when it names no strategy. One ``{"job_id",
+        "state", "revision_id", "run", "receipt", "trace"}`` per listed job.
+        An ended job is listed when its run record names that strategy and
+        the saved revision it ran, a succeeded one with its stored receipt and
+        decision trace. A job that has not ended is listed by the revision its
+        request names, whatever its strategy, with none of them. A run of a
+        pack file is not listed. Nothing is copied: an ended job's run record
+        and result are replaced whole, never changed in place, and the caller
+        only reads them. Newest first by the second each job was created;
+        jobs created in the same second follow their job ids, which are
+        random rather than the order they ran, so the order is the same after
+        a restart.
+        """
+
+        listed: list[tuple[str, str, dict]] = []
+        with self._lock:
+            opened = self._jobs.get(job_id)
+            record = opened.run if opened is not None and isinstance(opened.run, dict) else None
+            strategy_id = _record_text(record, "request", "strategy_id")
+            if strategy_id is None:
+                return record, []
+            for internal in self._jobs.values():
+                if internal.kind != JOB_KIND_RESEARCH_BACKTEST:
+                    continue
+                state = internal.job.state
+                if state not in JOB_STATES_TERMINAL:
+                    revision = internal.request.get("revision_id")
+                    if isinstance(revision, str) and revision and not internal.request.get("pack_path"):
+                        row = {"revision_id": revision, "run": None, "receipt": None, "trace": None}
+                        listed.append(
+                            (internal.created_at, internal.id, {"job_id": internal.id, "state": state, **row})
+                        )
+                    continue
+                revision = _record_text(internal.run, "request", "revision_id")
+                if revision is None or _record_text(internal.run, "request", "strategy_id") != strategy_id:
+                    continue
+                result = internal.result if state == JOB_STATE_SUCCEEDED and isinstance(internal.result, dict) else {}
+                row = {
+                    "job_id": internal.id,
+                    "state": state,
+                    "revision_id": revision,
+                    "run": internal.run,
+                    "receipt": result.get("legacy_receipt"),
+                    "trace": result.get("trace"),
+                }
+                listed.append((internal.created_at, internal.id, row))
+        # By job id, then newest second first: the sort is stable, so a tie keeps the job ids' order.
+        listed.sort(key=lambda entry: entry[1])
+        listed.sort(key=lambda entry: entry[0], reverse=True)
+        return record, [row for _created, _job_id, row in listed]
+
+    def costs_side_car(self, job_id: str) -> object | None:
+        """``job_id``'s costs side-car as stored, or ``None`` when it is missing, damaged or over its bound.
+
+        Read once and bounded (``comparison_history.read_side_car``, at most
+        ``COSTS_MAX_BYTES``), from the path the job id names; the caller
+        checks it against the run. The read blocks on the disk, so an
+        ``async`` caller runs it off its event loop.
+        """
+
+        from krellbot.application import comparison_history
+
+        return comparison_history.read_side_car(self._costs_path(job_id), comparison_history.COSTS_MAX_BYTES)
+
+    def depth_side_cars(self, job_id: str) -> tuple[object | None, object | None]:
+        """``job_id``'s fills and costs side-cars as stored, for a recorded depth check (ADR 0715).
+
+        Each is read once and bounded (``comparison_history.read_side_car``)
+        from the path the job id names, and is ``None`` when it is missing,
+        damaged, over its bound, not a regular file, or a link. The caller
+        checks both against the run. The read blocks on the disk, so an
+        ``async`` caller runs it off its event loop.
+        """
+
+        from krellbot.application import comparison_history
+
+        def read(path: Path | None, max_bytes: int) -> object | None:
+            # A link is never followed here, as a home backup never follows one.
+            return None if path is None or os.path.islink(path) else comparison_history.read_side_car(path, max_bytes)
+
+        return (
+            read(self._fills_path(job_id), comparison_history.FILLS_MAX_BYTES),
+            read(self._costs_path(job_id), comparison_history.COSTS_MAX_BYTES),
+        )
+
     def analytics_for(self, job_id: str) -> dict | None:
         """Return the trade list and risk metrics side-car for ``job_id``, or ``None``.
 
@@ -2387,16 +2503,21 @@ class JobManager:
         parse or not an object is refused ``invalid_pack`` in fixed words:
         the sweep's size cannot be known from it. A grid times its cost
         scenarios over the cap is refused ``sweep_too_large``. A revision the
-        draft store does not hold is the runner's to refuse (``not_found``),
-        and the runner checks the size again before its first trial.
+        draft store does not hold, or whose file changed since it was saved,
+        is the runner's to refuse (``not_found``, ``revision_changed``), and
+        the runner checks the size again before its first trial.
         """
 
         from krellbot.application.research import ResearchService
 
-        pack_path, refusal = self._resolve_pack_path(request_payload)
+        pack_path, pack, refusal = self._resolve_pack_path(request_payload)
+        if refusal is not None and refusal["code"] == "missing_pack":
+            # A saved revision whose file cannot be read: unreadable, as above.
+            return {"code": "invalid_pack", "message": SWEEP_PACK_UNREADABLE_MESSAGE}
         if refusal is not None or not pack_path:
             return None
-        pack = ResearchService(home=self._home).load_pack(Path(str(pack_path)))
+        if pack is None:
+            pack = ResearchService(home=self._home).load_pack(Path(str(pack_path)))
         if pack is None:
             return {"code": "invalid_pack", "message": SWEEP_PACK_UNREADABLE_MESSAGE}
         return sweep_size_refusal(pack, request_payload)
@@ -2450,18 +2571,23 @@ class JobManager:
         declared bounds that differ from the lock are refused
         ``holdout_lock_changed``.
         What cannot be resolved here (a revision the draft store does not
-        hold, a market, a dataset that cannot be read, a window that is not
-        whole numbers) is the runner's to refuse; it plans and checks the
-        folds again before its first trial.
+        hold or whose file changed since it was saved, a market, a dataset
+        that cannot be read, a window that is not whole numbers) is the
+        runner's to refuse; it plans and checks the folds again before its
+        first trial.
         """
 
         from krellbot.application.research import ResearchService
         from krellbot.pack import lint as pack_lint
 
-        pack_path, refusal = self._resolve_pack_path(request_payload)
+        pack_path, pack, refusal = self._resolve_pack_path(request_payload)
+        if refusal is not None and refusal["code"] == "missing_pack":
+            # A saved revision whose file cannot be read: unreadable, as above.
+            return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_UNREADABLE_MESSAGE}
         if refusal is not None or not pack_path:
             return None
-        pack = ResearchService(home=self._home).load_pack(Path(str(pack_path)))
+        if pack is None:
+            pack = ResearchService(home=self._home).load_pack(Path(str(pack_path)))
         if pack is None:
             return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_UNREADABLE_MESSAGE}
         # The grid's size first, as the sweep and the runner check it: a grid over the cap is named with its
@@ -2477,7 +2603,9 @@ class JobManager:
             lint_errors = ["nested too deep to lint"]
         if lint_errors:
             return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_INVALID_MESSAGE}
-        venue, pair, refusal = _resolve_market(pack_path, request_payload.get("venue"), request_payload.get("pair"))
+        venue, pair, refusal = _resolve_market(
+            pack_path, request_payload.get("venue"), request_payload.get("pair"), pack
+        )
         if refusal is not None:
             return None
         dataset_csv, refusal = _resolve_dataset_id(
@@ -3479,29 +3607,44 @@ class JobManager:
             refusal = self._record_holdout(run_job, outcome, identity, store_held=store_held)
         return (None if refusal is None else refusal["code"]), run_job.holdout_reveal
 
-    def _resolve_pack_path(self, request_payload: dict) -> tuple[Any, dict | None]:
+    def _resolve_pack_path(self, request_payload: dict) -> tuple[Any, dict | None, dict | None]:
         """The pack file a research request runs: its ``pack_path``, else its revision's file.
 
-        Returns ``(pack_path, refusal)``; ``refusal`` is the ``not_found``
-        outcome of a revision the draft store does not hold. The request's
-        ``pack_path`` wins over its ``revision_id``, as the API's refusal of
-        both together expects.
+        Returns ``(pack_path, pack, refusal)``. A revision's ``pack`` comes
+        from one read of its file checked against its id
+        (``StrategyDraftService.checked_revision``), and is what the job
+        identifies, places, sizes and scores: the file is not read again, so
+        one replaced after this check never runs under the revision's id.
+        ``pack`` is ``None`` for a ``pack_path``, which is read as before.
+        ``refusal`` is the ``not_found`` outcome of a revision the draft store
+        does not hold, ``revision_changed`` for one whose file no longer holds
+        the bytes its id names, and ``missing_pack`` for one whose file cannot
+        be read. The request's ``pack_path`` wins over its ``revision_id``, as
+        the API's refusal of both together expects.
         """
 
         pack_path = request_payload.get("pack_path", "")
         revision_id = request_payload.get("revision_id")
         if not pack_path and isinstance(revision_id, str) and revision_id:
-            from krellbot.application.strategy import RevisionNotFound, StrategyDraftService
+            from krellbot.application.strategy import (
+                REVISION_CHANGED,
+                RevisionChanged,
+                RevisionNotFound,
+                StrategyDraftService,
+                revision_unreadable_message,
+            )
 
             try:
-                pack_path = str(StrategyDraftService(home=self._home).revision_path(revision_id))
+                path, _raw, pack = StrategyDraftService(home=self._home).checked_revision(revision_id)
+            except RevisionChanged as exc:
+                return "", None, {"ok": False, "code": REVISION_CHANGED, "message": exc.message}
             except RevisionNotFound:
-                return "", {
-                    "ok": False,
-                    "code": JOB_ERROR_NOT_FOUND,
-                    "message": "revision not found",
-                }
-        return pack_path, None
+                return "", None, {"ok": False, "code": JOB_ERROR_NOT_FOUND, "message": "revision not found"}
+            except OSError:
+                message = revision_unreadable_message(revision_id)
+                return "", None, {"ok": False, "code": "missing_pack", "message": message}
+            return str(path), pack, None
+        return pack_path, None, None
 
     def _research_request(self, request_payload: dict, identity: dict) -> tuple[Any, dict | None]:
         """The ``ResearchRequest`` a research request makes, and the run inputs the job layer resolves.
@@ -3517,12 +3660,14 @@ class JobManager:
         from krellbot.application.research import ResearchRequest
 
         identity["engine_version"] = engine_version
-        pack_path, refused = self._resolve_pack_path(request_payload)
+        pack_path, pack, refused = self._resolve_pack_path(request_payload)
         if refused is not None:
             return None, refused
         if pack_path:
-            identity.update(_pack_identity(Path(str(pack_path))))
-        venue, pair, refusal = _resolve_market(pack_path, request_payload.get("venue"), request_payload.get("pair"))
+            identity.update(_pack_identity(Path(str(pack_path)), pack))
+        venue, pair, refusal = _resolve_market(
+            pack_path, request_payload.get("venue"), request_payload.get("pair"), pack
+        )
         if refusal is not None:
             return None, {"ok": False, **refusal}
         if venue:
@@ -3555,6 +3700,8 @@ class JobManager:
 
         kwargs: dict = {
             "pack_path": Path(str(pack_path)) if pack_path else Path("."),
+            # A saved revision runs the pack checked against its id, never its file read again.
+            "pack": pack,
             "venue": str(venue),
             "pair": str(pair) if isinstance(pair, str) else None,
             "timeframe": str(timeframe) if isinstance(timeframe, str) else None,
@@ -3621,7 +3768,9 @@ class JobManager:
         base_request, refused = self._research_request(request_payload, base_identity)
         if refused is not None:
             return None, failed(refused.get("code"))
-        pack = ResearchService(home=self._home).load_pack(base_request.pack_path)
+        pack = base_request.pack
+        if pack is None:
+            pack = ResearchService(home=self._home).load_pack(base_request.pack_path)
         if pack is None:
             return None, failed("missing_pack")
         if pack_lint.is_legacy(pack):

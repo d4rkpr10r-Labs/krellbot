@@ -550,6 +550,14 @@
   min-width: 0;
 }
 
+/* A starter's list row: the starter, then its example run link and, when
+ * open, the example under it (StarterRunExample: a 44px text link, and a
+ * hairline, never a box). */
+.kbot-strategy-editor .kbot-starter-picker__row {
+  display: grid;
+  min-width: 0;
+}
+
 /* Label + description share the readable track; Use stays auto-sized.
  * Three un-placed children in a two-column grid crushed the label to 0
  * and left Use ~26px wide (one letter per line at 1440×900). */
@@ -582,6 +590,26 @@
   max-width: 100%;
   white-space: normal;
   padding-inline: var(--space-4);
+}
+
+/* Above a draft each starter's link sits beside its name, set apart from
+ * the next starter by a wider gap. A row with its example open takes a
+ * whole line, the example under its starter; the starters after it follow. */
+.kbot-strategy-editor [data-compact] .kbot-starter-picker__list {
+  column-gap: var(--space-5);
+}
+
+.kbot-strategy-editor [data-compact] .kbot-starter-picker__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+
+.kbot-strategy-editor [data-compact] .kbot-starter-picker__row:has(> .starter-run-slot),
+.kbot-strategy-editor [data-compact] .kbot-starter-picker__row > .starter-run-slot {
+  flex-basis: 100%;
 }
 
 .kbot-strategy-editor .kbot-starter-picker__item-label {

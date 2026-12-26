@@ -425,6 +425,37 @@ def save_config(home: Path, config: Config) -> None:
         _now_loaded(config, payload, exact=exact)
 
 
+def save_paid_provenance(home: Path, arms: list[ArmedPack]) -> set[tuple[str, str]]:
+    """Promote only still-present, exact armed revisions under the config save lock."""
+    by_market = {_record_key(arm): arm for arm in arms if arm.stored is not None}
+    saved: set[tuple[str, str]] = set()
+    with _save_lock(home):
+        path = config_path(home)
+        current = _read_file(path)
+        entries = current.get("armed") if current else None
+        if not isinstance(entries, list):
+            return saved
+        changed = False
+        for entry in entries:
+            market = _entry_key(entry)
+            arm = by_market.pop(market, None) if market is not None else None
+            if (
+                market is None
+                or arm is None
+                or not isinstance(entry, dict)
+                or _run(entry) != _run(arm.stored.raw)
+                or entry.get("pack_sha256") != arm.pack_sha256
+            ):
+                continue
+            if entry.get("requires_license") is not True:
+                entry["requires_license"] = True
+                changed = True
+            saved.add(market)
+        if changed:
+            _publish_config(path, (json.dumps(current, sort_keys=True) + "\n").encode("utf-8"))
+    return saved
+
+
 _EXIT_KEY = "paper_exits_v1"
 
 
@@ -436,8 +467,12 @@ def _still_held(home: Path, record: ArmedPack) -> bool:
     return held.ambiguous or held.attributable_qty > 0
 
 
-def _pin_pack(home: Path, record: ArmedPack) -> Path | None:
-    """Keep the exact declarative exit rules available if the operator removes the original."""
+def _pin_pack(home: Path, record: ArmedPack, data: bytes | None = None) -> Path | None:
+    """Keep the exact declarative exit rules available if the operator removes the original.
+
+    ``data`` is the bytes the arm checked, when the caller holds them
+    (``run.arm_pack``); otherwise the armed file is read.
+    """
     import hashlib
 
     digest = record.pack_sha256
@@ -446,10 +481,11 @@ def _pin_pack(home: Path, record: ArmedPack) -> Path | None:
     target = home / "run" / "managed-exits" / (digest + ".json")
     if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
         return target
-    try:
-        data = Path(record.pack_path).read_bytes()
-    except OSError:
-        return None
+    if data is None:
+        try:
+            data = Path(record.pack_path).read_bytes()
+        except OSError:
+            return None
     if hashlib.sha256(data).hexdigest() != digest:
         return None
     target.parent.mkdir(parents=True, exist_ok=True)

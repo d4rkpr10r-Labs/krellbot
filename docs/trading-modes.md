@@ -30,6 +30,29 @@ only while the entry rule holds, and the cap applies to each start or applied
 revision. A stored label never changes what runs, and a v1 pack's `mode` object
 is metadata only.
 
+## Start from a plan example
+
+**Strategies → Plan examples** holds a 1.1 plan for each row above but the
+first: recurring buys, scaled buys and sales, a timed limit buy, a grid on
+candles, a grid on an order book, a basket, a borrowed short, and a long and
+a short perpetual. Choose one to read what it does, what it needs, its
+spending cap and where it runs now. **Open … as a draft** puts a copy in the
+editor as a new, unsaved draft, the way a starter does. It makes no request
+and saves, validates and arms nothing. Over unsaved work it asks first. Save
+creates a new revision, and the revision that was open stays in the Library.
+Validate it, then open it in Run (the three scheduled plans) or replay it
+under **Run this strategy** on a recording you supply (the other six).
+
+These are not the three starter examples, which stay as they are. In every
+plan example the entry rule holds once two closes exist and the exit rule
+never does, so each one trades whenever its plan allows. They show how the
+orders work. They are not signals or advice, and their prices are
+illustrative. A [test](../tests/test_plan_examples_run_where_they_say.py)
+runs each where this table says: the scheduled plans through the offline
+paper tick and the others through their replay route, on made-up data.
+Under each one, **Compare two example runs** shows two saved simulations
+that differ in one setting ([offline examples](offline-examples.md#plan-example-runs)).
+
 ## Names in Studio
 
 Studio names each example for the rule it runs. The original labels remain in the
@@ -99,7 +122,10 @@ Save and validate, then open in Run. A closed bar sets the schedule when
 first observed. With an eligible entry every two bars, this example allocates
 25, 25 and 10 quote units. The original account cap can reduce this total.
 The wallet charges the actual fill plus fees, keeping rounding dust in cash.
-Each buy adds to one protected position. A lower price cannot lower its stop.
+Each buy adds to one position, and one stop covers it. The stop starts at the
+pack's stop rule applied to the close of the bar that buys. It rises to the
+same rule at each later close where a buy fills or the entry rule holds, also
+after the cap is reached, and never moves down.
 
 See **Operations → Journal** for each installment or skip. Missed intervals,
 paused or frozen entries, insufficient cash, minimums and false signals

@@ -10,7 +10,8 @@ Start from a copy of a rebalance pack, such as the built-in
 `mode-rebalance.json`. Change `schema_version` to `1.1`. Keep your
 timeframe, indicators, entry and exit. Use the account cap and a percentage
 stop as the only risk rules. Replace the markets and mode, and add the
-execution object.
+execution object. **Strategies → Plan examples** also opens a two-coin basket
+as a draft ([plan examples](trading-modes.md#start-from-a-plan-example)).
 
 ```json
 "markets": [

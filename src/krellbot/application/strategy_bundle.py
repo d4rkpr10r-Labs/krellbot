@@ -87,7 +87,7 @@ from typing import Any
 
 from krellbot.api.jobs import JOB_KIND_RESEARCH_BACKTEST, JOB_STATE_SUCCEEDED, receipt_canonical_sha256
 from krellbot.application.strategy import MAX_REVISION_BYTES as MAX_DRAFT_BYTES
-from krellbot.application.strategy import RevisionNotFound, StrategyDraftService, _read_regular_file
+from krellbot.application.strategy import RevisionChanged, RevisionNotFound, StrategyDraftService, _read_regular_file
 from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
 from krellbot.pack import lint as pack_lint
 from krellbot.pack.formats import pack_format
@@ -223,6 +223,12 @@ _REVISION_REASONS: dict[str, str] = {
         "A copy of it on this computer did not read as a complete draft when Krellbot checked, so Krellbot cannot "
         "use it or save it again here. If the library still does not show it, moving that copy's file out of the "
         "drafts folder in the Krellbot home lets an import save it."
+    ),
+    # Names the copy's file: ``{revision_id}`` is the row's, a checked digest (``_row``).
+    "changed_here": (
+        "Its copy on this computer has changed since it was saved, so Krellbot won't use that copy, and an import "
+        "does not save over it. Move {revision_id}.json out of the drafts folder in the Krellbot home (keep it if "
+        "you want to look at it), then import this file again to save it as a new draft."
     ),
     "holds_a_secret": "It holds what looks like a private key or license token, so it is not saved.",
     "unsupported_format": "Only spot strategies can be imported, and this revision is in another format.",
@@ -566,9 +572,10 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
             entry.leave_out("held_by_another_strategy")
             return
         if not _usable(store, entry.revision_id):
-            # Its file is here without readable details: the library does not show it, the draft
-            # store cannot save over it, and nothing in this file is built on it.
-            entry.leave_out("not_usable_here")
+            # Its file is here but is not this revision (the library lists it, and an import adds new drafts
+            # only), or is here without readable details (the library does not show it, the draft store cannot
+            # save over it): nothing in this file is built on it.
+            entry.leave_out("changed_here" if _changed_here(store, entry.revision_id) else "not_usable_here")
             return
         entry.action = ACTION_EXISTS
         return
@@ -716,7 +723,11 @@ def _revision_row(entry: _Revision) -> dict:
         "timeframe": _display(pack.get("timeframe"), 16),
         "action": entry.action,
         "reason": entry.reason,
-        "message": _REVISION_REASONS.get(entry.reason) if entry.reason else None,
+        "message": (
+            _REVISION_REASONS[entry.reason].format(revision_id=entry.revision_id)
+            if entry.reason in _REVISION_REASONS
+            else None
+        ),
         "errors": errors,
         "errors_total": len(entry.errors),
     }
@@ -787,13 +798,29 @@ def _create_draft(home: Path, entry: _Revision, now: float) -> str:
 
 
 def _usable(store: StrategyDraftService, revision_id: str) -> bool:
-    """Whether ``revision_id`` is a draft the library lists and opens: its file and its details both read."""
+    """Whether ``revision_id`` is a draft the library lists and opens: its file and its details both read.
+
+    Its file must still hold the bytes its id names (``checked``): a copy changed since it was saved is not this
+    revision, so an import never counts it as already here.
+    """
 
     try:
-        summary = store.get(revision_id)
+        summary = store.get(revision_id, checked=True)
     except Exception:  # noqa: BLE001 — a revision that cannot be read is not a usable draft.
         return False
     return isinstance(summary, dict) and summary.get("revision_id") == revision_id
+
+
+def _changed_here(store: StrategyDraftService, revision_id: str) -> bool:
+    """Whether the file this computer holds for ``revision_id`` reads but no longer holds the bytes its id names."""
+
+    try:
+        store.checked_revision(revision_id)
+    except RevisionChanged:
+        return True
+    except Exception:  # noqa: BLE001 — a file that cannot be read is not known to have changed.
+        return False
+    return False
 
 
 def _on_disk(store: StrategyDraftService, revision_id: str) -> str:
@@ -1110,6 +1137,17 @@ def _revision_refusal(revision_id: str, created_at: str, place: str) -> str:
     )
 
 
+def _changed_refusal(revision_id: str, created_at: str) -> str:
+    """The export refusal for a revision whose file no longer hashes to its id, naming the revision."""
+
+    saved = f" saved {created_at}" if _UTC_SECOND.fullmatch(created_at) else ""
+    return (
+        f"Revision {revision_id[:12]}{saved} has changed since it was saved, so this strategy is not exported. "
+        f"Move {revision_id}.json out of the drafts folder in the Krellbot home (keep it if you want to look at it), "
+        "then export again."
+    )
+
+
 def _saved_date_refusal(revision_id: str) -> str:
     """The export refusal for a revision whose saved date is private. The date itself is never repeated."""
 
@@ -1266,6 +1304,11 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
             raise BundleRefused("holds_private_text", _revision_refusal(item["revision_id"], item["created_at"], place))
         if _private_string(item["created_at"]):
             raise BundleRefused("holds_private_text", _saved_date_refusal(item["revision_id"]))
+    # After the checks above, which keep their own refusals: a revision whose file no longer holds the bytes its id
+    # names is never exported under that id (ADR 0719).
+    for item in revisions:
+        if hashlib.sha256(item["canonical_json"].encode("utf-8")).hexdigest() != item["revision_id"]:
+            raise BundleRefused("revision_changed", _changed_refusal(item["revision_id"], item["created_at"]))
 
     revisions.sort(key=lambda item: (item["created_at"], item["revision_id"]))
     by_id = {item["revision_id"]: item for item in revisions}

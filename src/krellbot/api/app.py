@@ -83,7 +83,7 @@ from krellbot.api.security import (
 )
 from krellbot.api.tailnet import REMOTE_SCOPES, TailnetAccess, read_remote_scope, write_remote_scope
 from krellbot.application import alerts as alerts_app
-from krellbot.application import live_gate, live_guardrails
+from krellbot.application import live_gate, live_guardrails, research_window
 from krellbot.application import operations as operations_view_app
 from krellbot.application import packs as app_packs
 from krellbot.application import user_policy as user_policy_app
@@ -107,9 +107,16 @@ from krellbot.application.research_portfolio import portfolio_request_refusal
 from krellbot.application.research_sweep import optimizer_refusal, sweep_request_refusal
 from krellbot.application.research_walk_forward import walk_forward_request_refusal
 from krellbot.application.strategy import (
+    MAX_REVISION_BYTES,
     NOT_A_SAVED_REVISION,
+    REVISION_CHANGED,
+    REVISION_TOO_LARGE_FOR_PAPER,
+    REVISION_TOO_LARGE_FOR_PAPER_MESSAGE,
+    REVISION_UNREADABLE,
     DraftNotRunnable,
+    RevisionChanged,
     RevisionNotFound,
+    RevisionUnreadable,
     StrategyDraftService,
     StrategyIdMismatch,
 )
@@ -218,6 +225,55 @@ def _draft_service(s: _AppState) -> StrategyDraftService:
     if s.draft_service is None:
         s.draft_service = StrategyDraftService(home=s.home)
     return s.draft_service
+
+
+def _revision_changed(exc: RevisionChanged) -> JSONResponse:
+    """409 for a saved revision whose file no longer holds the bytes its id names (``RevisionChanged``)."""
+
+    return JSONResponse(
+        {"schema_version": SCHEMA_VERSION, "code": REVISION_CHANGED, "message": exc.message},
+        status_code=409,
+    )
+
+
+def _revision_unreadable(exc: RevisionUnreadable) -> JSONResponse:
+    """409 for a saved revision whose file is there but cannot be read (``RevisionUnreadable``)."""
+
+    return JSONResponse(
+        {"schema_version": SCHEMA_VERSION, "code": REVISION_UNREADABLE, "message": exc.message},
+        status_code=409,
+    )
+
+
+# A paper start whose copy of the checked revision bytes could not be written (``snapshot_pack``).
+PACK_COPY_FAILED = "pack_copy_failed"
+
+
+def _pack_copy_failed_message(revision_id: str) -> str:
+    """Why a paper start stopped when its copy of the checked bytes, named by the revision id, could not be saved."""
+
+    return (
+        "Krellbot couldn't save the copy of this revision that a paper run starts from, so nothing was started. "
+        f"If the agent-packs folder in the Krellbot home holds {revision_id}.json, move it out of that folder. "
+        "Check that the folder can be written to, then start again."
+    )
+
+
+def _arm_refused(status: int, code: str, message: str) -> JSONResponse:
+    """A ``paper.arm`` refusal before any config byte changes, in that command's refusal shape."""
+
+    return JSONResponse(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "code": code,
+            "ok": False,
+            "message": message,
+            "effect": "refused",
+            "revision_before": None,
+            "revision_after": None,
+        },
+        status_code=status,
+    )
 
 
 def _paper_service(s: _AppState):
@@ -1706,6 +1762,10 @@ def create_app(
             dist_dir=_resolve_dist_dir(dist_dir),
             home=state.home,
         )
+    else:
+        from krellbot.api import tradingview
+
+        tradingview.register(app)
 
     @app.post("/api/v1/session/bootstrap")
     async def bootstrap(request: Request) -> Response:
@@ -1903,6 +1963,17 @@ def create_app(
             if revision_id:
                 try:
                     _trusted, pack_for_rails = _draft_service(s).pack_for_arm(revision_id)
+                except RevisionChanged as exc:
+                    return JSONResponse(
+                        {
+                            "schema_version": SCHEMA_VERSION,
+                            "code": REVISION_CHANGED,
+                            "ok": False,
+                            "effect": "refused",
+                            "message": exc.message,
+                        },
+                        status_code=409,
+                    )
                 except RevisionNotFound:
                     return JSONResponse(
                         {
@@ -1999,6 +2070,8 @@ def create_app(
                     return None
                 try:
                     return drafts.pack_for_arm(revision)[1]
+                except RevisionChanged as exc:
+                    raise PreflightBlockedError(exc.message) from None
                 except (RevisionNotFound, DraftNotRunnable):
                     raise PreflightBlockedError(
                         "Select a saved, validated strategy revision to check this order."
@@ -2226,16 +2299,20 @@ def create_app(
             # cancels the stop, sells, journals what executed and holds new
             # entries. A refusal sends nothing; on paper it can keep the one
             # installment record the next tick would have written (see
-            # run.close_position).
+            # run.close_position). The paper panel also sends the arm number
+            # its status showed (``arm_id``), and the engine refuses a close
+            # of any other run; a request without one closes the run armed now.
             from krellbot.run import ClosePositionResult, close_position
 
             venue = inner.get("venue")
             pair = inner.get("pair")
             confirmation = inner.get("confirmation")
+            arm_id = inner.get("arm_id")
             if (
                 not isinstance(venue, str)
                 or not isinstance(pair, str)
                 or (confirmation is not None and not isinstance(confirmation, str))
+                or (arm_id is not None and not isinstance(arm_id, str))
             ):
                 closed = ClosePositionResult(code="bad_input")
             else:
@@ -2244,6 +2321,7 @@ def create_app(
                     venue=venue,
                     pair=pair,
                     confirmation=confirmation,
+                    arm_id=arm_id,
                     open_venue=s.close_venue_opener,
                     home=s.home,
                 )
@@ -2348,6 +2426,18 @@ def create_app(
                     draft = _draft_service(s)
                     # Server-owned draft path + pack bytes; never from client path.
                     trusted_pack, pack_data = draft.pack_for_arm(revision_id)
+                except RevisionChanged as exc:
+                    return JSONResponse(
+                        {
+                            "schema_version": SCHEMA_VERSION,
+                            "code": REVISION_CHANGED,
+                            "ok": False,
+                            "message": exc.message,
+                            "effect": "refused",
+                            "detail": exc.message,
+                        },
+                        status_code=409,
+                    )
                 except RevisionNotFound:
                     return JSONResponse(
                         {
@@ -2540,6 +2630,27 @@ def create_app(
                     status_code=200,
                 )
             return arm_refused(venue_mode_refusal(s.home, venue, "live") or "live arm refused")
+        if command == "live.disarm":
+            # Run's Stop on a live arm: the engine removes the stored live
+            # record as ``run.disarm_pack`` does, under the venue's tick lock,
+            # and sends nothing to the venue. The stored record's mode decides;
+            # the payload's ``mode`` is never read. Not gated by the release
+            # policy or the kill switch: stopping trades nothing, and a build
+            # that cannot manage the home's live state refuses in the engine.
+            from krellbot.application.paper import stop_live_run
+
+            venue = inner.get("venue")
+            pair = inner.get("pair")
+            if not isinstance(venue, str) or not venue or not isinstance(pair, str) or not pair:
+                return JSONResponse({"detail": "invalid body"}, status_code=400)
+            stopped = await asyncio.to_thread(
+                stop_live_run,
+                s.home,
+                venue=venue,
+                pair=pair,
+                correlation_id=correlation_id if isinstance(correlation_id, str) else "",
+            )
+            return JSONResponse(stopped.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
         if command.startswith("live."):
             return JSONResponse({"detail": "live orders are disabled"}, status_code=403)
         if inner.get("mode") == "live":
@@ -2557,12 +2668,32 @@ def create_app(
             # byte changes.
             pack_path = inner.get("pack_path")
             revision_id = inner.get("revision_id")
+            source_path: Path | None = None
             if not pack_path and not revision_id:
                 return JSONResponse({"detail": "invalid body"}, status_code=400)
             if revision_id:
                 try:
+                    if not isinstance(revision_id, str) or _SIZE_PREVIEW_REVISION.fullmatch(revision_id) is None:
+                        # Only a digest names a saved revision: no path is built from any other id.
+                        raise RevisionNotFound(revision_id)
                     draft = _draft_service(s)
-                    pack_path, _pack = draft.pack_for_arm(revision_id)
+                    source_path, _pack = draft.pack_for_arm(revision_id)
+                    # The arm reads a content-addressed copy of the bytes checked against the id, as Krell's and
+                    # TradingView's arms do, so a draft file replaced after this check is never what arms.
+                    from krellbot.agent.arm_registry import snapshot_pack
+
+                    checked = draft.checked_revision(revision_id)[1]
+                    if len(checked) > MAX_REVISION_BYTES:
+                        # A paper run could not read it back (run.arm_pack refuses it); say why, as a refusal.
+                        return _arm_refused(200, REVISION_TOO_LARGE_FOR_PAPER, REVISION_TOO_LARGE_FOR_PAPER_MESSAGE)
+                    try:
+                        pack_path = snapshot_pack(s.home, checked)
+                    except OSError:
+                        return _arm_refused(409, PACK_COPY_FAILED, _pack_copy_failed_message(revision_id))
+                except RevisionChanged as exc:
+                    return _arm_refused(409, REVISION_CHANGED, exc.message)
+                except RevisionUnreadable as exc:
+                    return _arm_refused(409, REVISION_UNREADABLE, exc.message)
                 except RevisionNotFound:
                     return JSONResponse(
                         {
@@ -2625,6 +2756,7 @@ def create_app(
                 mode=inner.get("mode", "paper"),
                 paper_balance=Decimal(inner["paper_balance"]),
                 correlation_id=correlation_id,
+                source_path=source_path,
             )
             if result.ok:
                 # Funnel arm event: pack id stem only — never strategy source.
@@ -3077,6 +3209,76 @@ def create_app(
             raise
         work.add_done_callback(end_turn)
         # Shielded: a request cancelled while its read runs keeps the turn until the worker is done.
+        return await asyncio.shield(work)
+
+    # One revision comparison at a time (V-09, ADR 0809), in a worker thread.
+    # Another comparison asked for while one runs is refused at once and takes
+    # no worker, so no comparison ever waits. The turn ends when the worker is
+    # done, also for a request cancelled meanwhile. Comparisons read no per-bar
+    # file and never take ``equity_turn``.
+    comparison_turn = asyncio.Semaphore(1)
+
+    @app.get("/api/v1/jobs/{job_id}/revision-comparison")
+    async def get_revision_comparison(request: Request, job_id: str) -> Response:
+        """Put the saved revisions of a result's strategy side by side on its conditions (V-09).
+
+        Same session gate as the result route (``_gate_get``); read-only, and
+        it starts no run. ``krellbot.api.revision_comparison`` decides the
+        columns and the reasons the other revisions are left out. A result
+        that cannot be compared is 409 ``comparison_unavailable`` with its
+        ``reason``; a second comparison while one runs is 429
+        ``comparison_busy``. These are backtest figures, not market
+        performance, and nothing is ranked.
+        """
+
+        from krellbot.api.revision_comparison import compare
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        no_store = {"Cache-Control": "no-store"}
+        if s.jobs.get(job_id) is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"}, status_code=404, headers=no_store
+            )
+        if comparison_turn.locked():
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "comparison_busy",
+                    "message": "Another comparison is still being worked out. Try again when it finishes.",
+                },
+                status_code=429,
+                headers=no_store,
+            )
+
+        def compare_and_render() -> Response:
+            body, reason = compare(s.home, s.jobs, job_id)
+            if body is None:
+                refusal = {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "comparison_unavailable",
+                    "reason": reason,
+                    "message": "This result cannot be compared with other saved revisions.",
+                }
+                return JSONResponse(refusal, status_code=409, headers=no_store)
+            return JSONResponse(body, headers=no_store)
+
+        def end_turn(done: asyncio.Future) -> None:
+            comparison_turn.release()
+            if not done.cancelled():
+                done.exception()
+
+        # Never waits: it was free just above, on this loop, with nothing awaited since.
+        await comparison_turn.acquire()
+        try:
+            work = asyncio.ensure_future(asyncio.to_thread(compare_and_render))
+        except BaseException:
+            comparison_turn.release()
+            raise
+        work.add_done_callback(end_turn)
+        # Shielded: a request cancelled while it compares keeps the turn until the worker is done.
         return await asyncio.shield(work)
 
     @app.get("/api/v1/jobs/{job_id}/analytics")
@@ -4655,6 +4857,16 @@ def create_app(
         if revision_id:
             try:
                 _trusted, pack_for_rails = _draft_service(s).pack_for_arm(revision_id)
+            except RevisionChanged as exc:
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "code": REVISION_CHANGED,
+                        "ok": False,
+                        "message": exc.message,
+                    },
+                    status_code=409,
+                )
             except RevisionNotFound:
                 return JSONResponse(
                     {
@@ -4959,7 +5171,14 @@ def create_app(
             },
             armed_count,
         )
-        return JSONResponse(body, status_code=200)
+        # The body keeps its closed shape. The paper arm's number lets the
+        # panel tell a re-arm of the same market and pack from a refresh, so
+        # a Close receipt never outlives its arm, and Close sends it back so
+        # it never closes another run than the one shown (``positions.close``).
+        headers = {"Cache-Control": "no-store"}
+        if armed.mode == "paper" and armed.arm_id and re.fullmatch(r"[1-9][0-9]{0,63}", armed.arm_id):
+            headers["X-Krellbot-Paper-Arm"] = armed.arm_id
+        return JSONResponse(body, status_code=200, headers=headers)
 
     @app.get("/api/v1/paper/health")
     async def paper_health(request: Request) -> Response:
@@ -5604,15 +5823,24 @@ def create_app(
             # A filename and validation metadata alone cannot identify it.
             path = draft.revision_path(revision_id)
             if draft.running_revision_id(path, revision_id) is None:
+                if draft.too_large_for_paper(revision_id):
+                    return None
                 raise DraftNotRunnable(revision_id, reason="saved revision changed")
             return draft.pack_for_arm(revision_id)
 
         try:
-            pack_path, _pack = await asyncio.to_thread(confirmed_draft)
+            confirmed = await asyncio.to_thread(confirmed_draft)
+        except RevisionChanged:
+            # Changed after the check above: refused as that check refuses it.
+            return failed(403, "draft_not_runnable", "that revision is not validated to run")
         except RevisionNotFound:
             return failed(404, "draft_not_found", "no saved revision has that id")
         except (DraftNotRunnable, ValueError, RecursionError):
             return failed(403, "draft_not_runnable", "that revision is not validated to run")
+        if confirmed is None:
+            # Its own bytes, and it would arm, but a paper run reads at most MAX_REVISION_BYTES of it on each check.
+            return failed(403, REVISION_TOO_LARGE_FOR_PAPER, REVISION_TOO_LARGE_FOR_PAPER_MESSAGE)
+        pack_path, _pack = confirmed
         try:
             result = await asyncio.to_thread(
                 _paper_service(s).apply_revision,
@@ -5715,6 +5943,8 @@ def create_app(
             return refused("invalid_balance", "paper_balance must be a plain decimal above 0, e.g. 1000")
         try:
             _path, pack = _draft_service(s).pack_for_arm(revision_id)
+        except RevisionChanged as exc:
+            return refused(REVISION_CHANGED, exc.message)
         except RevisionNotFound:
             return refused("draft_not_found", "no saved strategy has this revision id")
         except DraftNotRunnable:
@@ -5952,7 +6182,15 @@ def create_app(
         Decimal strings and the declared model differences. A venue other
         than Kraken or Coinbase, no covering dataset and changed pack bytes
         are typed reasons in the body. A paged read adds the linked research
-        run's stored backtest on the listed bars (``comparison.backtest``).
+        run's stored backtest on the listed bars (``comparison.backtest``),
+        and one page of the decisions either side held across the interval
+        (``comparison.refusals``), filtered by ``refusal_source``,
+        ``refusal_signal`` and ``refusal_code`` from ``refusal_start``; a bad
+        or repeated field, or one on an unpaged read, is a 400
+        (``invalid_refusal_filter``) before any evidence is read. A
+        recurring-buy plan is not replayed (``scheduled_plan``): its paged read
+        lists the arm's own schedule receipts by bar (``scheduled``), filtered
+        by ``refusal_code`` alone, from ``start``.
         Labelled paper evidence and backtest:
         never live results or market performance. Read-only: never
         constructs a venue, writes, or reaches the network; the read runs in
@@ -5960,6 +6198,7 @@ def create_app(
         message, never its text.
         """
 
+        from krellbot.application.comparison_refusals import refusal_query
         from krellbot.application.paper_replay_compare import comparison_page, project_replay_compare
         from krellbot.pack.venue_registry import paper_venues
 
@@ -5985,6 +6224,19 @@ def create_app(
             page = comparison_page(request.query_params.getlist("start"), request.query_params.getlist("limit"))
         except ValueError:
             return refused(400, "invalid_comparison_page", "Use first or a zero-based start and a limit of 1 to 1000.")
+        try:
+            refusal_filter = refusal_query(
+                *(request.query_params.getlist("refusal_" + key) for key in ("source", "signal", "code", "start"))
+            )
+            if refusal_filter is not None and page is None:
+                raise ValueError("A refusal filter needs a paged read")
+        except ValueError:
+            return refused(
+                400,
+                "invalid_refusal_filter",
+                "On a paged read, use refusal_source paper or replay, refusal_signal entry or exit, a refusal_code of "
+                "1 to 64 lowercase letters, digits and underscores, and a zero-based refusal_start, each at most once.",
+            )
         jobs = getattr(s, "jobs", None)
         read_runs = jobs.run_evidence if jobs is not None else None
         read_history = jobs.stored_backtest if jobs is not None else None
@@ -5998,6 +6250,7 @@ def create_app(
                 page=page,
                 read_runs=read_runs,
                 read_history=read_history,
+                refusal_query=refusal_filter,
             )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             return refused(500, "replay_compare_unavailable", "Krellbot could not compare this paper run.")
@@ -6347,19 +6600,34 @@ def create_app(
 
     @app.get("/api/v1/catalogue")
     async def catalogue_list(request: Request) -> Response:
-        """Fetch and verify the signed Strategy Pack catalogue (free + paid).
+        """Serve the signed Strategy Pack catalogue (free + paid), or its verified copy.
 
         Same session gate as ``GET /api/v1/packs`` (``_gate_get``): session
         cookie + loopback Origin + loopback Host, no CSRF required. The
-        route asks ``pack_library.refresh_catalogue`` to pull the signed
+        route asks ``pack_library.browse_catalogue`` to pull the signed
         envelope through the injectable ``catalogue_transport`` (production
         uses the HTTPS JSON transport in ``license_activation``), verify
-        the ed25519 signature, and rewrite the local catalogue cache.
-        Tampered or malformed envelopes are refused with 502 and never
-        rewrite the cache. The body is the closed catalogue document:
+        the ed25519 signature, and rewrite the local catalogue cache and
+        the kept envelope. The body is the closed catalogue document:
         ``schema_version``, ``catalogue_version``, optional ``updated``,
         and ``packs`` rows each carrying ``id``, ``tier`` (``free`` or
         ``paid``), and optional label/description/version/permissions.
+
+        Any other answer (the store is unreachable, times out, answers an
+        error status, a body that is not JSON, JSON that is not
+        ``{payload, sig}``, an envelope that fails verification, or a
+        verified one the cache cannot hold) gets one rule. The body is the
+        kept envelope's catalogue, plus ``"stale": true`` and ``verified_at``
+        (UTC, when this computer verified it), when that envelope verifies
+        again with the keys and release mode in force now and lists exactly
+        what the catalogue cache lists, which is what Install acts on.
+        Otherwise the answer is 502: ``catalogue signature rejected`` when
+        the store's envelope failed verification, ``catalogue unreachable``
+        for the rest. Neither file is rewritten on that path, and a refused
+        answer is never shown.
+
+        The opt-in funnel ``view`` goes out after the response, so telemetry
+        never holds it up; a 502 sends none.
         """
 
         from krellbot.application import pack_library as pack_library_app
@@ -6370,21 +6638,18 @@ def create_app(
             return denied
 
         try:
-            document = pack_library_app.refresh_catalogue(
+            browsed = pack_library_app.browse_catalogue(
                 s.home,
                 transport=s.catalogue_transport,
             )
-        except OSError:
+        except pack_library_app.CatalogueUnavailable as unavailable:
+            detail = "catalogue signature rejected" if unavailable.code == "rejected" else "catalogue unreachable"
             return JSONResponse(
-                {"detail": "catalogue unreachable"},
-                status_code=502,
-            )
-        except (TypeError, ValueError, json.JSONDecodeError):
-            return JSONResponse(
-                {"detail": "catalogue signature rejected"},
+                {"detail": detail},
                 status_code=502,
             )
 
+        document = browsed.document
         body = {
             "schema_version": SCHEMA_VERSION,
             "catalogue_version": document["catalogue_version"],
@@ -6392,9 +6657,17 @@ def create_app(
         }
         if isinstance(document.get("updated"), str):
             body["updated"] = document["updated"]
-        # Opt-in funnel: catalogue view (no SKU; never strategy source).
-        _emit_funnel(s, "view")
-        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+        if browsed.stale:
+            body["stale"] = True
+            body["verified_at"] = browsed.verified_at
+        # Opt-in funnel: catalogue view (no SKU; never strategy source), sent
+        # after the response so telemetry never holds it up (M46.B7).
+        return JSONResponse(
+            body,
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+            background=_funnel_after_response(s, [("view", "")]),
+        )
 
     @app.get("/api/v1/capabilities")
     async def capabilities(request: Request) -> Response:
@@ -7831,14 +8104,29 @@ def create_app(
 
     # ---- strategy drafts (NS08a) --------------------------------------
 
-    def _resolve_pack_field(payload: dict) -> tuple[dict | None, Response | None]:
-        """Return ``(pack, None)`` or ``(None, bad_request)``."""
+    def _resolve_pack_field(payload: dict, body: bytes) -> tuple[dict | None, Response | None]:
+        """Return ``(pack, None)`` or ``(None, bad_request)``.
+
+        ``payload`` was read from ``body``, keeping only the last value of a field
+        that one object names twice. The same bytes are read again with the
+        repeated-key check of the forecast pack routes, which refuses that
+        (ADR 0720). The check needs a level or two more than the first read, so
+        text nested just short of that read's limit is refused unchecked.
+        """
 
         if not isinstance(payload, dict):
             return None, JSONResponse({"detail": "invalid body"}, status_code=400)
         raw = payload.get("pack")
         if not isinstance(raw, dict):
             return None, JSONResponse({"detail": "invalid body"}, status_code=400)
+        try:
+            json.loads(body, object_pairs_hook=_predictions._unique_keys)
+        except ValueError:
+            refusal = "The same field appears twice. Keep one value for each field, then save."
+            return None, JSONResponse({"detail": refusal}, status_code=400)
+        except RecursionError:
+            refusal = "This text is nested too deeply to check. Use fewer nested levels, then save."
+            return None, JSONResponse({"detail": refusal}, status_code=400)
         return raw, None
 
     @app.post("/api/v1/strategies/drafts")
@@ -7852,12 +8140,16 @@ def create_app(
             payload = await request.json()
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
             return JSONResponse({"detail": "invalid body"}, status_code=400)
-        pack, err = _resolve_pack_field(payload)
+        pack, err = _resolve_pack_field(payload, await request.body())
         if err is not None:
             return err
 
         try:
             summary = _draft_service(s).create(pack)
+        except RevisionChanged as exc:
+            return _revision_changed(exc)
+        except RevisionUnreadable as exc:
+            return _revision_unreadable(exc)
         except ValueError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
         return JSONResponse(summary, status_code=200)
@@ -7873,12 +8165,16 @@ def create_app(
             payload = await request.json()
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
             return JSONResponse({"detail": "invalid body"}, status_code=400)
-        pack, err = _resolve_pack_field(payload)
+        pack, err = _resolve_pack_field(payload, await request.body())
         if err is not None:
             return err
 
         try:
             summary = _draft_service(s).edit(revision_id, pack)
+        except RevisionChanged as exc:
+            return _revision_changed(exc)
+        except RevisionUnreadable as exc:
+            return _revision_unreadable(exc)
         except RevisionNotFound:
             return JSONResponse(
                 {
@@ -7920,6 +8216,10 @@ def create_app(
 
         try:
             summary = _draft_service(s).validate(revision_id)
+        except RevisionChanged as exc:
+            return _revision_changed(exc)
+        except RevisionUnreadable as exc:
+            return _revision_unreadable(exc)
         except RevisionNotFound:
             return JSONResponse(
                 {
@@ -7937,7 +8237,12 @@ def create_app(
         denied = _gate_get(request, s)
         if denied is not None:
             return denied
-        summary = _draft_service(s).get(revision_id)
+        try:
+            summary = _draft_service(s).get(revision_id, checked=True)
+        except RevisionChanged as exc:
+            return _revision_changed(exc)
+        except RevisionUnreadable as exc:
+            return _revision_unreadable(exc)
         if summary is None:
             return JSONResponse(
                 {
@@ -7963,6 +8268,10 @@ def create_app(
             return JSONResponse({"detail": "invalid body"}, status_code=400)
         try:
             summary = _draft_service(s).save_editor(revision_id, payload["editor"])
+        except RevisionChanged as exc:
+            return _revision_changed(exc)
+        except RevisionUnreadable as exc:
+            return _revision_unreadable(exc)
         except RevisionNotFound:
             return JSONResponse(
                 {
@@ -8308,6 +8617,50 @@ def create_app(
                 "Content-Disposition": 'attachment; filename="research-result.json"',
                 "Cache-Control": "no-store",
             },
+        )
+
+    @app.get("/api/v1/jobs/{job_id}/result/window/download")
+    async def download_job_window(request: Request, job_id: str) -> Response:
+        """Return a saved backtest's receipt with its exact scored window as a download (ADR 0718).
+
+        The canonical download's session gate (``_gate_get``); read-only, and
+        it takes no query. The body is the stored receipt with
+        ``export_schema``, ``from_ms`` and ``to_ms`` added, from the job's own
+        records only when they agree (``research_window.exact_window``, in a
+        worker thread). A job with no backtest result is
+        ``result_unavailable``, as the canonical download answers it. Every
+        refusal has fixed words; every answer past the gate is ``no-store``.
+        Nothing is written.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        no_store = {"Cache-Control": "no-store"}
+
+        def refused(code: str) -> JSONResponse:
+            status, message = research_window.REFUSALS[code]
+            return JSONResponse({"code": code, "message": message}, status_code=status, headers=no_store)
+
+        if request.url.query:
+            return refused(research_window.CODE_INVALID_REQUEST)
+        if s.jobs.get(job_id) is None:
+            return refused(JOB_ERROR_NOT_FOUND)
+
+        def checked() -> tuple[bytes | None, str | None]:
+            evidence = s.jobs.window_evidence(job_id)
+            if evidence is None:
+                return None, JOB_ERROR_RESULT_UNAVAILABLE
+            return research_window.exact_window(s.home, *evidence)
+
+        body, code = await asyncio.to_thread(checked)
+        if body is None:
+            return refused(code or JOB_ERROR_RESULT_UNAVAILABLE)
+        return Response(
+            content=body,
+            media_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="research-window.json"', **no_store},
         )
 
     # ---- community packs list / index / install (M17.2) -----------------

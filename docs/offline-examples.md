@@ -58,12 +58,15 @@ uv run python -m tests.test_eth_stop_example_matches_the_engine
 
 ## Starter example runs
 
-In the first-run wizard or Workspace's starter chooser, choose **See an
-example run** on a starter. Every starter the catalogue ships has one:
-Dual moving average, Mean reversion and Range breakout. Opening one
-makes no API request and changes no strategy, paper run, balance, order
-or setting, nor the market or starter you choose. The first one you
-open loads its code from the local app.
+In the first-run wizard, Workspace's starter chooser or Strategies under
+**Free Starter Examples**, choose **See an example run** on a starter.
+Every starter the catalogue ships has one: Dual moving average, Mean
+reversion and Range breakout. Opening one makes no API request and
+changes no strategy, paper run, balance, order or setting, nor the
+market or starter you choose. In Strategies it leaves the draft you are
+editing as it is and keeps its unsaved changes and cursor position:
+only **Use** replaces the draft, as it always has. The first one you open loads its
+code from the local app.
 
 All three use the same 84 synthetic hourly SUI/USD candles for Kraken,
 the starters' own market, whatever market you choose for your run. They
@@ -94,11 +97,12 @@ fills at the next bar's open, starts with 1,000 USD and pays the 0.40%
 Kraken paper fee and 0.05% slippage on each fill. Executable size is
 unknown. The example does not pick a best size.
 
-The example's file loads only when you open one. In the chooser a run
-shows only for the starter rules it used: the browser compares a digest
-of the card's pack with the one saved with the run. If the file cannot
-load, its contents no longer fit the example's sentences or the rules
-differ, the example says it is unavailable and shows no numbers.
+The example's file loads only when you open one. In Workspace's chooser
+and in Strategies a run shows only for the starter rules it used: the
+browser compares a digest of the starter's pack with the one saved with
+the run. If the file cannot load, its contents no longer fit the
+example's sentences or the rules differ, the example says it is
+unavailable and shows no numbers.
 
 ## Keep the starter examples true
 
@@ -113,4 +117,45 @@ review the diff and the sentences above:
 
 ```sh
 uv run python -m tests.test_starter_run_examples_match_the_engine
+```
+
+## Plan example runs
+
+In Strategies, open **Plan examples**, choose an example and select
+**Compare two example runs**. Two simulations saved from the engine
+show what one setting changes: the amount per buy of the three
+scheduled plans, the BTC weight of the basket, with USD taking up the
+difference, or the account cap of the two grids and three margin
+plans. Each pair runs on the same made-up hourly candles, not market
+data, a forecast or a result to expect, and does not show which setting
+is better. These examples are not starters.
+
+Choose either value to see its first fill, the number of fills, the
+fees paid, the ending cash and the open position. Ending cash leaves
+out the open position, and a margin position's collateral, so both
+show. A margin plan's collateral also moves with a made-up hourly rate
+of borrow interest or funding. Choosing one recalculates nothing and
+changes no draft, strategy, paper run, balance or order. **Open … as a
+draft** opens the original plan, whichever run is shown. The runs and
+their file load only when you first open them. If the file cannot be
+read, the runs say they are unavailable and show no numbers.
+
+## Keep the plan example runs true
+
+`tests/test_plan_example_runs_match_the_engine.py` runs every plan
+example twice on made-up prices it builds in code: as shipped and with
+its one setting changed. The scheduled plans run close by close through
+the offline paper tick, each in a temporary home with a simulated
+wallet and made-up order rules. Their candle count and starting cash
+are read back from the runs, and every fill's price and fee must match
+the slippage and fee the screen states, after the engine rounds them
+down. The others run through their replay engines. It keeps only what
+the runs show, with a digest of each example's plan, and fails when
+`frontend/src/features/strategies/planExampleRuns.json` differs. A
+changed engine answer, a changed example or an example added without
+runs fails there. After an intended change, rewrite that file, then
+review the diff and the sentences above:
+
+```sh
+uv run python -m tests.test_plan_example_runs_match_the_engine
 ```

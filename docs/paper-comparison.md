@@ -32,11 +32,15 @@ stop and indicators, and nothing else from the pack. Each listed bar
 adds `input`, the replay's candle for that bar, and `paper.journal_ms`,
 the time the paper tick was journaled. `input` is null when the dataset
 has no candle at that time. `journal_ms` is null when more than one
-paper tick names the bar. The newest-1,000 view without paging
-parameters is unchanged.
+paper tick names the bar. In either view, `paper.signal`, `position`
+and `action` are null when the bar's tick cannot be read as one
+evaluation (`duplicate_ticks` or `tick_unreadable`). The newest-1,000
+view without paging parameters is otherwise unchanged.
 
 If the status is unavailable, read the reason in `unavailable`. There
 is no comparison window in that case.
+A paged read of a run no dataset covers still lists the blocks its
+journal recorded: see [When no dataset covers the run](#when-no-dataset-covers-the-run).
 
 ## Read the six categories separately
 
@@ -53,7 +57,7 @@ is null only when `coverage.unobserved_rows` is 0.
 | Category | What it measures |
 | --- | --- |
 | Data | Paired timestamps or a missing side. A timestamp cannot verify identical candle values. |
-| Gate | A restriction on one side that explains the difference. |
+| Gate | A restriction on one side that explains the difference, or the same rule holding both (same). |
 | Decision | What the two strategies did on that bar. |
 | Size | Exact quantities of all paired fills, including stops. |
 | Price | Exact fill prices of those same legs. |
@@ -67,6 +71,22 @@ arm, before the first tick, up to the last paper tick.
 `first_missing_both_ms` names the earliest. Coverage describes the
 recorded comparisons. It cannot establish equal market inputs,
 execution quality or performance.
+
+## Restarting the same paper strategy
+
+Each comparison page includes a `comparison.run_sha256` value. Later
+pages, the list of blocked entries and exits, and **Journal**, **Rule**,
+**Trigger** and **Fill** links check the run as well as the pack, data,
+bar and time. If an older page or link cannot be verified after
+restarting, close the panel and choose **Why different?** again.
+
+New paper ticks also write a small file under `evidence/paper-ticks-v2`
+that names the run's number. A tick whose file names another run or pack
+never supplies a signal or refusal here. A tick another run may have
+written shows **Unknown** without its paper decision when no file ties it
+to this run. This can happen in the second the run started. Check the
+journal before relying on that bar. Other recorded bars remain
+available. See [ADR 1127](adr/1127-paper-comparison-identity.md).
 
 ## Paper order references and reconciliation
 
@@ -100,10 +120,25 @@ observed difference and says an earlier difference cannot be ruled out.
 Choose a bar or page through the interval to investigate another
 decision. After a page change, focus moves to the bar it opens.
 
-- **Journal** shows the paper tick time, decision and recorded hold.
+- **Journal** shows the paper tick time and decision, then paper's hold
+  and the replay's hold on the bar, each with the rule its code stands
+  for, also on a bar that a different signal or position decides. When a
+  tick recorded several holds at once, it shows the first in a fixed
+  order, the kill switch first.
 - **Rule** reads the entry, exit and stop from the verified pack.
 - **Trigger** shows the replay candle and any recorded paper stop trigger.
 - **Fill** keeps the paper reference, wallet price and replay fill apart.
+
+If two ticks cover the same bar or a tick's quantities cannot be read,
+the paper signal, position, action and fill read **unknown**. That tick
+adds no paper marker or blocked entry, and its lane reads **unknown on
+this bar**. The replay, the reason and the journal time stay visible.
+The time reads unknown when two ticks name the bar.
+
+**No recorded market order fill** on the paper side means the tick was
+readable and recorded no such fill. A stop can still appear separately.
+If the tick recorded a fill without its price, the quantity stays visible
+beside **unknown price**.
 
 These links open local evidence. Reopening a link checks the bar timestamp,
 pack and dataset digests. A changed comparison asks you to reopen it.
@@ -132,9 +167,10 @@ starts there.
 - **Stop change** is a paper tick raising its resting stop. It shows the
   wallet's stop before and after, never the level requested.
 - **Refusal** is a gate that held what a side was due to do, with the
-  gate's rule and text. It reads that side's own record, so it stays
-  visible where the runs already hold different positions. A replay
-  refusal is a stop that held its decision or a buy it could not fund.
+  gate's rule and the sentence for its code. It reads that side's own
+  record, so it stays visible where the runs already hold different
+  positions. A replay refusal is a stop that held its decision, one of
+  the pack's entry protections, or a buy it could not fund.
 
 A stop fill also offers **Stop crossed on bar N**, the candle that
 reached the trigger, and **Stop set on bar N**. For paper that is the
@@ -316,6 +352,203 @@ then the larger job id, so of two jobs created in one second the larger
 id is read, before and after a restart. The job's fills and costs files
 are each read once, bounded, and nothing is written. The newest-1,000
 view carries neither field.
+
+## Find blocked entries and exits
+
+Under the bar's evidence, **Blocked entries and exits** lists every
+entry or exit that paper or the replay was due to make and a rule held,
+across the whole comparison, not only the bars on the page. Filter by
+**Source** (paper or replay), **Decision** (entries or exits) and
+**Reason**, the code the run recorded, in plain words. Each block names
+its source, decision and reason, the rule that reason stands for, its
+input bar with the time its candle opened, and how the comparison
+counted that bar. Times in the list are UTC; the markers and bars above
+it use this browser's time zone. **Open bar N** shows that bar's
+evidence, on this page or on a page that starts there; each button also
+names its source and decision, so two blocks on one bar keep two names.
+The list shows 20 blocks at a time; **Earlier blocks** and **Later
+blocks** move through them. A new filter starts again from the first
+block. The filters and the page stay while you move between bars, and
+reset when **Why different?** closes.
+
+The list reads the holds the decision markers show, so a refusal marker
+and its block read the same code, rule and words. On a paged read the
+held bar's own reason says them too, but only for the side its
+classification names; the other side's hold is in its marker, its
+block and the bar's **Journal** evidence. A block is a decision a side
+recorded as held: a paper tick's gate on an entry or exit it was due to
+send and did not, the replay taking no entry on the bar its stop
+filled or while one of the pack's entry protections held it, or a
+replay entry it could not fund. A missing fill with no recorded gate is
+not a block. Two holds on one bar are two blocks. Each bar counted as
+*A gate held the signal* has a block, and paper's own holds on bars
+where the runs already differ are listed too, and read in that bar's
+evidence beside the difference that decides it. Only this arm's paper
+ticks on this market are read.
+
+Every code this version of Krellbot can record as a hold has its own
+sentence. A test reads those codes from the engine's source, field by
+field, following the values, tables and functions that feed each field,
+and fails when a code it finds has none. It does not follow a code
+through a closure, another name for a function, or a helper that fills
+a table handed to it. A code reads its rule only from the field that
+can record it: one from an older or newer version, or in a field that
+cannot record it, reads **Unknown code** and says the rule is unknown,
+never another rule. When part of the journal could
+not be read, the list says how many lines and files, since a block
+recorded there may be missing. A reconciliation hold is read from its
+tick's evidence file: when that file is missing or damaged, the block
+is not listed and that note does not count it, and the bar's own reason
+says its gate is unknown.
+
+For a pack with entry protections, look for **cooldown**, **stoploss
+guard**, **drawdown lock** and **low profit lock**, and for the holds
+on protection evidence that could not be checked: **protection
+unavailable**, **closed trade unverified** and **protection state
+unreadable**. Each side names the rule that held its entry, and each
+block says what the armed pack set for it, for example "As armed, this
+strategy holds new entries on the bar each trade closed on and the next
+2 bars." Money limits read as a share of starting capital, exactly, with
+the basis points the pack gave. A hold on evidence that could not be
+checked names every rule the pack set. These are the armed pack's
+numbers: the comparison reads only the exact pack bytes the run was
+armed with, and the replay runs those bytes. A paper tick reads the pack
+file as it finds it, so a paper block shows those numbers only when its
+tick recorded that it checked exactly them. Otherwise, for example after
+the file was edited and put back, or for a tick from before Krellbot
+recorded this, the block says the settings paper used are unknown.
+
+The two sides count different trades. Paper counts every closed paper
+trade of this pack on this market, earlier runs included, while the
+replay counts only its own and starts with none at the arm. So the same
+rule with the same numbers can hold an entry on one side and not the
+other.
+
+When paper and the replay both held an entry under the same lock, or
+both took no entry on the bar their stops filled, the bar counts as the
+same decision: its gate reads *same*, and both blocks stay listed. Two
+different rules, a hold on evidence that could not be checked, or a hold
+on one side only stay a gate difference. On the bar its stop filled the
+replay names its stop rule first, as the backtest checks the stop
+first, while paper names a protection lock first, so a stop bar under a
+lock stays a gate difference. See
+[ADR 0816](adr/0816-protection-inspection.md).
+
+A paged read adds `comparison.refusals`: `version`, `total`, `bars`,
+`facets` (counts by `source`, `signal` and `code`, unknown codes as
+`unknown`), `filter`, `matching`, `page` (`start`, `limit` 20,
+`previous`, `next`), up to 20 `items`, and `journal` (`lines` and
+`files` that could not be read, in months since the arm). Each item has
+`index`, `bar_ts`, `class`, `source`, `signal`, `code`, `rule` and
+`text`. A replay protection hold has the `rule` `protections`, and
+`replay.held_by` on its bar is the protection's code. Where only the
+replay's protections held the entry, the bar's `gate.code` is
+`protections` too. Filter with `refusal_source` (`paper` or `replay`),
+`refusal_signal` (`entry` or `exit`), `refusal_code` (1 to 64 lowercase
+letters, digits and underscores) and `refusal_start`, each at most once
+and only on a paged read; anything else is a 400
+`invalid_refusal_filter` before any paper evidence is read. Other
+`refusal_` names are ignored. The answer stays the same size however
+long the run has been armed. A refusal marker's `action` and `text` are
+its block's `code` and sentence, and on a paged read a held bar's
+`reason` and `gate.text` are that sentence too, so
+`loss_limit_unavailable` no longer reads as the daily loss limit, and an
+unknown code no longer reads as its gate's reasons. The replay's holds
+say "the replay", since on this panel "backtest" names the linked
+research run. A bar's `gate.journaled` is the code its tick recorded
+only when the gate's field can record that code in this version, and
+`unknown` otherwise, on a paged read and in the newest-1,000 view, so
+text recorded where a code belongs never reaches an answer. Otherwise
+the newest-1,000 view is unchanged. See
+[ADR 0826](adr/0826-holds-beside-a-difference.md).
+
+## When no dataset covers the run
+
+When no local dataset covers every bar the paper run was due to
+evaluate, no replay runs, and **Why different?** says so. Under that
+notice, **Blocked entries and exits in the paper journal** lists the
+entries and exits this run was due to make and a rule held, as its own
+paper ticks recorded them. Nothing is compared: no bar is counted as a
+match or a difference, and no block opens a bar. Each block names its
+decision, its reason in words, the rule behind that reason, and the
+time its candle opened, in UTC. Filter by **Decision** and **Reason**.
+The list shows 20 blocks at a time. To compare the run with a replay,
+import or fetch the market's candles from its first bar to its last.
+
+These are the blocks the comparison lists for paper, read from the same
+ticks in the same way. A missing fill alone is not a block. A
+reconciliation hold comes only from its tick's evidence file, never
+from the journal line alone. A bar that another run may have recorded,
+that has more than one tick, or whose amounts cannot be read is counted
+as unknown and lists nothing, and the list says how many. When part of
+the journal could not be read, it says how many lines and files.
+
+If the strategy's locked holdout covers any bar of the run, or the
+holdout record cannot be read, the list is not shown, since its blocks
+would show what the strategy did in the holdout. One sentence under the
+notice says which of the two it is. Every other reason shows its notice
+alone. A saved link to a comparison bar never opens
+this list. A filter or page read after a new tick, a restart of the
+strategy, or a change to a block's evidence says the journal changed.
+
+A paged read adds `journal_refusals`: the fields of
+`comparison.refusals`, plus `label`, `bar_count` (the bars the run
+recorded since it was armed), `unknown` and `run_sha256`. Its items have
+no `index` or `class`. The same `refusal_` fields filter and page it.
+When the holdout hides it, the read adds `journal_withheld` instead:
+`holdout_locked` or `holdout_unreadable`, and nothing else.
+An unpaged read is unchanged. See
+[ADR 1128](adr/1128-journal-only-refusals.md).
+
+## Inspect scheduled buys
+
+A recurring-buy plan (a spot execution plan with a budget schedule,
+including its scaled entries, profit targets, limit buys and holding
+time) is never replayed. The replay models one entry at a time, and
+replaying the strategy without its schedule would compare a different
+one. On any venue, **Why different?** says so (`unavailable.code` is
+`scheduled_plan`) and shows **Scheduled buys, bar by bar** instead: what
+the run's own receipts say the plan did on each bar it evaluated since
+it was armed. A stop or bar-timing rerun of such a plan is still refused
+as research refuses it.
+
+Each bar reads **Bought**, **Sold**, **Waited**, **Blocked** or
+**Unknown**, with its reason in words and that reason's sentence: the
+rule behind a block, or why no buy was due. The comparison's own
+sentence is used wherever a code means the same for a scheduled buy. A
+protection block adds the armed settings only when that bar's record
+shows it checked them. A bar also lists what it bought, spent, sold or
+sold by the stop, the plan's budget used out of its cap, scheduled buys
+missed before it, and a limit buy's last bar. A bar that sold, by the
+stop too, reads **Sold**. A sale counts as due only where the record
+shows it: on the strategy's exit, when the plan's holding time ran out,
+or at a profit target on a bar a buy was due. A profit sale decided and
+then held on a bar no buy was due leaves no trace in the receipt, so
+that bar reads **Waited** · Not due. A bar reads **Unknown** when the
+journal has more than one tick for it, no receipt, another arm's
+receipt, a receipt that cannot be read or does not add up, or a reason
+this version does not know; also when a buy or sale was due and the
+record shows it neither made nor held. Nothing is guessed from a code it
+does not know. Filter by **Reason**: its **Unknown** lists exactly the
+bars counted unknown. The list shows 25 bars at a time, centred on the
+first block, with **First block**, **Earlier bars** and **Later bars**.
+A page read from changed evidence is not shown.
+
+A tick that finds its bar already decided shows that an earlier check of
+the bar bought or sold and its record was lost. The run journals that
+fill later from the paper wallet's receipt, as a reconciled record. The
+bar then reads **Bought** or **Sold** from that receipt and says it was
+recorded late, when exactly one such receipt of this run checks out;
+otherwise it reads **Unknown**. A bar with only such a record, because
+the next tick was of a later bar, is listed from it too.
+
+A paged read adds `scheduled`: `version`, `label`, `evidence` (a digest
+of the arm and every bar), `bar_count`, `counts` by outcome, `codes`,
+`filter`, `matching`, `first_blocked`, `page` (`start`, `limit`,
+`previous`, `next`) and up to `limit` `bars`, and `journal`. Filter with
+`refusal_code` and page with `start`; the other `refusal_` fields are
+ignored. The answer stays the same size however long the run has been
+armed. An unpaged read has no `scheduled`.
 
 ## Strategy review log
 

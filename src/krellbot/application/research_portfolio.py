@@ -27,7 +27,9 @@ the file and the route:
   * ``prepare_portfolio`` reads what the run needs and refuses what cannot
     share one ledger. Each pack is read and checked exactly as a single
     research run reads it (``ResearchService``): the revision's pack file,
-    the legacy and lint checks, its market on the venue, its timeframe, the
+    read once and checked against its id
+    (``StrategyDraftService.checked_revision``), the legacy and lint
+    checks, its market on the venue, its timeframe, the
     editor keys stripped (``strategy_ir.strip_editor``), so its
     ``pack_sha256`` is the receipt identity its single run carries. Then
     the packs must share one venue and one quote asset (the engine keeps
@@ -721,6 +723,11 @@ def _pack_words(number: int, words: str) -> str:
 
 _PACK_MESSAGES: dict[str, str] = {
     CODE_REVISION_NOT_FOUND: "its saved revision was not found.",
+    "revision_changed": (
+        "its saved revision's file has changed since it was saved. Move <revision SHA-256>.json out of the drafts "
+        "folder in the Krellbot home (keep it if you want to look at it), then save it again as a new draft and add "
+        "that."
+    ),
     "missing_pack": "its saved revision could not be read as a pack.",
     "legacy_pack_not_runnable": "legacy packs cannot run in research.",
     "invalid_pack": "the pack did not pass validation.",
@@ -791,20 +798,26 @@ def _identify(home: Path, number: int, entry: dict, order: list[dict]) -> dict:
     ``order[number - 1]`` is kept up to date with what resolved, so a refusal lists it.
     """
 
-    from krellbot.application.research import ResearchService
-    from krellbot.application.strategy import RevisionNotFound, StrategyDraftService
+    from krellbot.application.strategy import (
+        RevisionChanged,
+        RevisionNotFound,
+        RevisionUnreadable,
+        StrategyDraftService,
+    )
     from krellbot.data import TF_MS
     from krellbot.pack import lint as pack_lint
     from krellbot.strategy_ir.v1 import strip_editor
 
     try:
-        path = StrategyDraftService(home=home).revision_path(entry["revision_id"])
+        # One read of the revision's file, checked against its id: the pack every step below uses.
+        _path, _raw, pack = StrategyDraftService(home=home).checked_revision(entry["revision_id"])
+    except RevisionChanged:
+        raise _pack_refused("revision_changed", number, order) from None
+    except RevisionUnreadable:
+        raise _pack_refused("missing_pack", number, order) from None
     except (RevisionNotFound, OSError):
         # A draft store that cannot be walked holds no revision this run can read.
         raise _pack_refused(CODE_REVISION_NOT_FOUND, number, order) from None
-    pack = ResearchService(home=home).load_pack(path)
-    if pack is None:
-        raise _pack_refused("missing_pack", number, order)
     if pack_lint.is_legacy(pack):
         raise _pack_refused("legacy_pack_not_runnable", number, order)
     try:
@@ -1477,27 +1490,33 @@ def bound_pools(document: dict, compute_id: Callable[[dict], str]) -> bool:
     """Whether a side-car reads as the runner writes it; a pooled study is checked whole, never one pool alone.
 
     A side-car without ``profile`` is one ledger, checked as before, unless
-    it carries a pooled study's ``pool_sizes`` or ``pools``. A pooled study
-    must list positive ``pool_sizes`` that cover its declared order (at most
-    ``MAX_POOL_PACKS`` packs) and no single ledger's capital, market or
-    figures. Once it has run inputs they must be ``pool_study_inputs`` of
-    one input per pool, under its run id. Scored, its result holds exactly
-    ``pools``: one scored ledger per pool, in order, each this job's,
-    without a profile of its own, under its own run id over the inputs the
-    study names, over the study's window, with one pack result and one
-    declared-order entry per pack, the entries matching the study's in
-    order, and no two pools on one venue, quote and timeframe. Anything
-    else is unreadable, so no reader shows a part of the study as the whole.
+    it carries a pooled study's ``pool_sizes``, or ``pools`` in its run
+    inputs or its result. A pooled study must list positive ``pool_sizes``
+    that cover its declared order (at most ``MAX_POOL_PACKS`` packs) and no
+    single ledger's capital, market or figures. Once it has run inputs they
+    must be ``pool_study_inputs`` of one input per pool, under its run id.
+    Scored, its result holds exactly ``pools``: one scored ledger per pool,
+    in order, each this job's, without a profile of its own, under its own
+    run id over the inputs the study names, over the study's window, with
+    one pack result and one declared-order entry per pack, the entries
+    matching the study's in order, and no two pools on one venue, quote and
+    timeframe. Each ledger names exactly what its own inputs ran
+    (``_ledger_matches_inputs``). Anything else is unreadable, so no reader
+    shows a part of the study as the whole, or one pack's result under
+    another.
     """
 
     if "profile" not in document:
-        result = document.get("result")
-        return "pool_sizes" not in document and not (isinstance(result, dict) and "pools" in result)
+        return "pool_sizes" not in document and not any(
+            isinstance(value, dict) and "pools" in value
+            for value in (document.get("run_inputs"), document.get("result"))
+        )
     if document["profile"] != POOL_PROFILE:
         return False
     try:
         return _study_is_whole(document, compute_id)
-    except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError, RecursionError):
+        # ArithmeticError: decimal.InvalidOperation, for amount text that is no number.
         return False
 
 
@@ -1548,6 +1567,7 @@ def _study_is_whole(document: dict, compute_id: Callable[[dict], str]) -> bool:
             or len(pool["result"]["packs"]) != size
             or not isinstance(pool["declared_order"], list)
             or len(pool["declared_order"]) != size
+            or not _ledger_matches_inputs(pool, pool_inputs)
         ):
             return False
         for position, entry in enumerate(pool["declared_order"]):
@@ -1558,6 +1578,56 @@ def _study_is_whole(document: dict, compute_id: Callable[[dict], str]) -> bool:
             return False
         seen.add(key)
         offset += size
+    return True
+
+
+# What a pool's ledger repeats of the run inputs its id hashes: its capital, costs and window.
+_LEDGER_INPUT_KEYS: tuple[str, ...] = (
+    "starting_capital",
+    "fee_bps",
+    "slippage_bps",
+    "slippage_mult",
+    "from_ms",
+    "to_ms",
+)
+
+
+def _ledger_matches_inputs(ledger: dict, inputs: dict) -> bool:
+    """Whether one pool's ledger names exactly what its own hashed inputs ran.
+
+    Its capital, costs and window; its result's capital, costs and interval;
+    and at each position, its declared-order entry and its pack result name
+    the pack bytes, data, venue, pair, market and interval the inputs list
+    there, with the ledger's venue, quote and interval. The market is read
+    from the hashed venue and pair as the runner read it
+    (``market_identity``). So no figure reads under another pack, market,
+    capital or cost than the one that produced it.
+    """
+
+    packs, order, result = inputs["packs"], ledger["declared_order"], ledger["result"]
+    if (
+        any(ledger[key] != inputs[key] for key in _LEDGER_INPUT_KEYS)
+        or Decimal(result["starting_capital"]) != Decimal(inputs["starting_capital"])
+        or result["fee_bps"] != inputs["fee_bps"]
+        or result["slippage_bps"] != inputs["slippage_bps"]
+        # The engine ran Decimal(str(float)) (``run_prepared``).
+        or Decimal(result["slippage_mult"]) != Decimal(str(inputs["slippage_mult"]))
+        or result["timeframe"] != ledger["timeframe"]
+        or len(packs) != len(order)
+    ):
+        return False
+    for index, (spec, entry, outcome) in enumerate(zip(packs, order, result["packs"])):
+        market = market_identity(spec["venue"], spec["pair"])
+        if (
+            market is None
+            or (ledger["venue"], ledger["quote"], ledger["timeframe"]) != (spec["venue"], market[1], spec["tf"])
+            or entry["index"] != index
+            or any(entry[key] != spec[key] for key in ("pack_sha256", "data_manifest_sha256", "venue", "pair"))
+            or (entry["market"], entry["timeframe"]) != ("/".join(market), spec["tf"])
+            or (outcome["index"], outcome["pack_sha256"], outcome["pair"]) != (index, spec["pack_sha256"], spec["pair"])
+            or (outcome["pack_id"], outcome["pack_version"]) != (entry["pack_id"], entry["pack_version"])
+        ):
+            return False
     return True
 
 

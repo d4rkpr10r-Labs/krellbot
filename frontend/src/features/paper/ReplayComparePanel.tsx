@@ -3,7 +3,12 @@ import { plainTime } from "../../components/format/timeFormat";
 import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
+import {
+  ALL_HELD, evidenceOf, heldParams, JournalRefusals, journalEvidenceOf, journalWithheld, reason, RefusalInspector,
+  type Held,
+} from "./RefusalInspector";
 import { RerunDecision, type ReplayReference } from "./RerunDecision";
+import { ScheduledDecisions } from "./ScheduledDecisions";
 import { SynchronizedModes, type BacktestBar, type BacktestLane } from "./SynchronizedModes";
 import "./ReplayComparePanel.signal.css";
 
@@ -13,7 +18,8 @@ type Link = { index: number; stamp: number; fingerprint: string };
 type Request = { start: "first" | number; link?: Link; identity?: string; focus?: boolean };
 type Tag = { index: number; bar_ts: number };
 type Fill = { kind: string; qty: string | null; price: string | null; bar_ts?: number };
-type Side = { signal: string; action: string | null; position: string | null; fill: Fill | null };
+// Two ticks on one bar, or one whose quantities cannot be read, send no signal, position or action.
+type Side = { signal: string | null; action: string | null; position: string | null; fill: Fill | null };
 type Bar = {
   markers?: DecisionMarker[];
   backtest?: BacktestBar | null;
@@ -34,12 +40,16 @@ type Bar = {
 type Answer = {
   schema_version: string; status: string; mode: string;
   venue: string; pair: string; pack_id: string; label: string;
-  unavailable?: { message: string };
+  unavailable?: { message: string; code?: string };
+  scheduled?: unknown;
+  journal_refusals?: unknown;
+  journal_withheld?: unknown;
   window: { from_bar_ms: number; to_bar_ms: number };
   replay: ReplayReference;
   research_run: { run_id: string; same_dataset: boolean } | null;
   comparison: {
     version: string;
+    run_sha256?: unknown;
     first_divergence: Tag | null; first_unknown: Tag | null;
     rules: Record<string, unknown>;
     attribution: {
@@ -47,6 +57,7 @@ type Answer = {
     };
     page: { start: number; next: number | null; previous: number | null };
     backtest?: BacktestLane;
+    refusals?: unknown;
   };
   model_differences: Array<{ id: string; paper: string; backtest: string }>;
   counts: Record<string, number>;
@@ -84,17 +95,22 @@ function fillText(fill: Fill | null | undefined) {
 
 function Evidence({ bar, anchor, rules }: { bar: Bar; anchor: string; rules: Answer["comparison"]["rules"] }) {
   const { paper, replay, gate } = bar;
+  // The hold each side recorded on this bar, as its refusal markers read: also on a bar that a different signal
+  // or position decides, which names no gate. They say what the gate says, so it shows only without them.
+  const holds = bar.markers?.filter(marker => marker.kind === "refusal") ?? [];
   const explain = explainPack(JSON.stringify(rules), null);
   return <>
     <nav aria-label="Inspect evidence">{sections.map(part => <a key={part} href={"#" + anchor + part}>{part}</a>)}</nav>
     <section id={anchor + "Journal"} tabIndex={-1}>
       <h5>Journal</h5>
       {paper ? <>
-        <p>Paper tick · {when(paper.journal_ms)} · Signal {paper.signal} · Position {paper.position ?? "unknown"}
-          {" "}· Action {paper.action ?? "unknown"}</p>
+        <p>Paper tick · {when(paper.journal_ms)} · Signal {paper.signal ?? "unknown"}
+          {" "}· Position {paper.position ?? "unknown"} · Action {paper.action ?? "unknown"}</p>
         <p>Reconciliation hold · {paper.reconcile_blocked == null ? "unknown" : paper.reconcile_blocked ? "yes" : "no"}</p>
       </> : <p>Journal tick unavailable.</p>}
-      {gate && <p>{gate.code.replaceAll("_", " ")} · {gate.text}</p>}
+      {holds.length ? holds.map((held, i) => <p key={i}>
+        {held.source === "paper" ? "Paper" : "Replay"} hold · {reason(held.action)} · {held.text ?? "Rule unknown."}
+      </p>) : gate && <p>{gate.code.replaceAll("_", " ")} · {gate.text}</p>}
     </section>
     <section id={anchor + "Rule"} tabIndex={-1}>
       <h5>Rule</h5>
@@ -116,7 +132,8 @@ function Evidence({ bar, anchor, rules }: { bar: Bar; anchor: string; rules: Ans
     <section id={anchor + "Fill"} tabIndex={-1}>
       <h5>Fill</h5>
       <p>Paper reference · {paper?.modeled_px ?? "unknown"}</p>
-      <p>Paper · {paper ? fillText(paper.fill) : "unknown"}</p>
+      {/* Only a tick whose action is known can show that it recorded no market order fill. */}
+      <p>Paper · {paper?.action != null ? fillText(paper.fill) : "unknown"}</p>
       {paper?.stops.map((stop, i) => <p key={i}>Paper · {fillText(stop)}</p>)}
       <p>Replay · {replay ? fillText(replay.fill) : "unknown"}</p>
       {replay?.stop && <p>Replay · {fillText(replay.stop)}</p>}
@@ -126,17 +143,24 @@ function Evidence({ bar, anchor, rules }: { bar: Bar; anchor: string; rules: Ans
 
 const cannotVerify = "Cannot verify this comparison. Refresh the run and try again.";
 
-function Window({ market, request, open, prefix, announce }: {
+function Window({ market, request, open, prefix, announce, held, change }: {
   market: Market; request: Request; open: (request: Request) => void; prefix: string;
-  announce: (text: string) => void;
+  announce: (text: string) => void; held: Held; change: (held: Held) => void;
 }) {
+  // The blocked decisions this page's read lists: those the panel keeps, as they were when it opened.
+  const [asked] = useState(held.query);
   const query = new URLSearchParams({
-    venue: market.venue, pair: market.pair, start: String(request.start), limit: "25",
+    venue: market.venue, pair: market.pair, start: String(request.start), limit: "25", ...heldParams(asked),
   });
   const response = useSnapshot<Answer>("/api/v1/paper/replay-compare?" + query, 0);
   const [selected, select] = useState<number | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const notice = useRef<HTMLParagraphElement>(null);
+  // A block opened on this page: focus follows to its bar's evidence, above the list.
+  const reveal = useRef(false);
+  useLayoutEffect(() => {
+    if (reveal.current) { reveal.current = false; heading.current?.focus(); }
+  }, [selected]);
   const link = request.link;
   useLayoutEffect(() => {
     if (response.loading) return;
@@ -156,17 +180,45 @@ function Window({ market, request, open, prefix, announce }: {
   const data = response.value;
   if (data?.schema_version !== "1" || data.mode !== "paper" || data.pack_id !== market.pack ||
       data.venue !== market.venue || data.pair !== market.pair) return say("alert", cannotVerify);
-  if (data.status === "unavailable") return say(undefined, "Unavailable · " + (data.unavailable?.message ?? "Unknown reason"));
+  if (data.status === "unavailable" && data.unavailable?.code === "scheduled_plan" && !link) {
+    // A recurring-buy plan is not replayed: its own receipts say what it did on each bar.
+    return <ScheduledDecisions served={data.scheduled} message={data.unavailable.message} notice={notice}
+      market={market} announce={announce} read={view => "/api/v1/paper/replay-compare?" + new URLSearchParams({
+        venue: market.venue, pair: market.pair, start: String(view.start), limit: "25",
+        ...(view.code ? { refusal_code: view.code } : {}),
+      })} />;
+  }
+  if (data.status === "unavailable") {
+    const unavailable = say(undefined, "Unavailable · " + (data.unavailable?.message ?? "Unknown reason"));
+    // Without candles no replay runs, so Why different? lists the blocks paper's own journal recorded instead. Only
+    // its own read shows them: a comparison's link or page never opens as that list.
+    if (link || request.identity || data.unavailable?.code !== "no_covering_dataset") return unavailable;
+    // A locked holdout hides the list, and the answer says only why.
+    const withheld = journalWithheld(data.journal_withheld);
+    if (withheld) return <>{unavailable}<p>{withheld}</p></>;
+    if (data.journal_refusals === undefined) return unavailable;
+    return <>
+      {unavailable}
+      <JournalRefusals served={data.journal_refusals} asked={asked} held={held} change={change} market={market}
+        identity={journalEvidenceOf(data)} announce={announce}
+        read={blocks => "/api/v1/paper/replay-compare?" + new URLSearchParams({
+          venue: market.venue, pair: market.pair, start: "0", limit: "1", ...heldParams(blocks),
+        })} />
+    </>;
+  }
   const info = data.comparison;
   if (data.status !== "compared" || typeof data.label !== "string" || info?.version !== "1" ||
       !info.attribution?.coverage || !info.page || !info.rules || !Array.isArray(data.bars) || (!data.bars.length && !link) ||
       !data.replay?.pack_sha256 || !data.replay.data_manifest_sha256) return say("alert", cannotVerify);
-  const identity = JSON.stringify([data.replay.pack_sha256, data.replay.data_manifest_sha256, data.window, data.bar_count]);
+  // Which run the answer reads. An answer from a build before run digests has none.
+  const run = info.run_sha256;
+  if (run !== undefined && (typeof run !== "string" || !/^[0-9a-f]{64}$/.test(run))) return say("alert", cannotVerify);
+  const identity = evidenceOf(data);
   const { page, first_divergence: first, first_unknown: unknown } = info;
   const focus = request.start === "first" ? first?.index ?? unknown?.index : undefined;
   const index = selected ?? link?.index ?? focus ?? page.start;
   const bar = data.bars[index - page.start];
-  const fingerprint = data.replay.pack_sha256 + "-" + data.replay.data_manifest_sha256;
+  const fingerprint = data.replay.pack_sha256 + "-" + data.replay.data_manifest_sha256 + (run ? "-" + run : "");
   if ((request.identity && identity !== request.identity) || !bar ||
       (link && selected === null && (link.stamp !== bar.bar_ts || link.fingerprint !== fingerprint))) {
     return say("alert", "The evidence changed. Close and reopen the comparison.");
@@ -225,6 +277,16 @@ function Window({ market, request, open, prefix, announce }: {
     <Evidence bar={bar} anchor={anchor} rules={info.rules} />
     {bar.replay && <RerunDecision key={JSON.stringify([market, identity, bar.bar_ts])} market={market}
       replay={data.replay} bars={data.bars} start={page.start} index={index} stamp={bar.bar_ts} announce={announce} />}
+    {info.refusals !== undefined && <RefusalInspector served={info.refusals} asked={asked} held={held} change={change}
+      read={blocks => "/api/v1/paper/replay-compare?" + new URLSearchParams({
+        venue: market.venue, pair: market.pair, start: String(page.start), limit: "1", ...heldParams(blocks),
+      })}
+      market={market} identity={identity} barCount={data.bar_count} labels={labels} announce={announce} open={input => {
+        // A block's bar opens like a marker's, and focus follows to its evidence above the list.
+        if (input < page.start || input >= page.start + data.bars.length) move(input);
+        else if (input === index) { clearLink(prefix); announce(""); heading.current?.focus(); }
+        else { clearLink(prefix); announce(""); reveal.current = true; select(input); }
+      }} />}
     <details>
       <summary>All counts and model differences</summary>
       {Object.entries(data.counts).map(([name, count]) => <p key={name}>{labels[name] ?? name} · {count}</p>)}
@@ -244,7 +306,9 @@ export function ReplayComparePanel(market: Market) {
   const prefix = "paper-" + market.venue + "-" + market.pair + "-";
   function fromHash(): Request | null {
     if (!window.location.hash.startsWith("#" + prefix)) return null;
-    const parts = /^(\d{1,10})-(\d{1,15})-([a-f0-9]{64}-[a-f0-9]{64})-(Journal|Rule|Trigger|Fill)$/.exec(window.location.hash.slice(prefix.length + 1));
+    // A link made before run digests names no run, so it never matches an answer that names one.
+    const parts = /^(\d{1,10})-(\d{1,15})-([a-f0-9]{64}-[a-f0-9]{64}(?:-[a-f0-9]{64})?)-(Journal|Rule|Trigger|Fill)$/
+      .exec(window.location.hash.slice(prefix.length + 1));
     if (!parts) return null;
     const index = Number(parts[1]);
     return { start: index, link: { index, stamp: Number(parts[2]), fingerprint: parts[3] } };
@@ -252,6 +316,8 @@ export function ReplayComparePanel(market: Market) {
   const [navigation, increment] = useState(0);
   const [request, setRequest] = useState<Request | null>(() => (window.location.hash === followed ? null : fromHash()));
   const [said, setSaid] = useState("");
+  // The blocked-decision list's filters, page and disclosure, kept across the comparison's pages until it closes.
+  const [held, setHeld] = useState<Held>(ALL_HELD);
   useEffect(() => {
     if (request?.link) followed = window.location.hash;
     else if (request === null && window.location.hash === followed) clearLink(prefix);
@@ -273,9 +339,9 @@ export function ReplayComparePanel(market: Market) {
   }, [prefix]);
   return <div>
     <button type="button" className="kbot-paper-status__action" aria-expanded={request !== null}
-      onClick={() => { clearLink(prefix); setSaid(""); setRequest(request ? null : { start: "first" }); }}>Why different?</button>
+      onClick={() => { clearLink(prefix); setSaid(""); setHeld(ALL_HELD); setRequest(request ? null : { start: "first" }); }}>Why different?</button>
     {request && <p role="status" className="kbot-replay-compare__said">{said}</p>}
     {request && <Window key={navigation + "-" + request.start} market={market} request={request} open={setRequest}
-      prefix={prefix} announce={setSaid} />}
+      prefix={prefix} announce={setSaid} held={held} change={setHeld} />}
   </div>;
 }

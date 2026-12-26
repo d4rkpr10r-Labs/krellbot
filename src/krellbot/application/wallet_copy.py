@@ -227,8 +227,10 @@ def _attempt(trade, query, records, times, known, account, revision, ambiguous, 
             or market.result
             or market.settled_ts_ms is not None
             or market.settlement_value is not None
-            or market.payoff.currency != "pUSD"
+            or not discovery._own_unit_after_open(market)
             or market.payoff.notional != 1
+            # The copy decides at ready. A later book cannot fill a decision made before opening.
+            or ready < market.open_ts_ms
         ):
             return skip("market_unavailable")
         if not frame.fees:

@@ -183,8 +183,10 @@ reach, or names one no code reaches. It compares which hosts the tables
 name, not which row names them, and it reads only a table column whose
 heading contains "host". It also fails on a host written in `src/krellbot`,
 outside docstrings, that it cannot trace to a request the code makes,
-unless it is a loopback name or the test itself names it, as a host never
-contacted or as a string that only looks like a host. It finds a written
+unless it is a loopback name, an address cited in the Kalshi fee model's
+`SOURCES` tuple while no code reads that tuple (see below), or the test
+itself names it, as a host never contacted or as a string that only looks
+like a host. It finds a written
 host in three ways: in a string, inside an address whose scheme is a
 lower-case `http://` or `https://`; as a string that is a host name on its
 own, in a top-level domain it knows; and as the host of an address the
@@ -197,9 +199,23 @@ scheme that is not all lower case, in a plain string; with the scheme split
 across two strings; as a bare name in a top-level domain it does not know,
 or with a port; as a bare name that is also the dotted name of a module in
 `src/krellbot`, such as `krellbot.ai`; as a bare IP address; read from a
-file; or put together while the code runs, from parts it holds only then,
-by `urlunsplit`, `urljoin` or anything else that does not start with a
+file; cited in that `SOURCES` tuple, when code reaches the tuple without
+writing its name, as the next paragraph explains; or put
+together while the code runs, from parts it holds only then, by
+`urlunsplit`, `urljoin` or anything else that does not start with a
 literal `http://` or `https://`.
+
+The test skips the addresses cited in that `SOURCES` tuple
+(`src/krellbot/predictions/fees.py`), so a citation can be reworded without
+changing the test, but only while no code in `src/krellbot` reads the tuple
+by name: the name `SOURCES` used in that file other than to assign the
+tuple; an import of `SOURCES`, or of everything with `*`, from that module;
+or, anywhere, a `.SOURCES` attribute, a `SOURCES=` match pattern or a
+string other than a docstring that holds the word `SOURCES`, as `getattr`
+would need. Once one of these appears, the test checks the cited addresses
+like any other. Code that reaches the tuple another way, through the
+module's namespace (`vars`, `globals`, `__dict__`, `inspect.getmembers` and
+the like) or by a name put together while it runs, is not seen.
 
 Unless a row says otherwise, a request follows a redirect its host answers
 with, to whatever host the redirect names. A POST is sent on as a GET
@@ -252,7 +268,7 @@ The tick can also contact:
 | --- | --- | --- |
 | Prediction paper runs | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com` | Once you have armed a prediction paper run, each tick checks up to two of your prediction runs against the public markets. No key, no account, and no redirect is followed. |
 | Fill telemetry | `krellbot.dev` | Only while telemetry is on: one record for each paper order the tick sends that fills during that tick. |
-| Email alerts | the SMTP server you set | Only once you turn email alerts on. |
+| Email and chat alerts | the SMTP server you set, `api.telegram.org`, `discord.com`, `hooks.slack.com` | After the tick, for each new alert: an email, only once you turn email alerts on, and the event's label with a prompt to check Operations to each Telegram, Discord or Slack destination you enabled for that event. See [Operations chat alerts](#operations-chat-alerts). |
 
 A scheduler installed from the workstation also runs
 `krellbot service heartbeat` every 15 minutes, to check that the tick still
@@ -269,7 +285,7 @@ refuses a live run before it reads a key or contacts the exchange.
 
 | What you do | Host | What is sent |
 | --- | --- | --- |
-| Read a public spot order book or run the observation scheduler manually | `api.exchange.coinbase.com` (Coinbase), `api.kraken.com` (Kraken) | The market and book depth or level. No account credentials are sent and redirects are refused. |
+| Read a public spot order book, or choose Record due books | `api.exchange.coinbase.com` (Coinbase), `api.kraken.com` (Kraken) | The market and book depth or level. No account credentials are sent and redirects are refused. |
 | Research → Fetch public candles | `api.kraken.com`, `api.coinbase.com` | See [Public candle history](#public-candle-history). |
 | Confirm Krell's card to load price data (`load_candles`) | `api.hollaex.com`, `api.hyperliquid.xyz`, and every candles host in the first table | The market, the interval and the range of bars wanted. No key, no account. |
 | Ask Krell about a Kalshi or Polymarket market (`prediction_markets`, `prediction_market`) | `external-api.kalshi.com`, `gamma-api.polymarket.com` | Requests for a page of public markets or for one market's details. Krell reads them without a card to confirm. No key, no account, and no redirect is followed. |
@@ -278,8 +294,9 @@ refuses a live run before it reads a key or contacts the exchange.
 | Save a key in the Exchange step | `api.kraken.com`, `api.coinbase.com` | A request signed with the key you typed, asking what the key may do. The key is stored only if it can trade and cannot withdraw. |
 | Live preflight | `api.kraken.com`, `api.coinbase.com` | A request signed with the key Krellbot reads for that exchange (see [SECURITY.md](../SECURITY.md#where-a-key-is-read-from)), asking what the key may do, then, if it can trade and cannot withdraw, the account's balances, open orders and recent trades. For a selected revision it can also POST a signed check of the proposed buy and stop to Kraken (`AddOrder` with `validate=true`) or a signed preview of the initial buy to Coinbase. Neither places an order. |
 | Markets | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com` | Requests for public market lists, prices, order books and history, and the reads a prediction paper run makes when you check it there. No key, no account, and no redirect is followed. Only production data is read: no demo host is contacted. |
+| Markets → watchlist → Start continuous capture | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com` | While the page stays open and until you stop it, one pass at a time, the next a second after the last one ends: for each provider, the details and, while it trades, the fee terms and order book of one due market on your watchlist. No key, no account, and no redirect is followed. No more than 10 requests to each provider start in any one second. It checks no paper run and reads no spot book. |
 | Refresh a tracked Polymarket wallet | `data-api.polymarket.com` | A request for recent public trades sends the wallet address you chose, the page size and `takerOnly=false`. No private key or login is sent. |
-| Keep the workstation open: it reads its alert list every few seconds | the SMTP server you set | An email for each new alert, only once you turn email alerts on. |
+| Keep the workstation open: it reads its alert list every few seconds | the SMTP server you set, `api.telegram.org`, `discord.com`, `hooks.slack.com` | For each new alert: an email, only once you turn email alerts on, and the event's label with a prompt to check Operations to each Telegram, Discord or Slack destination you enabled for that event. See [Operations chat alerts](#operations-chat-alerts). |
 | Add a license key, open the pack catalogue, check out a pack or ask for a refund | `krellbot.dev` | Your license key when you add it, and the checkout and refund requests for a pack. Opening the catalogue sends no key. Never an exchange key. |
 | Choose Buy subscription in a development build with an injected test store | `checkout.stripe.com` | The browser opens the test session URL. The engine sends the installation nonce only to the fake store. Default builds offer no checkout. |
 | Settings → Trust & billing → Record disclosed referral attribution | `krellbot.dev` | A referral record: its kind (an exchange sign-up), the exchange you chose, the time, a random receipt id, a schema version and a fixed disclosure label. It names no pack, key or balance. It is sent whether or not telemetry is on. |
@@ -323,6 +340,7 @@ before it reads a key.
 | `krellbot run <pack>` for a catalogue pack, when `~/.krellbot/state.json` still holds a Kraken key | `demo-futures.kraken.com` | One public `GET /derivatives/api/v3/tickers`, with no key. No order is sent and no redirect is followed. |
 | `krellbot community install <id>` | `raw.githubusercontent.com` | As for community packs above. `krellbot community list` reads only this computer. |
 | `krellbot mcp`, when a local MCP client calls Krell's tools | `api.hollaex.com`, `api.hyperliquid.xyz`, every candles host in the first table, `external-api.kalshi.com`, `gamma-api.polymarket.com` | The same requests as `load_candles`, `prediction_markets` and `prediction_market` in the workstation, with no card to confirm from Krellbot: the MCP client decides whether to ask you first. No key, no account. The Kalshi and Polymarket requests follow no redirect. |
+| `python -m krellbot.application.observation_scheduler`, the observation scheduler in a terminal (Markets' continuous capture runs its captures from the workstation: see the table above) | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com`, and only with a spot budget above 0, `api.exchange.coinbase.com`, `api.kraken.com` | On every pass, one second apart until you stop it (a single pass with `--once`): the public reads that check up to two of your due prediction paper runs for each provider, and, for each provider, the details and, while it trades, the fee terms and order book of one due market on your watchlist. No key, no account, and no redirect is followed. No more than 10 requests to each provider start in any one second, unless you change `--kalshi-reads` or `--polymarket-reads`. With `--spot-budget N` (0 to 10, default 0, which reads no spot book), each exchange also gets its own passes, one second apart, each reading up to N due order books from the spot pairs you watch, at least a second apart: the market and book depth or level, with no account credentials and no redirect. |
 
 ### Hosts you choose
 
