@@ -1,15 +1,17 @@
-"""Create a frozen BTC study, inspect one made elsewhere, verify it, rerun one decision (ADR 1306) and compare
-your cases on one common sample (ADR 1308).
+"""Create a frozen BTC study, inspect one made elsewhere, verify it, rerun one decision (ADR 1306), compare
+your cases on one common sample (ADR 1308) and study a joint decision from its saved revision (ADR 1309).
 
-The five loopback routes of the Markets panel. Four call `study_transfer` as it is, `compare` calls
-`study_comparison` as it is, and each answers with what its library returns. Each checks the session, CSRF
-token, origin and host before it reads the body. Like the large recording import, the five share one place,
-taken before a body is read and held until its worker thread ends, and give up an upload that stops sending
+The nine loopback routes of the Markets panels. Four call `study_transfer` as it is, `compare` calls
+`study_comparison` as it is, and each answers with what its library returns. The four `joint/` routes do the same
+for the one case of a joint decision, which they build from the saved revision and the inputs the decision was
+replayed on, and they show nothing unless the study gives the joint receipt the request names. Each checks the
+session, CSRF token, origin and host before it reads the body. Like the large recording import, the nine share one
+place, taken before a body is read and held until its worker thread ends, and give up an upload that stops sending
 or a workstation that is stopping. The body is one JSON object in UTF-8 with no repeated keys and no NaN or
 Infinity, read a key and a value at a time and refused at the first key it should not hold, and each file in
-it is a JSON string: the study file reaches the library as its own bytes, and each file has its own limit. A
-cases file's objects and lists are counted before it is parsed. Parsing the body, the study and rendering the
-answer all happen in the worker thread. A refusal carries fixed words only.
+it is a JSON string: the study file reaches the library as its own bytes, and each file has its own limit. The
+objects and lists of a cases file, or of a joint decision's inputs, are counted before the file is parsed. Parsing
+the body, the study and rendering the answer all happen in the worker thread. A refusal carries fixed words only.
 
 Nothing is written to the home: a study reads only the forecast registry's masked list, the sealed holdout
 with its family links and the holdout locks, and each replay runs in a temporary ledger outside the home.
@@ -30,10 +32,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
-from krellbot.api import predictions
-from krellbot.application import study_comparison, study_transfer
+from krellbot.api import joint, predictions
+from krellbot.application import joint_paper, study_comparison, study_transfer
 from krellbot.application.cross_market_study import REGISTRY_UNAVAILABLE
 from krellbot.application.experiment_verifier import ExperimentRefused
+from krellbot.application.strategy import StrategyDraftService
+from krellbot.predictions import replay
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.storage.database import StoreError
 
@@ -50,6 +54,11 @@ _ENVELOPE = 256
 # even as `{"price":"1","quantity":"1"}`, so a real cases file of at most 24 MiB holds fewer than 900,000 objects
 # and lists, and reaches the bound only if the text in its strings holds more than about 670,000 brackets.
 CASES_CONTAINERS = CASES_BYTES // 16
+# The most a joint decision's inputs file can hold: the joint replay's own limit, 2 MiB.
+INPUTS_BYTES = replay.MAX_BYTES
+# Its objects and lists, bounded and counted as a cases file's are. A real one at its densest, recorded book levels,
+# holds fewer than 75,000 of them.
+INPUTS_CONTAINERS = INPUTS_BYTES // 16
 # JSON whitespace.
 _SPACE = re.compile(r"[ \t\n\r]*")
 # The fields of each request. A file is a JSON string, and a decision is its index in the study file.
@@ -61,6 +70,16 @@ _FIELDS = {
     # Cases only: a comparison is of this home's own study, so no study file can supply a score.
     "compare": ("cases",),
 }
+# A joint decision instead of a cases file: the saved revision, the receipt its replay gave and the inputs file.
+_JOINT = ("revision_id", "receipt_sha256", "inputs")
+_JOINT_FIELDS = {
+    "joint/compare": _JOINT,
+    "joint/export": _JOINT,
+    "joint/verify": ("draft", *_JOINT),
+    "joint/rerun": ("draft", *_JOINT, "index"),
+}
+_REQUESTS = {**_FIELDS, **_JOINT_FIELDS}
+_DIGEST = re.compile("[0-9a-f]{64}")
 # What the library says when a study file's own digest does not match the rest of it.
 _HASH_MISMATCH = "Study draft hash mismatch."
 
@@ -76,6 +95,8 @@ _CLOSING = "The workstation is stopping. Start it again to run the study."
 _STORAGE = "Temporary storage for this study is unavailable."
 _FORECASTS = "The local forecast records could not be read, so no study ran."
 _LOCKS = "The local holdout locks could not be read, so no study ran."
+_INVALID_INPUTS = "Check the event recording and the spot history."
+_RECEIPT_CHANGED = "The decision no longer replays to the receipt sent. Replay it again."
 
 
 class _Refusal(Exception):
@@ -92,8 +113,16 @@ def _refused(status: int, code: str, message: str) -> JSONResponse:
 
 def _limit(action: str) -> int:
     """The most a request body can hold. JSON escaping at most doubles the UTF-8 bytes of JSON text."""
-    sizes = {"draft": DRAFT_BYTES, "cases": CASES_BYTES, "index": 0}
-    return _ENVELOPE + 2 * sum(sizes[field] for field in _FIELDS[action])
+    sizes = {
+        "draft": DRAFT_BYTES,
+        "cases": CASES_BYTES,
+        "inputs": INPUTS_BYTES,
+        # An index and the two digests of a joint decision fit in the envelope.
+        "index": 0,
+        "revision_id": 0,
+        "receipt_sha256": 0,
+    }
+    return _ENVELOPE + 2 * sum(sizes[field] for field in _REQUESTS[action])
 
 
 def _constant(name):
@@ -181,16 +210,21 @@ def _draft(text: str) -> tuple[bytes, dict]:
         raise _Refusal(400, "invalid_study_draft", _INVALID_DRAFT) from None
 
 
-def _cases(text: str):
-    """The cases file as JSON. The library checks every case."""
-    _sized(text, CASES_BYTES, "invalid_study_cases", _INVALID_CASES)
+def _parsed(text: str, limit: int, containers: int, code: str, message: str):
+    """A file as JSON, its UTF-8 bytes and its objects and lists counted before it is parsed."""
+    _sized(text, limit, code, message)
     # Each object and list starts with a bracket, so counting every bracket, in strings too, counts at least as many.
-    if text.count("{") + text.count("[") > CASES_CONTAINERS:
-        raise _Refusal(400, "invalid_study_cases", _INVALID_CASES)
+    if text.count("{") + text.count("[") > containers:
+        raise _Refusal(400, code, message)
     try:
         return _json(text)
     except (ValueError, RecursionError):
-        raise _Refusal(400, "invalid_study_cases", _INVALID_CASES) from None
+        raise _Refusal(400, code, message) from None
+
+
+def _cases(text: str):
+    """The cases file as JSON. The library checks every case."""
+    return _parsed(text, CASES_BYTES, CASES_CONTAINERS, "invalid_study_cases", _INVALID_CASES)
 
 
 def _studied(run, home, body: dict):
@@ -243,13 +277,91 @@ def _rerun(home, body: dict) -> dict:
         raise _Refusal(400, "invalid_study_cases", _INVALID_CASES) from None
 
 
-_ACTIONS = {"export": _export, "inspect": _inspect, "verify": _verify, "rerun": _rerun, "compare": _compare}
+def _inputs_refused(exc: ValueError) -> _Refusal:
+    """Inputs the joint replay would refuse, in its own fixed words."""
+    text = str(exc)
+    return _Refusal(400, "invalid_joint_inputs", text if text in predictions._PUBLIC_MESSAGES else _INVALID_INPUTS)
+
+
+def _joint(home, body: dict):
+    """The one case of the joint decision a request names, and the check of the receipt its study must give.
+
+    The digests are checked first, then the inputs file is read as a cases file is, then the revision is read as the
+    joint replay reads it: saved, bound to its bytes and never armed. Nothing runs before the case is built.
+    """
+    revision, expected = body["revision_id"], body["receipt_sha256"]
+    if not (_DIGEST.fullmatch(revision) and _DIGEST.fullmatch(expected)):
+        raise _Refusal(400, "invalid_study_request", _INVALID_REQUEST)
+    inputs = _parsed(body["inputs"], INPUTS_BYTES, INPUTS_CONTAINERS, "invalid_joint_inputs", _INVALID_INPUTS)
+    try:
+        pack, _ = joint._saved(StrategyDraftService(home), revision)
+    except joint._Refusal as refusal:
+        raise _Refusal(*refusal.refusal) from None
+    try:
+        case = joint_paper.study_case(pack, inputs)
+    except ValueError as exc:
+        raise _inputs_refused(exc) from None
+
+    def check(report):
+        # The receipt this study gives the decision. Unless it is the one the request names, nothing is shown.
+        if joint_paper.receipt_of(pack, inputs, report)["receipt_sha256"] != expected:
+            raise _Refusal(409, "joint_receipt_changed", _RECEIPT_CHANGED)
+
+    return [case], check
+
+
+def _joint_run(home, body: dict, run):
+    """What ``run`` makes of the joint decision's case and receipt check, or the refusal it gives, in fixed words."""
+    cases, check = _joint(home, body)
+    try:
+        return run(cases, check)
+    except ExperimentRefused as exc:
+        raise _Refusal(503, exc.code, _FORECASTS if exc.code == REGISTRY_UNAVAILABLE else _LOCKS) from None
+    except ValueError as exc:
+        raise _inputs_refused(exc) from None
+
+
+def _joint_compare(home, body: dict) -> dict:
+    """The joint decision compared on its own. A decision this home blocks carries only its block."""
+    return _joint_run(home, body, lambda cases, check: study_comparison.compare(home, cases, check=check))
+
+
+def _joint_export(home, body: dict) -> dict:
+    """A new study file of the joint decision, what it claims and its text."""
+    raw = _joint_run(home, body, lambda cases, check: study_transfer.export(home, cases, check=check))
+    return {**study_transfer.inspect(raw), "document": raw.decode("ascii")}
+
+
+def _joint_verify(home, body: dict) -> dict:
+    raw, _ = _draft(body["draft"])
+    return _joint_run(home, body, lambda cases, check: study_transfer.verify(home, raw, cases, check=check))
+
+
+def _joint_rerun(home, body: dict) -> dict:
+    raw, claims = _draft(body["draft"])
+    index = body["index"]
+    if not 0 <= index < claims["count"]:
+        raise _Refusal(400, "invalid_study_request", _NO_DECISION)
+    return _joint_run(home, body, lambda cases, check: study_transfer.rerun(home, raw, cases, index, check=check))
+
+
+_ACTIONS = {
+    "export": _export,
+    "inspect": _inspect,
+    "verify": _verify,
+    "rerun": _rerun,
+    "compare": _compare,
+    "joint/compare": _joint_compare,
+    "joint/export": _joint_export,
+    "joint/verify": _joint_verify,
+    "joint/rerun": _joint_rerun,
+}
 
 
 def _work(action: str, home, raw: bytearray) -> JSONResponse:
     """Parse the body, run the action and render its answer, all in the worker thread."""
     try:
-        return JSONResponse(_ACTIONS[action](home, _request(raw, _FIELDS[action])), headers=predictions._NO_STORE)
+        return JSONResponse(_ACTIONS[action](home, _request(raw, _REQUESTS[action])), headers=predictions._NO_STORE)
     except _Refusal as refusal:
         return _refused(refusal.status, refusal.code, refusal.message)
     except (OSError, StoreError, sqlite3.Error):
@@ -344,3 +456,19 @@ def register(app: FastAPI) -> None:
     @app.post(_PATH + "compare")
     async def study_compare(request: Request):
         return await handle(request, "compare")
+
+    @app.post(_PATH + "joint/compare")
+    async def study_joint_compare(request: Request):
+        return await handle(request, "joint/compare")
+
+    @app.post(_PATH + "joint/export")
+    async def study_joint_export(request: Request):
+        return await handle(request, "joint/export")
+
+    @app.post(_PATH + "joint/verify")
+    async def study_joint_verify(request: Request):
+        return await handle(request, "joint/verify")
+
+    @app.post(_PATH + "joint/rerun")
+    async def study_joint_rerun(request: Request):
+        return await handle(request, "joint/rerun")

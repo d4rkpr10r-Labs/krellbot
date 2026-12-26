@@ -1,7 +1,7 @@
 """Compare your own BTC study cases on one common sample, in this home (ADR 1308).
 
-Only the Markets study route `compare` (`api/studies.py`) calls it, never a run or command. It runs
-`cross_market_study.study` on the caller's cases and keeps, for each decision, what the study shows about its
+Only the Markets study routes `compare` and `joint/compare` (`api/studies.py`) call it, never a run or command. It
+runs `cross_market_study.study` on the caller's cases and keeps, for each decision, what the study shows about its
 forecasts: the case digest, the decision and source times, the cutoff the contract was bound to, the outcome, the
 effect and each alternative's probability or the reason it has none. A decision the home blocks keeps only its block.
 Nothing else of a case is kept: no market name, contract term, pack, recording, spot row or paper replay.
@@ -10,7 +10,9 @@ The common sample is the study's own `common`: the decisions judged on a settled
 alternatives forecast. Its scores are checked by main's coverage policy (`forecast_assessment`, ADR 1206) exactly as
 the forecast split's are, so below any floor they give their counts and each floor missed, never a score, and they
 never give a verdict. Nothing is written to the home. Malformed input raises ValueError, and a refusal raises
-`ExperimentRefused`, as `study` does. A comparison is research on recorded data, never market performance.
+`ExperimentRefused`, as `study` does. An optional ``check`` is called with the study's report before anything is kept,
+and whatever it raises stops the comparison: `joint/compare` checks a fresh joint receipt this way (ADR 1309). A
+comparison is research on recorded data, never market performance.
 """
 
 from krellbot.application import forecast_assessment
@@ -52,9 +54,11 @@ def _common(scores):
     return {key: value for key, value in report.items() if key not in _TABLES}
 
 
-def compare(home, cases):
+def compare(home, cases, *, check=None):
     """The decisions of ``cases`` in ``home``, their counts and their common sample, scored only above every floor."""
     report = study(home, cases)
+    if check is not None:
+        check(report)
     return {
         "format": FORMAT,
         "study_sha256": report["study_sha256"],

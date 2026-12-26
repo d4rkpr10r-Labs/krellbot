@@ -1,7 +1,7 @@
 """Compare a spot-informed BTC forecast, the market midpoint and the same forecast without spot input (ADR 1302).
 
-Only `joint_paper` and `study_transfer` call it, never a run or command, and nothing it returns is a claim about
-market performance. The home is read for three things only, each once per study: the forecast registry's
+Only `joint_paper`, `study_transfer` and `study_comparison` call it, never a run or command, and nothing it returns is
+a claim about market performance. The home is read for three things only, each once per study: the forecast registry's
 masked list, which refuses the study when the registry cannot be read, then the sealed holdout, which alone
 decides which contracts and event families the frozen split withholds (ADR 0820), and the spot holdout
 locks. Nothing is written to it. Each alternative runs main's exact prediction replay

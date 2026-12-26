@@ -1,7 +1,7 @@
 """Replay one joint pack 3 in isolated paper, through the frozen BTC study (ADR 1305).
 
-Only the Markets joint paper routes (`api/joint.py`) call it, never a run or command. The pack's forecast is the
-study's `spot` alternative, its prior and the BTC probe averaged with equal weight, and
+Only the Markets joint routes (`api/joint.py`, `api/studies.py`) call it, never a run or command.
+The pack's forecast is the study's `spot` alternative, its prior and the BTC probe averaged with equal weight, and
 its paper execution is that alternative's: main's exact prediction replay in its own
 temporary ledger, filled only from fresh depth strictly after the decision. Every clock,
 skip, block and refusal is the study's, so withheld forecasts, their event families and
@@ -24,19 +24,17 @@ RECEIPT = "krellbot.joint-paper.v1"
 _INPUTS = frozenset({"recording", "spot"})
 
 
-def replay(home, pack, inputs):
-    """The receipt of one joint pack's paper decision on ``inputs``: one event recording and one spot history.
+def study_case(pack, inputs):
+    """The one study case of a joint pack's paper decision on ``inputs``: one event recording and one spot history.
 
-    Raises ValueError for a pack that does not lint, malformed inputs, or a recorded contract whose terms
-    digest is not the pack's ``rules_digest``. `ExperimentRefused`, a kind of ValueError, refuses the
-    replay when the home's forecast records, a sealed holdout's family links or the holdout locks
-    cannot be read.
+    The mapping, the event contract and both clocks come from the pack, never from the inputs. Raises ValueError for
+    a pack that does not lint or malformed inputs.
     """
     if check_joint(pack):
         raise ValueError("Choose a joint pack that passes lint.")
     if not isinstance(inputs, dict) or set(inputs) != _INPUTS:
         raise ValueError("Supply exactly one event recording and one spot history.")
-    case = {
+    return {
         "recording": inputs["recording"],
         "mapping": pack["spot_input"],
         "spot": inputs["spot"],
@@ -44,7 +42,13 @@ def replay(home, pack, inputs):
         "decision_ms": pack["decision_ms"],
         "as_of_ms": pack["as_of_ms"],
     }
-    report = study(home, [case])
+
+
+def receipt_of(pack, inputs, report):
+    """The receipt of the decision ``report``, a study of ``study_case(pack, inputs)`` alone, gives the pack.
+
+    Raises ValueError for a recorded contract whose terms digest is not the pack's ``rules_digest``.
+    """
     (row,) = report["decisions"]
     contract = row["contract"]
     # The study records a contract for every decision it evaluates, and so for every paper run.
@@ -65,6 +69,17 @@ def replay(home, pack, inputs):
         "paper": row["executions"]["spot"],
     }
     return {**body, "receipt_sha256": manifest.digest(body)}
+
+
+def replay(home, pack, inputs):
+    """The receipt of one joint pack's paper decision on ``inputs``: one event recording and one spot history.
+
+    Raises ValueError for a pack that does not lint, malformed inputs, or a recorded contract whose terms
+    digest is not the pack's ``rules_digest``. `ExperimentRefused`, a kind of ValueError, refuses the
+    replay when the home's forecast records, a sealed holdout's family links or the holdout locks
+    cannot be read.
+    """
+    return receipt_of(pack, inputs, study(home, [study_case(pack, inputs)]))
 
 
 def verify(home, pack, inputs, receipt):

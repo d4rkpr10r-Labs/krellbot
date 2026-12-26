@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps,
+  type ReactNode, type RefObject } from "react";
 import { getCsrf } from "../../session";
 // Main's coverage floors and figures, as the forecast history panel reads them (ADRs 1206 and 1308).
 import { AGREE, EVENT_GROUPS, missed, SCORED_FORECASTS, SEED, shown as figure, signed as change, type Missed }
@@ -22,6 +23,13 @@ const BUSY = {
   rerun: "Replaying the decision on its case…",
   compare: "Comparing your cases…",
 } as const;
+/** The same, for a joint decision studied from its saved revision and inputs (ADR 1309). */
+const JOINT_BUSY: Record<keyof typeof BUSY, string> = {
+  ...BUSY,
+  export: "Running the study on this decision…",
+  verify: "Running the whole study again on this decision…",
+  compare: "Comparing this decision…",
+};
 /** A decision's effect once it is compared. A blocked decision is never compared. */
 const EFFECTS = ["failed", "helped", "skipped", "too_late", "unchanged", "unknown"];
 const STEP_GROUPS = ["time", "decision", "fill", "fees", "settlement", "quantity", "cash"];
@@ -46,15 +54,11 @@ const EXECUTION_KEYS = ["status", "reason", "probability_yes", "pack_sha256", "i
   "sequence_sha256", "ledger_sha256"];
 /** What a one-decision replay never checks, as the workstation names it. */
 const UNCHECKED = ["other_decisions", "effects", "coverage", "common", "study"];
+/** A block in this home, in words that never tell a withheld contract from a sibling in its event family. */
 const BLOCKS = {
-  forecast_withheld: "the frozen forecast split withholds this contract",
+  forecast_withheld: "the frozen forecast split withholds this contract or its event family",
   holdout_overlap: "a holdout lock covers the spot window this decision reads",
 } as const;
-/** A block in a comparison, in words that never tell a withheld contract from a sibling in its event family. */
-const BLOCKED: Record<keyof typeof BLOCKS, string> = {
-  forecast_withheld: "the frozen forecast split withholds this contract or its event family",
-  holdout_overlap: BLOCKS.holdout_overlap,
-};
 const RUNS = { ran: "Replayed", skipped: "Skipped", blocked: "Blocked" } as const;
 /** The study's judgement of the spot blend's forecast against the prior's, on a settled outcome. */
 const JUDGED: Record<string, string> = {
@@ -79,6 +83,8 @@ const COMMON_FLOORS: Record<Missed["floor"], string> = {
 };
 
 type Action = keyof typeof BUSY;
+/** A joint decision as its panel replayed it: the saved revision, the receipt the replay gave and the inputs file. */
+export type JointDecision = { revision_id: string; receipt_sha256: string; inputs: File };
 type Mode = typeof ALTERNATIVES[number];
 type Claims = { count: number; study_sha256: string; inputs: string[]; blocked: number[] };
 type Created = Claims & { document: string };
@@ -451,10 +457,10 @@ async function read(file: File, signal: AbortSignal): Promise<string> {
 }
 
 /** Each file goes as a JSON string of its own text, which the workstation limits and reads as it is. */
-async function send(action: Action, body: Record<string, string | number>, signal: AbortSignal): Promise<unknown> {
+async function send(path: string, body: Record<string, string | number>, signal: AbortSignal): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(ROUTE + action, {
+    response = await fetch(ROUTE + path, {
       method: "POST", body: JSON.stringify(body), cache: "no-store", credentials: "same-origin", redirect: "error",
       signal, headers: { "Content-Type": "application/json", "X-Krellbot-CSRF": getCsrf() },
     });
@@ -503,9 +509,18 @@ const REFUSALS: Record<string, string> = {
   study_storage_unavailable: "The workstation could not make temporary storage for the replays, so nothing ran. Try again shortly.",
   forecasts_unavailable: FORECASTS,
   holdout_locks_unreadable: LOCKS,
+  // A joint decision studied from its saved revision and inputs (ADR 1309).
+  joint_receipt_changed: "A fresh study of this decision in this home no longer gives the receipt above, so nothing is shown. Replay the decision again.",
+  joint_revision_not_saved: "This revision is no longer saved in your strategy drafts, so nothing was studied. Inspect the pack and save it as a draft again, then replay the decision.",
+  joint_revision_damaged: "The saved copy of this revision in your strategy drafts is damaged or incomplete, so nothing was studied, and saving again cannot replace it. Move <revision SHA-256>.json out of the drafts folder in your Krellbot home, then save it again as a new draft.",
+  joint_files_unavailable: "The workstation could not read this revision's draft files, so nothing was studied. Try again shortly.",
+  invalid_joint_inputs: "The workstation could not study this decision on these inputs. The file must hold exactly one event recording and one spot history, both for the contract and spot feed this pack names.",
 };
+/** The inputs file of a joint decision belongs to the joint panel, so it is chosen again there. */
+const INPUTS_UNREADABLE = "The browser can no longer read the inputs file. It may have changed or moved since you "
+  + "chose it. Choose it again above, then replay the decision.";
 
-function failure(error: unknown) {
+function failure(error: unknown, joint = false) {
   if (error instanceof Refusal) {
     // Only Tailscale answers 401: it no longer knows this login, as after a restart.
     if (error.status === 401) return "This page's session has ended. Reload the page and log in again.";
@@ -513,8 +528,9 @@ function failure(error: unknown) {
     if (error.status === 403 && error.code === "remote_read_only")
       return "This Tailscale session is read-only, so it cannot run a study. Use a local session on this computer.";
     if (error.status === 403) return "This page's session has ended. Reload the page, then try again.";
-    if (error.status === 413)
-      return "These files are larger than the workstation reads. A study file and a cases file may each be at most 24 MiB.";
+    if (error.status === 413) return joint
+      ? "These files are larger than the workstation reads. A study file may be at most 24 MiB, and the inputs at most 2 MiB."
+      : "These files are larger than the workstation reads. A study file and a cases file may each be at most 24 MiB.";
     return Object.hasOwn(REFUSALS, error.code) ? REFUSALS[error.code] : "The workstation could not finish this request. Try again.";
   }
   if (error instanceof NoAnswer) return "The files could not be sent or the workstation did not answer. Try again.";
@@ -522,6 +538,15 @@ function failure(error: unknown) {
     return "The browser can no longer read the chosen file. It may have changed or moved since you chose it. Choose it again.";
   if (error instanceof NotText) return "This file is not UTF-8 text. Choose a JSON file.";
   return "The answer did not match this request, so nothing is shown. Try again.";
+}
+
+/** How many levels below Frozen BTC studies the study's headings sit: one under the joint panel's own heading. */
+const Depth = createContext(0);
+
+/** A heading at ``level`` in Frozen BTC studies, and that many levels lower where the study sits deeper. */
+function Heading({ level, ...props }: ComponentProps<"h3"> & { level: 3 | 4 | 5 }) {
+  const Tag = `h${level + useContext(Depth)}` as "h3" | "h4" | "h5" | "h6";
+  return <Tag {...props} />;
 }
 
 function Facts({ items }: { items: [string, ReactNode][] }) {
@@ -532,7 +557,7 @@ function Facts({ items }: { items: [string, ReactNode][] }) {
 function Result({ title, heading, children }: { title: string; heading: RefObject<HTMLHeadingElement | null>; children: ReactNode }) {
   const id = useId();
   return <section className="study-panel-step" aria-labelledby={id}>
-    <h3 id={id} tabIndex={-1} ref={heading}>{title}</h3>
+    <Heading level={3} id={id} tabIndex={-1} ref={heading}>{title}</Heading>
     {children}
   </section>;
 }
@@ -573,8 +598,8 @@ function Differences({ difference: { group, expected, actual } }: { difference: 
 const where = (d: Difference) => GROUPS[d.group] + (d.alternative ? ` of ${LABEL[d.alternative]}` : "")
   + (d.step !== null ? ` at step ${d.step + 1}` : "");
 
-/** What a check found, in the page's own words. A replay is about its own decision. */
-function describe(verdict: Verdict, claims: Claims, replay?: number): { title: string; text: string } {
+/** What a check found, in the page's own words. A replay is about its own decision, and a joint check about its one case. */
+function describe(verdict: Verdict, claims: Claims, replay?: number, joint = false): { title: string; text: string } {
   const subject = replay === undefined ? "" : `Decision ${replay + 1} · `;
   switch (verdict.status) {
     case "verified":
@@ -611,8 +636,9 @@ function describe(verdict: Verdict, claims: Claims, replay?: number): { title: s
           : `(decision ${verdict.index + 1}: ${reason}). The file carries nothing about them that any home can check, and `
             + "nothing here checked those claims. ");
       const compared = rest.length === 0
-        ? "The cases match the file's case digests, but no decision was compared, and neither were the effect counts, "
-          + "the coverage, the common scores or the study digest."
+        ? (joint ? "This decision's case matches the file's case digest, but the decision was not compared"
+          : "The cases match the file's case digests, but no decision was compared")
+          + ", and neither were the effect counts, the coverage, the common scores or the study digest."
         : (rest.length === 1 ? `Decision ${rest[0] + 1}, the only decision the file gives evidence for, matches.`
           : `Each of the ${rest.length} decisions the file gives evidence for matches.`)
           + " The effect counts, the coverage, the common scores and the study digest include the blocked "
@@ -626,7 +652,11 @@ function describe(verdict: Verdict, claims: Claims, replay?: number): { title: s
       text: "This study file was made by another Krellbot release or dependency lock, and only the same one can check it. Nothing ran." };
   if (d.group === "cases")
     return { title: `${subject || "Not checked · "}another number of cases`,
-      text: `The study file has ${plural(d.expected as number, "decision")} and the cases file has ${plural(d.actual as number, "case")}. Nothing ran.` };
+      text: joint ? `The study file has ${plural(d.expected as number, "decision")}, and this decision is one case. Nothing ran.`
+        : `The study file has ${plural(d.expected as number, "decision")} and the cases file has ${plural(d.actual as number, "case")}. Nothing ran.` };
+  if (d.group === "input" && joint)
+    return { title: `${subject || "Not checked · "}this decision's case differs`,
+      text: "This decision's case is not the one the study used: its digest differs, so the study file was made from another pack revision or other inputs. Nothing ran." };
   if (d.group === "input")
     return { title: `${subject || "Not checked · "}case ${(d.index as number) + 1} differs`,
       text: `Case ${(d.index as number) + 1} is not the one the study used: its digest differs. Choose the cases the study was made from, in the same order. Nothing ran.` };
@@ -657,7 +687,7 @@ function Run({ value }: { value: Execution }) {
 function Side({ title, value }: { title: string; value: Decision }) {
   const id = useId();
   return <section className="study-panel-side" aria-labelledby={id}>
-    <h4 id={id}>{title}</h4>
+    <Heading level={4} id={id}>{title}</Heading>
     <Facts items={[
       ["Decision time", utc(value.decision_ms)],
       ["Source time", utc(value.as_of_ms)],
@@ -667,16 +697,16 @@ function Side({ title, value }: { title: string; value: Decision }) {
         + (value.reason === null ? "" : ` · ${words(value.reason)}`)],
     ]} />
     {ALTERNATIVES.map(mode => <div key={mode} className="study-panel-alternative">
-      <h5>{LABEL[mode]}</h5>
+      <Heading level={5}>{LABEL[mode]}</Heading>
       <p className="market-note">YES probability {value.probabilities[mode] ?? "none"}</p>
       <Run value={value.executions[mode]} />
     </div>)}
   </section>;
 }
 
-function Outcome({ verdict, claims, replay, heading }:
-  { verdict: Verdict; claims: Claims; replay?: number; heading: RefObject<HTMLHeadingElement | null> }) {
-  const { title, text } = describe(verdict, claims, replay);
+function Outcome({ verdict, claims, replay, heading, joint = false }:
+  { verdict: Verdict; claims: Claims; replay?: number; heading: RefObject<HTMLHeadingElement | null>; joint?: boolean }) {
+  const { title, text } = describe(verdict, claims, replay, joint);
   const sides = verdict.status === "decision_reproduced" || verdict.status === "mismatch" ? verdict.sides : null;
   return <Result title={title} heading={heading}>
     {text && <p>{text}</p>}
@@ -687,10 +717,14 @@ function Outcome({ verdict, claims, replay, heading }:
         ["Executions that did not run", verdict.not_run],
         ["Study SHA-256", <code>{verdict.study_sha256}</code>],
       ]} />
-      <p className="market-note">Every field of every decision, each skip and its reason, every fill, the effect
+      {joint ? <p className="market-note">Every field of the decision, each skip and its reason, every fill, the effect
+        counts, the coverage, the common scores and the study digest match a fresh run of this decision in this home.
+        That shows this pack revision and these inputs reproduce the study file. It does not show that they are
+        genuine, that a forecast has skill or that trading would profit.</p>
+        : <p className="market-note">Every field of every decision, each skip and its reason, every fill, the effect
         counts, the coverage, the common scores and the study digest match a fresh run of these cases in this home.
         That shows these cases reproduce the study file. It does not show that they are genuine, that a forecast has
-        skill or that trading would profit.</p>
+        skill or that trading would profit.</p>}
     </>}
     {verdict.status === "mismatch" && verdict.difference.group !== "cases" && <Differences difference={verdict.difference} />}
     {sides && <>
@@ -712,7 +746,7 @@ function counted(c: Counted) {
 
 /** What a case shows in a comparison. A case the study did not evaluate shows only why. */
 function CaseRow({ value: c, index, common }: { value: Case; index: number; common: boolean }) {
-  const effect = c.effect === "blocked" ? `Blocked · ${BLOCKED[c.reason as keyof typeof BLOCKS]}`
+  const effect = c.effect === "blocked" ? `Blocked · ${BLOCKS[c.reason as keyof typeof BLOCKS]}`
     : JUDGED[c.effect] ?? `${words(c.effect)} · ${words(c.reason ?? "")}`;
   return <tr>
     <th scope="row">Case {index + 1}</th>
@@ -732,24 +766,30 @@ function CaseRow({ value: c, index, common }: { value: Case; index: number; comm
 const against = (label: string, s: Scored): [string, ReactNode] => [`Midpoint minus ${label}`,
   `${change(s.difference)} · 95% interval ${change(s.interval[0])} to ${change(s.interval[1])}`];
 
-/** Your cases compared: each case, each alternative's counts and, only above every floor, the common scores. */
-function Compared({ comparison, heading }: { comparison: Comparison; heading: RefObject<HTMLHeadingElement | null> }) {
+/** Your cases compared: each case, each alternative's counts and, only above every floor, the common scores. A joint
+ * decision is one case, which is never scored. */
+function Compared({ comparison, heading, joint = false }:
+  { comparison: Comparison; heading: RefObject<HTMLHeadingElement | null>; joint?: boolean }) {
   const { cases, common, coverage, scores } = comparison;
   const { market, spot, removed } = scores;
   const blocked = cases.flatMap((c, i) => c.effect === "blocked" ? [i] : []);
-  return <Result title={`Your cases compared · ${plural(cases.length, "case")}`} heading={heading}>
+  return <Result title={joint ? "This decision compared" : `Your cases compared · ${plural(cases.length, "case")}`}
+    heading={heading}>
     <Facts items={[
       ["Cases", cases.length],
       ["Blocked in this home", blocked.length ? decisions(blocked, "case") : "None"],
       ["Common sample", `${plural(market.n, "case")} · ${plural(market.clusters, "cutoff group")}`],
       ["Study SHA-256", <code>{comparison.study_sha256}</code>],
     ]} />
-    <p className="market-caution">You chose these cases, so nothing here keeps them from favoring one forecast. This is
-      research on recorded data, not market performance or a reason to trade. No replay, fill, order or balance is
-      shown, and nothing is saved or armed.</p>
+    <p className="market-caution">{joint ? "You chose this decision, so nothing here keeps it from favoring one forecast."
+      : "You chose these cases, so nothing here keeps them from favoring one forecast."} This is research on recorded
+      data, not market performance or a reason to trade. No replay, fill, order or balance is shown, and nothing is
+      saved or armed.</p>
     {market.coverage_only ? <>
-      <p className="market-caution">{market.n === 0 ? "None of these cases is in the common sample, so nothing is scored."
-        : "Counts only: the common sample is below the coverage floors, so the workstation gives no score."}</p>
+      <p className="market-caution">{market.n > 0
+        ? "Counts only: the common sample is below the coverage floors, so the workstation gives no score."
+        : joint ? "This decision is not in the common sample, so nothing is scored."
+        : "None of these cases is in the common sample, so nothing is scored."}</p>
       <ul>{market.missed.map(m => <li key={m.floor}>{COMMON_FLOORS[m.floor]}: needs {m.required}, {m.short} short</li>)}</ul>
       <p className="market-note">The common sample holds the cases judged on a settled outcome, in time, that all three
         alternatives forecast. Scores need {SCORED_FORECASTS} of them across {EVENT_GROUPS} cutoff groups.</p>
@@ -765,11 +805,11 @@ function Compared({ comparison, heading }: { comparison: Comparison; heading: Re
         alternative is the market midpoint's Brier less the alternative's, on the same cases, and its 95% interval
         resamples whole cutoff groups. These figures describe the cases you chose and nothing more.</p>
     </>}
-    <h4>Forecasts of each alternative</h4>
+    <Heading level={4}>Forecasts of each alternative</Heading>
     <Facts items={ALTERNATIVES.map((mode): [string, ReactNode] => [LABEL[mode], counted(coverage[mode])])} />
     <div className="market-table study-panel-cases" tabIndex={0} role="region" aria-label="Each case">
       <table>
-        <caption>Each case, in the order of your cases file</caption>
+        <caption>{joint ? "This decision's case" : "Each case, in the order of your cases file"}</caption>
         <thead><tr>
           {["Case", "Cutoff", "Outcome", ...ALTERNATIVES.map(mode => LABEL[mode]), "Spot blend against the prior",
             "In the common sample"].map(column => <th key={column} scope="col">{column}</th>)}
@@ -799,7 +839,9 @@ function disputed(verdict: Verdict): number | null {
   return null;
 }
 
-function Study() {
+/** The study, of your cases or of the joint decision ``joint``. A joint decision sends its revision, receipt and
+ * inputs instead of a cases file, to the `joint/` routes, and only inspecting a study file stays the same. */
+function Study({ joint }: { joint?: JointDecision }) {
   const [cases, setCases] = useState<File>();
   const [created, setCreated] = useState<Created>();
   const [compared, setCompared] = useState<Comparison>();
@@ -897,7 +939,8 @@ function Study() {
       if (ctl.signal.aborted) return;
       // Only choosing the file again lets the browser read it again.
       if (error instanceof Unreadable) (action === "inspect" ? setStudy : setCases)(undefined);
-      refuse(failure(error));
+      refuse(joint && action !== "inspect" && error instanceof Unreadable ? INPUTS_UNREADABLE
+        : failure(error, joint !== undefined));
     } finally {
       if (controller.current === ctl) {
         controller.current = null;
@@ -906,12 +949,26 @@ function Study() {
     }
   }
 
+  /** The route of ``action``: a joint decision's own, except to inspect a study file, which needs no cases. */
+  const route = (action: Action) => joint && action !== "inspect" ? `joint/${action}` : action;
+
+  /** What a request sends of its cases, read as it is sent: your cases file, or the joint decision and its inputs. */
+  function source() {
+    const file = joint ? joint.inputs : cases;
+    if (!file) return undefined;
+    return async (signal: AbortSignal): Promise<Record<string, string>> => {
+      const text = await read(file, signal);
+      return joint ? { revision_id: joint.revision_id, receipt_sha256: joint.receipt_sha256, inputs: text }
+        : { cases: text };
+    };
+  }
+
   function create() {
-    const file = cases;
-    if (!file) return;
+    const from = source();
+    if (!from) return;
     void run("export", async signal => {
       setCreated(undefined);
-      const answer = readCreated(await send("export", { cases: await read(file, signal) }, signal));
+      const answer = readCreated(await send(route("export"), await from(signal), signal));
       if (!answer) throw new Mismatch();
       focusNext.current = createdHeading;
       setCreated(answer);
@@ -919,11 +976,11 @@ function Study() {
   }
 
   function compare() {
-    const file = cases;
-    if (!file) return;
+    const from = source();
+    if (!from) return;
     void run("compare", async signal => {
       setCompared(undefined);
-      const answer = readComparison(await send("compare", { cases: await read(file, signal) }, signal));
+      const answer = readComparison(await send(route("compare"), await from(signal), signal));
       if (!answer) throw new Mismatch();
       focusNext.current = comparedHeading;
       setCompared(answer);
@@ -947,14 +1004,14 @@ function Study() {
   }
 
   function verify() {
-    const file = cases;
+    const from = source();
     const current = inspected;
-    if (!file || !current) return;
+    if (!from || !current) return;
     void run("verify", async signal => {
       setChecked(undefined);
       // The text that was inspected, not the file read again, so the check is of exactly the claims shown.
-      const sent = { draft: current.text, cases: await read(file, signal) };
-      const verdict = readVerdict(await send("verify", sent, signal), current.claims);
+      const sent = { draft: current.text, ...await from(signal) };
+      const verdict = readVerdict(await send(route("verify"), sent, signal), current.claims);
       if (!verdict) throw new Mismatch();
       focusNext.current = checkedHeading;
       setChecked(verdict);
@@ -968,14 +1025,14 @@ function Study() {
   }
 
   function rerun() {
-    const file = cases;
+    const from = source();
     const current = inspected;
     const index = choice;
-    if (!file || !current) return;
+    if (!from || !current) return;
     void run("rerun", async signal => {
       setReplayed(undefined);
-      const sent = { draft: current.text, cases: await read(file, signal), index };
-      const verdict = readVerdict(await send("rerun", sent, signal), current.claims, index);
+      const sent = { draft: current.text, ...await from(signal), index };
+      const verdict = readVerdict(await send(route("rerun"), sent, signal), current.claims, index);
       if (!verdict) throw new Mismatch();
       focusNext.current = replayedHeading;
       setReplayed({ index, verdict });
@@ -984,14 +1041,27 @@ function Study() {
 
   const waiting = busy !== null || undefined;
   const claims = inspected?.claims;
+  // A joint decision is always there to send. Your cases are there once a cases file is chosen.
+  const ready = joint !== undefined || cases !== undefined;
   return <div className="study-panel-content" ref={body}>
-    <p>Make a study file from your own BTC study cases, or check a study file made elsewhere against the cases it was
+    {joint ? <p>Compare this decision, make a study file of it, or check a study file against it, straight from the
+      saved revision and the inputs above. Nobody writes a cases file. A study file records what the study decided and
+      computed, with only digests of the decision's case.</p>
+      : <p>Make a study file from your own BTC study cases, or check a study file made elsewhere against the cases it was
       made from. A study file records what the study decided and computed for each decision, in order, with only
-      digests of the cases.</p>
+      digests of the cases.</p>}
     <p className="market-caution">Research on recorded data only. Each replay runs in a temporary paper ledger
       outside your Krellbot home. Nothing is saved or armed, and a verified study is not market performance.</p>
-    <div className="study-panel-step">
-      <h3>1 · Your cases</h3>
+    {joint ? <div className="study-panel-step">
+      <Heading level={3}>1 · This decision</Heading>
+      <p className="market-note">Each request sends this revision's SHA-256, the receipt's SHA-256 and the inputs file
+        again. The workstation reads the saved revision as a replay does and builds the decision's one case from it and
+        the inputs. Nothing the study computes in this home is shown unless it gives the receipt above.</p>
+      <p className="market-note">Compare this decision shows its cutoff, outcome, the three forecasts and why any is
+        missing. One decision is never scored.</p>
+      <button type="button" aria-disabled={waiting} onClick={compare}>Compare this decision</button>
+    </div> : <div className="study-panel-step">
+      <Heading level={3}>1 · Your cases</Heading>
       <label className="market-field">Cases file
         <input type="file" accept=".json,application/json"
           aria-describedby={cases ? `${casesChosen} ${casesNote}` : casesNote} onChange={event => {
@@ -1007,15 +1077,17 @@ function Study() {
         <code>decision_ms</code> and <code>as_of_ms</code>. Each request sends it, and the workstation keeps none of it.</p>
       <p className="market-note">Compare your cases runs the study on them in this home and shows, for each case, its
         cutoff, outcome, the three forecasts and why any is missing. Scores appear only once {SCORED_FORECASTS} cases
-        that settled in time have all three forecasts, across {EVENT_GROUPS} cutoffs.</p>
+        decided in time that settled YES or NO have all three forecasts, across {EVENT_GROUPS} cutoffs.</p>
       <button type="button" disabled={!cases} aria-disabled={waiting} onClick={compare}>Compare your cases</button>
-    </div>
-    {compared && <Compared comparison={compared} heading={comparedHeading} />}
+    </div>}
+    {compared && <Compared comparison={compared} heading={comparedHeading} joint={joint !== undefined} />}
     <div className="study-panel-step">
-      <h3>2 · Make a study file</h3>
-      <p className="market-note">Runs the study on your cases in this home. A decision this home blocks goes into the
-        file with nothing about it that another home could check.</p>
-      <button type="button" disabled={!cases} aria-disabled={waiting} onClick={create}>Create study file</button>
+      <Heading level={3}>2 · Make a study file</Heading>
+      {joint ? <p className="market-note">Runs the study on this decision in this home. If this home blocks it, it goes
+        into the file with nothing about it that another home could check.</p>
+        : <p className="market-note">Runs the study on your cases in this home. A decision this home blocks goes into the
+        file with nothing about it that another home could check.</p>}
+      <button type="button" disabled={!ready} aria-disabled={waiting} onClick={create}>Create study file</button>
     </div>
     {created && <Result title={`Study file made · ${plural(created.count, "decision")}`} heading={createdHeading}>
       <Facts items={[
@@ -1025,12 +1097,16 @@ function Study() {
       ]} />
       {created.blocked.length > 0 && <p className="market-caution">No other home can check {decisions(created.blocked)}:
         the file says only that this home blocked {created.blocked.length === 1 ? "it" : "them"}.</p>}
-      <p className="market-note">It holds times and simulated amounts but no recording, spot row, pack, market name or
-        path. Checking it takes the same cases in the same order and the same Krellbot release.</p>
+      {joint ? <p className="market-note">It holds times, simulated amounts and digests, but no pack, recording, spot row,
+        free text, market name or path. Another home can check it here once it has saved this pack revision and replayed
+        this decision on the same inputs, with the same Krellbot release. Without the pack and the inputs, a home can
+        only inspect what the file claims.</p>
+        : <p className="market-note">It holds times and simulated amounts but no recording, spot row, pack, market name or
+        path. Checking it takes the same cases in the same order and the same Krellbot release.</p>}
       <button type="button" onClick={() => download(created)}>Download study file</button>
     </Result>}
     <div className="study-panel-step">
-      <h3>3 · Check a study file</h3>
+      <Heading level={3}>3 · Check a study file</Heading>
       <div className="market-controls">
         <label className="market-field">Study file
           <input type="file" accept=".json,application/json"
@@ -1060,10 +1136,12 @@ function Study() {
         <summary>Case digests</summary>
         <ol className="study-panel-digests">{claims.inputs.map(input => <li key={input}><code>{input}</code></li>)}</ol>
       </details>
-      <p className="market-note">Verify every decision runs the whole study again on your cases in this home and
-        compares every field. Replay this decision runs one case and shows both sides of its decision.</p>
+      {joint ? <p className="market-note">Verify every decision runs the whole study again on this decision's case in this
+        home and compares every field. Replay this decision runs that case and shows both sides of its decision.</p>
+        : <p className="market-note">Verify every decision runs the whole study again on your cases in this home and
+        compares every field. Replay this decision runs one case and shows both sides of its decision.</p>}
       <div className="market-controls">
-        <button type="button" disabled={!cases} aria-disabled={waiting} onClick={verify}>Verify every decision</button>
+        <button type="button" disabled={!ready} aria-disabled={waiting} onClick={verify}>Verify every decision</button>
       </div>
       <div className="market-controls">
         <label className="market-field">Decision to replay
@@ -1071,15 +1149,29 @@ function Study() {
             {claims.inputs.map((input, i) => <option key={input} value={i}>
               Decision {i + 1}{claims.blocked.includes(i) ? " · blocked where it was made" : ""}</option>)}
           </select></label>
-        <button type="button" disabled={!cases} aria-disabled={waiting} onClick={rerun}>Replay this decision</button>
+        <button type="button" disabled={!ready} aria-disabled={waiting} onClick={rerun}>Replay this decision</button>
       </div>
-      {!cases && <p className="market-note">Choose the cases file in step 1 to verify or replay.</p>}
+      {!ready && <p className="market-note">Choose the cases file in step 1 to verify or replay.</p>}
     </Result>}
-    {busy && <p role="status">{BUSY[busy]}</p>}
+    {busy && <p role="status">{(joint ? JOINT_BUSY : BUSY)[busy]}</p>}
     {problem && <p key={problem.id} role="alert" tabIndex={-1} ref={problemRef}>{problem.text}</p>}
-    {checked && claims && <Outcome verdict={checked} claims={claims} heading={checkedHeading} />}
-    {replayed && claims && <Outcome verdict={replayed.verdict} claims={claims} replay={replayed.index} heading={replayedHeading} />}
+    {checked && claims && <Outcome verdict={checked} claims={claims} heading={checkedHeading} joint={joint !== undefined} />}
+    {replayed && claims && <Outcome verdict={replayed.verdict} claims={claims} replay={replayed.index}
+      heading={replayedHeading} joint={joint !== undefined} />}
   </div>;
+}
+
+/** The study of one replayed joint decision, under its receipt in the joint panel (ADR 1309). It opens on demand,
+ * nothing is sent until a button is pressed, and closing forgets every file and answer. The joint panel removes it
+ * when another pack or other inputs are chosen or the decision is replayed again. */
+export function JointStudy({ decision }: { decision: JointDecision }) {
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
+  return <section className="joint-paper-step study-panel joint-study" aria-label="Study this joint decision">
+    <h3><button type="button" aria-controls={bodyId} aria-expanded={open} onClick={() => setOpen(!open)}>
+      Study this joint decision</button></h3>
+    <div id={bodyId} hidden={!open}>{open && <Depth value={1}><Study joint={decision} /></Depth>}</div>
+  </section>;
 }
 
 /** Opens on demand. Nothing is sent until a button is pressed, and closing forgets every file and answer. */

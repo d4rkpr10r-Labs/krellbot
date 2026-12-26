@@ -151,6 +151,8 @@ _PUBLIC_MESSAGES = (
     "The recorded contract terms are not the ones this pack names.",
     "The local holdout locks could not be read.",
     "The local files for this experiment could not be read or written.",
+    # A joint decision studied from its saved revision and inputs (api/studies.py).
+    "The decision no longer replays to the receipt sent. Replay it again.",
 )
 _FALLBACK_MESSAGES = {
     400: "Check the market, strategy and request fields.",
