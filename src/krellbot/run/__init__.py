@@ -396,13 +396,21 @@ def armed_record(
     requires_license: bool,
     armed_at_ts: int,
     pack_bytes: bytes | None = None,
+    home: Path | None = None,
 ) -> kb_config.ArmedPack:
     """The record an arm of ``pack_path`` saves: the sha256 of its bytes, ``terms``, and a new arm number.
 
     ``save_config`` gives the arm its number (``NEW_ARM_ID``), so it is another
     run than any earlier arm here, even within the same second.
     """
-    sha = hashlib.sha256(pack_path.read_bytes() if pack_bytes is None else pack_bytes).hexdigest()
+    raw = pack_path.read_bytes() if pack_bytes is None else pack_bytes
+    sha = hashlib.sha256(raw).hexdigest()
+    if not requires_license and home is not None and not kb_catalog.is_community(pack_path, home):
+        verified_paid = kb_entitlements.verified_paid_packs(home)
+        if verified_paid:
+            requires_license = kb_entitlements.matches_verified_paid_pack(
+                kb_entitlements.pack_from_bytes(raw), verified_paid
+            )
     return kb_config.ArmedPack(
         pack_path=str(pack_path),
         pack_sha256=sha,
@@ -578,6 +586,7 @@ def arm_pack(
         requires_license=bool(requires_license),
         armed_at_ts=int(_now_seconds()),
         pack_bytes=pack_bytes,
+        home=home,
     )
     if mode == "live":
         # The marker names the build that may manage this arm before the arm
@@ -1011,6 +1020,28 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
 # ---- tick ----------------------------------------------------------------
 
 
+def _backfill_paid_arms(
+    home: Path, arms: list[kb_config.ArmedPack], gate: kb_entitlements.EntryGate
+) -> set[tuple[str, str]]:
+    """Save verified legacy provenance before buying, or return the markets still held."""
+    verified: dict[tuple[str, str], kb_config.ArmedPack] = {}
+    for arm in arms:
+        if arm.requires_license:
+            continue
+        kept = _kept_copy(home, arm) if _is_digest(arm.pack_sha256) else None
+        if gate.can_backfill(arm, kept):
+            verified[arm.venue, arm.pair] = arm
+    if not verified:
+        return set()
+    try:
+        saved = kb_config.save_paid_provenance(home, list(verified.values()))
+    except (OSError, ValueError, TypeError, ArithmeticError, RecursionError):
+        saved = set()
+    for market in saved:
+        verified[market].requires_license = True
+    return verified.keys() - saved
+
+
 @tick_store_scope()
 def tick(
     *,
@@ -1159,6 +1190,9 @@ def tick(
         # The license cache and the installed paid packs' content, read once
         # before any venue call (``application.entitlements``).
         license_gate = kb_entitlements.entry_gate(home, now=now)
+        provenance_held = _backfill_paid_arms(home, armed_for_venue, license_gate)
+        if provenance_held:
+            print("Paid pack identity not saved: entries off, exits on", flush=True)
 
         snap = venue_obj.snapshot()
         # Settle durable intents from venue evidence before any new decision,
@@ -1222,6 +1256,8 @@ def tick(
             if blocked and not warned:
                 print("License lapsed or unreachable: entries off, exits on", flush=True)
                 warned = True
+
+            blocked = blocked or (armed.venue, armed.pair) in provenance_held
 
             candles = list(reader(venue, armed.pair) or [])
             latest = candles[-1] if candles else None

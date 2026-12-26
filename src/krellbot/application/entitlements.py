@@ -90,10 +90,18 @@ holds nothing, or nothing but ``editor``, nor for a file that cannot be read,
 decoded as UTF-8, parsed as a JSON object or serialised. An armed pack that
 is not a JSON object or cannot be serialised is not judged by rule 3.
 
-The gate reads each installed paid file once a tick. It judges an arm by the
-pack the tick loaded for it and never opens the armed file itself, so an
-installed file that is also an arm's file is read twice a tick: once here
-and once by the tick (``run.armed_pack_dict``). It opens each installed file
+An arm's positive ``requires_license`` flag is durable. New arms can also
+establish it from an exact match against a reverified paid install or a
+signed public catalogue identity. For legacy arms, the same proof has to match the
+exact bytes named by the saved arm's raw digest before the tick records
+the flag. An unsigned match may hold entries for the current tick under
+the existing installed-file rule, but it cannot create durable evidence.
+The absence of signed evidence does not establish that a legacy copy is free.
+
+The gate reads each installed paid file once a tick. It uses the tick's
+pack for the entry decision. Backfill separately checks an unflagged arm's
+saved revision against its recorded raw digest, with the same read bound.
+It opens each installed file
 without waiting and reads it only when the open handle is a regular file of
 at most ``INSTALLED_PACK_MAX_BYTES`` (1 MiB), and then no more than one byte
 past that. A FIFO, a directory or a device named ``*.json`` is never read,
@@ -176,13 +184,14 @@ def sku_entitlements_path(home: Path) -> Path:
 class EntryGate:
     """The tick's entry gate: the license cache and the installed paid packs' content, read once for one tick."""
 
-    __slots__ = ("_cache", "_home", "_now", "_paid_digests")
+    __slots__ = ("_cache", "_home", "_now", "_paid_digests", "_verified_paid")
 
     def __init__(self, cache: dict | None, now: float, *, home: Path, paid_digests: Iterable[str]) -> None:
         self._cache = cache
         self._now = now
         self._home = Path(home)
         self._paid_digests = frozenset(paid_digests)
+        self._verified_paid = verified_paid_packs(home)
 
     def blocks_entries(self, requires_license: bool) -> bool:
         """True when the license holds the new entries of a run that needs it.
@@ -215,8 +224,23 @@ class EntryGate:
         paid = _paid_by_location(armed.pack_path, self._home)
         if paid is not None:
             return paid
+        if matches_verified_paid_pack(pack, self._verified_paid):
+            return True
         digest = _content_digest(pack)
         return digest is not None and digest in self._paid_digests
+
+    def can_backfill(self, armed: ArmedPack, kept_copy: Path | None) -> bool:
+        """Corroborate the exact revision saved in the record before promoting its flag."""
+        if not self._verified_paid or _paid_by_location(armed.pack_path, self._home) is False:
+            return False
+        for path in (Path(armed.pack_path), kept_copy):
+            if path is None:
+                continue
+            raw = _read_installed_file(path)
+            if raw is None or hashlib.sha256(raw).hexdigest() != armed.pack_sha256:
+                continue
+            return matches_verified_paid_pack(pack_from_bytes(raw), self._verified_paid)
+        return False
 
 
 def _paid_by_location(pack_path: str, home: Path) -> bool | None:
@@ -304,6 +328,87 @@ def _read_installed_file(path: Path) -> bytes | None:
     if size > INSTALLED_PACK_MAX_BYTES:
         return None
     return b"".join(chunks)
+
+
+def pack_from_bytes(raw: bytes) -> dict | None:
+    try:
+        pack = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    return pack if isinstance(pack, dict) else None
+
+
+def _stored_envelope(path: Path) -> tuple[bytes, str] | None:
+    raw = _read_installed_file(path)
+    kept = pack_from_bytes(raw) if raw is not None else None
+    if kept is None or kept.get("schema_version") != "1":
+        return None
+    payload, sig = kept.get("payload"), kept.get("sig")
+    if not isinstance(payload, str) or not isinstance(sig, str):
+        return None
+    try:
+        return payload.encode("utf-8"), sig
+    except UnicodeError:
+        return None
+
+
+def verified_paid_packs(home: Path) -> frozenset[tuple[str, str]]:
+    """Read positive paid identity claims from currently verified catalogue or install envelopes."""
+    from collections import Counter
+
+    from krellbot.application.license_activation import paid_install_envelope_path, paid_install_packs
+    from krellbot.application.pack_library import catalogue_envelope_path
+    from krellbot.strategy_ir.v1 import strip_editor
+
+    identities: set[tuple[str, str]] = set()
+    free: set[tuple[str, str]] = set()
+    catalogue = _stored_envelope(catalogue_envelope_path(home))
+    if catalogue is not None:
+        try:
+            rows = kb_license.verify_catalogue(*catalogue)["packs"]
+        except (OSError, TypeError, ValueError, RecursionError):
+            rows = []
+        counts = Counter((row["id"], row.get("pack_sha256")) for row in rows)
+        free = {
+            (row["id"], digest)
+            for row in rows
+            if row["tier"] == "free" and (digest := row.get("pack_sha256")) is not None
+        }
+        identities.update(
+            (row["id"], digest)
+            for row in rows
+            if row["tier"] == "paid"
+            and (digest := row.get("pack_sha256")) is not None
+            and counts[row["id"], digest] == 1
+        )
+    installed = _stored_envelope(paid_install_envelope_path(home))
+    if installed is not None:
+        try:
+            packs = paid_install_packs(kb_license.verify_signed(*installed))
+        except (OSError, TypeError, ValueError, RecursionError):
+            packs = []
+        identities.update(
+            (pack["id"], digest)
+            for pack in packs
+            if isinstance(pack.get("id"), str)
+            and pack.get("schema_version") == 1
+            and (digest := _content_digest(strip_editor(pack))) is not None
+        )
+    return frozenset(identities - free)
+
+
+def paid_pack_identity(pack: object) -> tuple[str, str] | None:
+    """The id and canonical receipt hash used to compare verified paid revisions."""
+    if not isinstance(pack, dict) or not isinstance(pack.get("id"), str):
+        return None
+    from krellbot.strategy_ir.v1 import strip_editor
+
+    digest = _content_digest(strip_editor(pack))
+    return (pack["id"], digest) if digest is not None else None
+
+
+def matches_verified_paid_pack(pack: object, identities: frozenset[tuple[str, str]]) -> bool:
+    return bool(identities) and paid_pack_identity(pack) in identities
 
 
 def _installed_digest(path: Path) -> str | None:

@@ -371,6 +371,7 @@ class _LiveVenue:
     reads what one tick sent.
     """
 
+    mode = "live"
     SENDS = frozenset({"entry", "exit", "stop", "cancel_stops", "raise_stop"})
 
     def __init__(self, *, held: dict[str, Decimal] | None = None, stops: dict[str, Decimal] | None = None) -> None:
@@ -886,8 +887,10 @@ def test_a_draft_folder_named_community_or_catalog_says_nothing_about_the_pack(h
     """
     _install_paid(home, "community")
     _apply(home, "revoked")
-    _paper_arm_api(home, revision_id=_saved_draft(home, _pack("community")))
-    _paper_arm_api(home, revision_id=_saved_draft(home, _pack("catalog", pair=OTHER_PAIR, label="Mine")))
+    for pack in (_pack("community"), _pack("catalog", pair=OTHER_PAIR, label="Mine")):
+        revision = _saved_draft(home, pack)
+        draft = home / "drafts" / pack["id"] / f"{revision}.json"
+        assert run.arm_pack(draft, venue=VENUE, mode="paper", paper_balance=Decimal(1000), home=home) == 0
     folders = {armed.pack_id: Path(armed.pack_path).parent for armed in kb_config.load_config(home).armed}
     assert {pack_id: (f.parent.name, f.name) for pack_id, f in folders.items()} == {
         "community": ("drafts", "community"),
@@ -1094,6 +1097,8 @@ def test_an_armed_file_the_tick_cannot_read_is_never_held_by_its_content(
     assert Decimal(_paper_tick(home, venue, feed, ENTRY)["entry_qty"]) > 0
     held = venue.owned_qty(PAIR)
     Path(armed.pack_path).write_bytes(b"not json")
+    # Make both the source and its retained rules unreadable for this case.
+    (home / "run" / "managed-exits" / f"{armed.pack_sha256}.json").unlink()
     _break_install(home, how, monkeypatch, request)
     _apply(home, "revoked")
     venue.cancel_stops(PAIR)
@@ -1578,6 +1583,196 @@ def sign(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPat
         return {"payload": payload, "sig": sig}
 
     return signed
+
+
+def _verified_catalogue(home, pack, sign):
+    from krellbot.application.pack_evidence import local_pack_sha256
+    from krellbot.application.pack_library import catalogue_envelope_path
+
+    document = {
+        "catalogue_version": "provenance-test",
+        "packs": [{"id": pack["id"], "tier": "paid", "pack_sha256": local_pack_sha256(pack)}],
+    }
+    proof = catalogue_envelope_path(home)
+    proof.parent.mkdir(parents=True, exist_ok=True)
+    proof.write_text(json.dumps({"schema_version": "1", **sign(document)}), encoding="utf-8")
+    return proof
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("loss", ["revoked", "lapsed"])
+def test_verified_paid_copy_keeps_its_entry_hold_after_the_proof_is_gone(home, fresh_keyring, sign, legacy, loss):
+    _apply(home, "covering")
+    paid = _pack()
+    if not legacy:
+        proof = _verified_catalogue(home, paid, sign)
+    _paper_arm_api(home, revision_id=_saved_draft(home, paid))
+    [armed] = kb_config.load_config(home).armed
+    assert armed.requires_license is (not legacy)
+    if legacy:
+        proof = _verified_catalogue(home, paid, sign)
+    feed = _Feed(CROSS)
+    venue = _paper_venue(home, feed)
+    assert Decimal(_paper_tick(home, venue, feed, ENTRY)["entry_qty"]) > 0
+    held = venue.owned_qty(PAIR)
+    assert kb_config.load_config(home).armed[0].requires_license
+
+    proof.unlink()
+    _apply(home, loss)
+    venue.cancel_stops(PAIR)
+    assert _paper_tick(home, venue, feed, HOLD)["entries_blocked"] is True
+    assert [o.qty for o in venue.snapshot().open_orders if o.stop_price is not None] == [held]
+    assert Decimal(_paper_tick(home, venue, feed, EXIT)["exit_qty"]) == held
+    detail = _paper_tick(home, venue, feed, REENTRY)
+    assert detail["entries_blocked"] is True
+    assert Decimal(detail["entry_qty"]) == 0
+
+
+@pytest.mark.parametrize("evidence", ["missing", "bad_signature", "other_revision"])
+def test_unverified_legacy_copy_is_not_backfilled(home, fresh_keyring, sign, evidence):
+    paid = _pack()
+    _apply(home, "revoked")
+    _paper_arm_api(home, revision_id=_saved_draft(home, paid))
+    if evidence != "missing":
+        proof = _verified_catalogue(home, _pack(sma=3) if evidence == "other_revision" else paid, sign)
+        if evidence == "bad_signature":
+            data = json.loads(proof.read_text(encoding="utf-8"))
+            data["payload"] += " "
+            proof.write_text(json.dumps(data), encoding="utf-8")
+    feed = _Feed(CROSS)
+    detail = _paper_tick(home, _paper_venue(home, feed), feed, ENTRY)
+    assert detail["entries_blocked"] is False
+    assert not kb_config.load_config(home).armed[0].requires_license
+
+
+def test_paid_flag_survives_backup_and_restore_without_catalogue_evidence(home, fresh_keyring, sign, tmp_path):
+    from krellbot.storage import home_backup
+
+    _apply(home, "covering")
+    paid = _pack()
+    proof = _verified_catalogue(home, paid, sign)
+    _paper_arm_api(home, revision_id=_saved_draft(home, paid))
+    proof.unlink()
+    _apply(home, "revoked")
+    archive = tmp_path / "backup.tar.gz"
+    restored = tmp_path / "restored"
+    home_backup.create(home, archive, now=ARMED_AT)
+    home_backup.restore(archive, restored)
+    [armed] = kb_config.load_config(restored).armed
+    assert armed.requires_license
+    assert kb_entitlements.entry_gate(restored, now=LIVE_NOW).blocks_arm(armed, paid)
+
+
+def test_backfill_write_failure_holds_only_new_entries(home, fresh_keyring, sign, monkeypatch):
+    _apply(home, "covering")
+    paid = _pack()
+    _paper_arm_api(home, revision_id=_saved_draft(home, paid))
+    feed = _Feed(CROSS)
+    venue = _paper_venue(home, feed)
+    held = Decimal(_paper_tick(home, venue, feed, ENTRY)["entry_qty"])
+    assert held > 0
+    _verified_catalogue(home, paid, sign)
+
+    def fail_provenance_save(destination, arms):
+        raise OSError("provenance write failed")
+
+    monkeypatch.setattr(kb_config, "save_paid_provenance", fail_provenance_save)
+    venue.cancel_stops(PAIR)
+    detail = _paper_tick(home, venue, feed, HOLD)
+    assert detail["entries_blocked"] is True
+    assert [o.qty for o in venue.snapshot().open_orders if o.stop_price is not None] == [held]
+    assert Decimal(_paper_tick(home, venue, feed, EXIT)["exit_qty"]) == held
+    assert not kb_config.load_config(home).armed[0].requires_license
+
+
+def test_backfill_uses_the_recorded_revision_not_an_edited_path(home, fresh_keyring, sign):
+    _apply(home, "revoked")
+    _paper_arm_api(home, revision_id=_saved_draft(home, _pack(sma=3)))
+    [armed] = kb_config.load_config(home).armed
+    paid = _pack()
+    Path(armed.pack_path).write_bytes(_canonical(paid))
+    _verified_catalogue(home, paid, sign)
+    feed = _Feed(CROSS)
+    detail = _paper_tick(home, _paper_venue(home, feed), feed, ENTRY)
+    assert detail["entries_blocked"] is True
+    assert not kb_config.load_config(home).armed[0].requires_license
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_apply_keeps_verified_paid_identity_on_the_same_run(home, fresh_keyring, sign, legacy):
+    from krellbot.application.paper import PaperService
+
+    _apply(home, "revoked")
+    original = _pack()
+    if not legacy:
+        proof = _verified_catalogue(home, original, sign)
+    _paper_arm_api(home, revision_id=_saved_draft(home, original))
+    [armed] = kb_config.load_config(home).armed
+    assert armed.requires_license is (not legacy)
+    if legacy:
+        proof = _verified_catalogue(home, original, sign)
+    else:
+        proof.unlink()
+    path = home / "formatted-paid-copy.json"
+    raw = json.dumps(original, indent=2).encode("utf-8")
+    path.write_bytes(raw)
+    result = PaperService(home=home).apply_revision(path, venue=VENUE, pair=PAIR, running_revision_id=armed.pack_sha256)
+
+    assert result.ok, result
+    [applied] = kb_config.load_config(home).armed
+    assert applied.pack_sha256 != armed.pack_sha256
+    assert applied.requires_license
+    assert kb_entitlements.entry_gate(home, now=LIVE_NOW).blocks_arm(applied, original)
+
+
+def test_provenance_save_refuses_a_changed_or_removed_revision(home, fresh_keyring):
+    _paper_arm_api(home, revision_id=_saved_draft(home, _pack()))
+    [armed] = kb_config.load_config(home).armed
+    path = kb_config.config_path(home)
+    current = json.loads(path.read_text(encoding="utf-8"))
+    current["armed"][0]["pack_sha256"] = "b" * 64
+    path.write_text(json.dumps(current), encoding="utf-8")
+    assert not kb_config.save_paid_provenance(home, [armed])
+    assert not kb_config.load_config(home).armed[0].requires_license
+    current["armed"] = []
+    path.write_text(json.dumps(current), encoding="utf-8")
+    assert not kb_config.save_paid_provenance(home, [armed])
+    assert kb_config.load_config(home).armed == []
+
+
+def test_copy_of_a_signed_install_keeps_paid_identity_without_the_source(home, fresh_keyring, sign):
+    from krellbot.application.license_activation import paid_install_envelope_path
+
+    key = "fixture-activation-key"
+    _apply(home, "covering")
+    paid = _pack()
+    transport = _Transport(sign({"packs": [{"pack": paid}]}))
+    assert license_activation.install_catalog(
+        home, key, transport=transport, url="https://license.example.test/v1/catalog"
+    )
+    proof = paid_install_envelope_path(home)
+    assert key not in proof.read_text(encoding="utf-8")
+    _draft_by_revision(home)
+    assert kb_config.load_config(home).armed[0].requires_license
+    _catalogue_file(home).unlink()
+    proof.unlink()
+    _apply(home, "revoked")
+    feed = _Feed(CROSS)
+    detail = _paper_tick(home, _paper_venue(home, feed), feed, ENTRY)
+    assert detail["entries_blocked"] is True
+    assert Decimal(detail["entry_qty"]) == 0
+
+
+@pytest.mark.parametrize("key", ["fixture-activation-key", "fixture-é-activation-key"])
+def test_signed_install_does_not_write_a_pack_or_envelope_that_echoes_the_key(home, sign, key):
+    from krellbot.application.license_activation import paid_install_envelope_path
+
+    transport = _Transport(sign({"packs": [{"pack": _pack(label=key)}]}))
+    assert not license_activation.install_catalog(
+        home, key, transport=transport, url="https://license.example.test/v1/catalog"
+    )
+    assert not _catalogue_file(home).exists()
+    assert not paid_install_envelope_path(home).exists()
 
 
 def test_a_store_revocation_reaches_the_tick_through_the_next_verified_refresh(home, fresh_keyring, sign, capsys):
