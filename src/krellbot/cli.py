@@ -1,10 +1,12 @@
 """Krellbot local app. History is local. Orders go only to the Kraken demo host."""
 
+import contextlib
 import json
 import os
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from decimal import Decimal
 from pathlib import Path
@@ -18,7 +20,6 @@ from krellbot import secrets as kb_secrets
 # workstation's size preview reads it too (M30.5); this name stays importable.
 from krellbot.application.paper import build_paper_rules_provider as _build_paper_rules_provider
 from krellbot.journal import _EXPORT_SECRET_FIELDS
-from krellbot.pack import check_event, pack_format
 from krellbot.pack import lint as kb_pack_lint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,10 +89,26 @@ def save_state(state):
     os.chmod(STATE, 0o600)
 
 
+def _api_override(raw: str) -> str | None:
+    """KRELLBOT_API is an HTTPS origin. Accept the old CLI /api suffix once."""
+    if not raw.startswith("https://") or any(c.isspace() or c in "\\?#" for c in raw):
+        return None
+    try:
+        url = urllib.parse.urlsplit(raw.rstrip("/"))
+        if not url.hostname or url.username is not None or url.port == 0:
+            return None
+    except ValueError:
+        return None
+    if url.path not in ("", "/api"):
+        return None
+    return f"https://{url.netloc}/api"
+
+
 def api_bases():
     bases = []
-    if os.environ.get("KRELLBOT_API"):
-        bases.append(os.environ["KRELLBOT_API"].rstrip("/"))
+    override = _api_override(os.environ.get("KRELLBOT_API", ""))
+    if override:
+        bases.append(override)
     if API_FILE.exists():
         bases.append(API_FILE.read_text().strip().rstrip("/"))
     bases.extend(["https://krellbot.dev/api", "https://krellbot.pages.dev/api"])
@@ -195,6 +212,18 @@ def _print_dsl_pack(pack):
     """Print a DSL pack summary for `list`/`show`. Label is sanitize.text'd."""
     label = kb_sanitize.text(pack.get("label") or pack.get("id") or "pack")
     print(label)
+    if pack.get("schema_version") == 1.1:
+        from krellbot.pack.spot_plan import recurring_plan
+
+        # recurring_plan assumes a linted plan. Listing does not lint, so an invalid plan claims nothing.
+        if kb_pack_lint.check_document(pack):
+            print("  Spot execution plan 1.1. Invalid. Check the file with krellbot lint.")
+        elif recurring_plan(pack):
+            print("  Spot execution plan 1.1. Recurring paper buys. See Operations for installment receipts.")
+        elif isinstance(pack.get("execution"), dict) and "margin" in pack["execution"]:
+            print("  Isolated margin plan 1.1. Inspection only. Cannot arm or backtest.")
+        else:
+            print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"
     author = kb_sanitize.text(pack.get("author") or "")
     markets = pack.get("markets") or []
@@ -254,7 +283,7 @@ def cmd_list():
         print("Your packs. The format is open.")
         print()
         for path, kind, pack in user:
-            if kind == "dsl":
+            if kind in ("dsl", "spot_plan"):
                 _print_dsl_pack(pack)
                 if _is_community_path(path):
                     print(f"  {COMMUNITY_BANNER}")
@@ -299,7 +328,7 @@ def cmd_show(key):
             break
     if found:
         _path, pack = found
-        if found_kind == "dsl":
+        if found_kind in ("dsl", "spot_plan"):
             _print_dsl_pack(pack)
             if _is_community_path(found_path):
                 print(f"  {COMMUNITY_BANNER}")
@@ -345,7 +374,7 @@ def cmd_lint(path_arg):
     if kb_pack_lint.is_legacy(data):
         print("legacy: not runnable")
         return 0
-    errors = check_event(data) if pack_format(data) == "event_contract" else kb_pack_lint.check(data)
+    errors = kb_pack_lint.check_document(data)
     if errors:
         for err in errors:
             print(f"{err['field']}: {err['message']}", file=sys.stderr)
@@ -995,7 +1024,9 @@ def cmd_arm(args):
         if kb_pack_lint.is_legacy(pack_data):
             print("legacy: not runnable", flush=True)
             return 2
-        errors = kb_pack_lint.check(pack_data)
+        from krellbot.pack.spot_plan import recurring_plan
+
+        errors = kb_pack_lint.check_document(pack_data) if recurring_plan(pack_data) else kb_pack_lint.check(pack_data)
         if errors:
             for err in errors:
                 print(f"{err['field']}: {err['message']}", flush=True)
@@ -1232,23 +1263,36 @@ def _public_candle_transport(venue: str, transport):
 class _PaperPriceFetch:
     """Fetch wrapper: request forming bars when the callable supports it.
 
-    Monkeypatched four-arg fakes that reject ``include_forming`` fall back to
-    the closed-only call and leave ``keeps_forming`` False so the signal
-    reader does not drop bars the fake already treats as actionable.
+    Whether it does is read from its signature before the first call (for the
+    scheduler's ``_public_tick_fetch``, from the ``_default_fetch`` it calls),
+    so a TypeError raised inside a read fails that read: it is never sent
+    again as a closed-only read. Four-argument fakes that take no
+    ``include_forming`` get the closed-only call and leave ``keeps_forming``
+    False, so the signal reader does not drop bars the fake already treats as
+    actionable.
     """
 
     def __init__(self, fetch) -> None:
+        from inspect import signature
+
         self._fetch = fetch
-        self.keeps_forming = False
+        self.keeps_forming = True
+        try:
+            parameters = signature(_default_fetch if fetch is _public_tick_fetch else fetch)
+        except (TypeError, ValueError):
+            return  # Unknown signature: require the normal public contract.
+        try:
+            parameters.bind(None, None, None, None, include_forming=True)
+        except TypeError:
+            # One that takes neither call keeps the public call and fails as a read.
+            with contextlib.suppress(TypeError):
+                parameters.bind(None, None, None, None)
+                self.keeps_forming = False
 
     def __call__(self, venue: str, pair: str, tf: str, transport):
-        try:
-            candles = self._fetch(venue, pair, tf, transport, include_forming=True)
-            self.keeps_forming = True
-            return candles
-        except TypeError:
-            self.keeps_forming = False
-            return self._fetch(venue, pair, tf, transport)
+        if self.keeps_forming:
+            return self._fetch(venue, pair, tf, transport, include_forming=True)
+        return self._fetch(venue, pair, tf, transport)
 
 
 def _public_tick_fetch(venue: str, pair: str, tf: str, _execution_transport, **options):
@@ -1283,15 +1327,68 @@ def _ensure_paper_instrument_rules(home, armed_list, *, transport) -> None:
     by_venue: dict[str, list[str]] = {}
     for armed in paper:
         by_venue.setdefault(armed.venue, []).append(armed.pair)
+    from krellbot.data.expanded_spot import MARKETS, load, refresh
+
     for venue, pairs in by_venue.items():
+        if venue in MARKETS:
+            for pair in pairs:
+                try:
+                    load(home, venue, pair)
+                except ValueError:
+                    # No refresh failure ever fails the tick: the rules provider emits the typed refusal.
+                    with contextlib.suppress(Exception):
+                        refresh(home, venue, pair)
+            continue
         ensure_instrument_rules(home, venue=venue, pairs=pairs, transport=transport)
 
 
-def _pack_timeframe(armed) -> str | None:
+def _candle_rules(armed, home):
+    """The rules whose timeframe a tick reads candles at: a paper tick's own (``run.tick_rules``), else the file.
+
+    A paper tick with no rules to follow (``run.RULES_UNAVAILABLE``) gets
+    ``{}`` and guesses no timeframe; its run reads no candle at all
+    (``_skip_runs_without_rules``).
+    """
+    if home is not None:
+        from krellbot.run import reads_kept_copy, tick_rules
+
+        if reads_kept_copy(armed):
+            return tick_rules(home, armed)[0]
+    return json.loads(Path(armed.pack_path).read_text(encoding="utf-8"))
+
+
+def _no_rules_to_read(armed, home) -> bool:
+    """Whether ``armed`` is a paper run with neither its file nor a matching copy to follow (``RULES_UNAVAILABLE``)."""
+    if home is None:
+        return False
+    from krellbot.run import RULES_UNAVAILABLE, reads_kept_copy, tick_rules
+
+    return reads_kept_copy(armed) and tick_rules(home, armed)[1] == RULES_UNAVAILABLE
+
+
+def _skip_runs_without_rules(price_reader, armed_list, home):
+    """``price_reader`` for a paper venue, except that a run with no rules to follow reads no candle.
+
+    Its interval is unknown, and candles read at a guessed one could fill its
+    stop on a low from before it bought, so it reads none, which is not an
+    exchange error: its tick records why (``run.RULES_UNAVAILABLE``), Close says
+    so, and the venue's other runs are read as usual. The same online and offline.
+    """
+    by_pair = {a.pair: a for a in armed_list}
+
+    def reader(venue: str, pair: str):
+        armed = by_pair.get(pair)
+        if armed is not None and _no_rules_to_read(armed, home):
+            return []
+        return price_reader(venue, pair)
+
+    return reader
+
+
+def _pack_timeframe(armed, *, home=None) -> str | None:
     """Read the pack timeframe for an armed record, or None on refusal."""
     try:
-        raw = Path(armed.pack_path).read_text(encoding="utf-8")
-        data = json.loads(raw)
+        data = _candle_rules(armed, home)
     except (OSError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict):
@@ -1300,7 +1397,7 @@ def _pack_timeframe(armed) -> str | None:
     return str(tf) if tf else None
 
 
-def _build_fetch_reader(armed_list, *, fetch, transport):
+def _build_fetch_reader(armed_list, *, fetch, transport, home=None):
     """Load the pack whose pair is being read, then call `fetch`.
 
     The exception type name is the only text that escapes. The exception
@@ -1313,8 +1410,7 @@ def _build_fetch_reader(armed_list, *, fetch, transport):
         if armed is None:
             raise CandleFetchError("ValueError", pair=pair)
         try:
-            raw = Path(armed.pack_path).read_text(encoding="utf-8")
-            data = json.loads(raw)
+            data = _candle_rules(armed, home)
         except (OSError, json.JSONDecodeError) as exc:
             raise CandleFetchError(type(exc).__name__, pair=pair) from exc
         if not isinstance(data, dict) or not data.get("timeframe"):
@@ -1330,34 +1426,62 @@ def _build_fetch_reader(armed_list, *, fetch, transport):
     return reader
 
 
-def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None):
+def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None, home=None):
     """Wrap a price reader so strategy evaluation sees only closed bars.
+
+    A bar counts as closed only if it had closed at the earlier of the clock
+    readings taken just before and just after the read, so a clock that steps
+    back during the read moves the cut back with it. A candle that closes
+    while its prices are being read can still carry a provisional close: the
+    strategy does not decide on it in this check, and the tick says so. A
+    check decides only the newest closed candle, so the next check decides it
+    unless a newer candle has closed by then.
 
     When ``keeps_forming`` is provided and returns False (fetch did not retain
     a forming bar), return the price series unchanged — fakes that already
-    emit closed-only / last-bar series stay compatible.
+    emit closed-only / last-bar series stay compatible. When it returns True
+    and the pack's interval cannot be read, refuse the read
+    (``UnknownCandleTimeframe``) rather than pass a forming bar on. The
+    interval is the one the tick follows (``_candle_rules``): a paper run's
+    kept copy while its strategy file cannot be read. An empty read, as for a
+    run with no rules to follow (``_skip_runs_without_rules``), has no bar to
+    pass on and is returned as it is.
     """
     from krellbot.data.candles import TF_MS, drop_forming
 
     by_pair = {a.pair: a for a in armed_list}
 
     def reader(venue: str, pair: str):
+        started_ms = int(clock() * 1000)
         candles = list(price_reader(venue, pair) or [])
         if keeps_forming is not None and not keeps_forming():
             return candles
         armed = by_pair.get(pair)
+        if not candles:
+            return candles  # no bar to pass on, as for a run with no rules to follow (``_skip_runs_without_rules``)
         if armed is None:
-            return candles
-        tf = _pack_timeframe(armed)
+            tf = None
+        else:
+            # Without a home, the file alone, by the call made before homes were passed.
+            tf = _pack_timeframe(armed) if home is None else _pack_timeframe(armed, home=home)
         if tf not in TF_MS:
-            return candles
-        now_ms = int(clock() * 1000)
-        return drop_forming(candles, tf, now_ms)
+            if keeps_forming is None:
+                return candles
+            raise CandleFetchError("UnknownCandleTimeframe", pair=pair)
+        ended_ms = int(clock() * 1000)
+        closed = drop_forming(candles, tf, min(started_ms, ended_ms))
+        if len(closed) < len(drop_forming(candles, tf, max(started_ms, ended_ms))):
+            line = (
+                f"{venue} {pair}: skipped a candle that closed during the price read;"
+                " the next check uses it unless a newer candle has closed by then"
+            )
+            print(kb_sanitize.text(line, max_len=200), flush=True)
+        return closed
 
     return reader
 
 
-def _timeframe_for_armed(armed_list):
+def _timeframe_for_armed(armed_list, *, home=None):
     """Build pair -> timeframe lookup from armed packs."""
     by_pair = {a.pair: a for a in armed_list}
 
@@ -1365,7 +1489,7 @@ def _timeframe_for_armed(armed_list):
         armed = by_pair.get(pair)
         if armed is None:
             return "1h"
-        return _pack_timeframe(armed) or "1h"
+        return _pack_timeframe(armed, home=home) or "1h"
 
     return timeframe_for_pair
 
@@ -1426,12 +1550,15 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
         # Paper venue keeps forming bars for fill/mark pricing; the tick
         # signal reader drops them so strategy evaluation stays closed-only.
         price_fetch = _PaperPriceFetch(fetch)
-        price_reader = _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport)
+        price_reader = _skip_runs_without_rules(
+            _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport, home=home), armed_list, home
+        )
         reader = _closed_signal_reader(
             price_reader,
             armed_list,
             clock=_run_now_seconds,
             keeps_forming=lambda: price_fetch.keeps_forming,
+            home=home,
         )
         _ensure_paper_instrument_rules(home, armed_list, transport=transport)
         venue_obj = PaperVenue(
@@ -1441,7 +1568,7 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
             home=home,
             starting_cash=armed.starting_cash,
             clock=_run_now_seconds,
-            timeframe_for_pair=_timeframe_for_armed(armed_list),
+            timeframe_for_pair=_timeframe_for_armed(armed_list, home=home),
         )
         return (venue_obj, reader)
 
@@ -1529,13 +1656,17 @@ def _record_fetch_error(
     exc_type_name: str,
     reason: str = "fetch_error",
     failure_code: str | None = None,
+    metadata_refusal: str | None = None,
 ) -> None:
     """Append a `reason: fetch_error` tick record before exit 1.
 
     Only the market whose fetch failed carries the closed ``failure_code``;
-    markets left unchecked by the abort (``check_incomplete``) do not.
+    markets left unchecked by the abort (``check_incomplete``) do not. A
+    closed instrument metadata code (``metadata_refusal``) raises its
+    Operations alert, as a refused entry's does.
     """
     from krellbot import journal as kb_journal
+    from krellbot.data.instruments import REFUSAL_CODES
 
     detail = {
         "reason": reason,
@@ -1545,6 +1676,8 @@ def _record_fetch_error(
     }
     if reason == "fetch_error" and failure_code in FEED_FAILURE_CODES:
         detail["failure_code"] = failure_code
+    if metadata_refusal in REFUSAL_CODES:
+        detail["metadata_refusal"] = metadata_refusal
     try:
         kb_journal.append(
             {
@@ -1647,19 +1780,23 @@ def _deliver_alerts_after_tick(home) -> None:
 
 
 def _tick_venues(home, *, venue, offline, fetch, transport) -> int:
-    """Tick ``venue``, or every armed venue when it is None."""
-    from krellbot.config import load_config
+    """Tick ``venue``, or every armed venue when it is None.
+
+    A registered public paper market is ticked apart (``_tick_public_market``),
+    so its failure never stops another venue's tick.
+    """
+    from krellbot.config import tick_records
+    from krellbot.pack.venue_registry import PUBLIC_MARKETS
 
     if venue is None:
-        config = load_config(home)
-        venues = sorted({a.venue for a in config.armed if a.venue})
+        venues = sorted({a.venue for a in tick_records(home) if a.venue})
         if not venues:
             print("no armed packs", flush=True)
             return 0
         rc = 0
         for v in venues:
             print(f"== tick {v} ==", flush=True)
-            v_rc = _tick_one_venue(
+            v_rc = (_tick_public_market if v in PUBLIC_MARKETS else _tick_one_venue)(
                 home=home,
                 venue=v,
                 offline=None,
@@ -1670,13 +1807,49 @@ def _tick_venues(home, *, venue, offline, fetch, transport) -> int:
                 rc = 1
         return rc
 
-    return _tick_one_venue(
+    return (_tick_public_market if venue in PUBLIC_MARKETS else _tick_one_venue)(
         home=home,
         venue=venue,
         offline=offline,
         fetch=fetch,
         transport=transport,
     )
+
+
+def _tick_public_market(home, venue: str, *, offline: Path | None, fetch, transport) -> int:
+    """Tick one registered public paper market (Hyperliquid, HollaEx): an error ends only its tick, with exit 1.
+
+    Its runs need the market's public terms even to sell: past their day of
+    use and with no refresh, a stop that fired cannot settle, so the tick
+    stops. That is printed in fixed words, never the error's text or a path.
+    Each of the venue's packs that did not finish journals ``check_incomplete``,
+    as a failed candle read leaves the markets it did not check, so the run's
+    health shows it; a metadata refusal also raises its Operations alert.
+    """
+    from krellbot.config import tick_records
+    from krellbot.data.instruments import InstrumentMetadataError
+
+    completed: set[tuple[str, str]] = set()
+    try:
+        return _tick_one_venue(
+            home=home, venue=venue, offline=offline, fetch=fetch, transport=transport, completed=completed
+        )
+    except Exception as exc:  # one market's failure must not stop the others
+        print(f"tick failed: {venue} paper check did not complete", flush=True)
+        code = exc.code if isinstance(exc, InstrumentMetadataError) else None
+        try:
+            affected = [a for a in tick_records(home) if a.venue == venue and (a.pack_id, a.pair) not in completed]
+        except Exception:  # the exit code still reports the failure
+            affected = []
+        for armed in affected:
+            _record_fetch_error(
+                venue=venue,
+                armed=armed,
+                exc_type_name=type(exc).__name__,
+                reason="check_incomplete",
+                metadata_refusal=code,
+            )
+        return 1
 
 
 def _tick_one_venue(
@@ -1686,6 +1859,7 @@ def _tick_one_venue(
     offline: Path | None,
     fetch,
     transport,
+    completed: set[tuple[str, str]] | None = None,
 ) -> int:
     """Tick one venue. The single-venue and multi-venue paths share this body.
 
@@ -1693,8 +1867,10 @@ def _tick_one_venue(
     since the last tick for ``venue`` is at least ``TICK_STALE_SECONDS``.
     The tick itself is unchanged: it evaluates only the latest closed bar
     and outbox coids prevent a duplicate send for a bar that was already sent.
+    ``completed`` gathers the ``(pack_id, pair)`` of each pack whose scheduled
+    tick finished, for a caller that reports the rest after a failure.
     """
-    from krellbot.config import load_config
+    from krellbot.config import tick_records
     from krellbot.service import supervise
     from krellbot.venues.paper import PaperVenue
 
@@ -1703,8 +1879,7 @@ def _tick_one_venue(
 
         supervise.record_wake_gap(home, venue, now=int(_run_now_seconds()))
 
-    config = load_config(home)
-    armed_list = [a for a in config.armed if a.venue == venue]
+    armed_list = [a for a in tick_records(home) if a.venue == venue]
     if not armed_list:
         print(f"no armed packs for {venue}", flush=True)
         return 0
@@ -1729,12 +1904,13 @@ def _tick_one_venue(
             if armed.mode == "paper":
                 from krellbot.run import _now_seconds as _run_now_seconds
 
+                price_reader = _skip_runs_without_rules(price_reader, armed_list, home)
                 # `--offline-candles` must not contact public metadata endpoints.
                 # Journey harnesses refuse off-loopback DNS; SUIUSD still falls
                 # back to labeled `default_rules`. Online ticks (no offline CSV)
                 # call `_ensure_paper_instrument_rules` via `venue_for_tick`.
                 # Offline CSVs may include a forming tail; signal path drops it.
-                reader = _closed_signal_reader(price_reader, armed_list, clock=_run_now_seconds)
+                reader = _closed_signal_reader(price_reader, armed_list, clock=_run_now_seconds, home=home)
                 venue_obj = PaperVenue(
                     armed.venue,
                     rules_provider=_build_paper_rules_provider(home, armed.venue),
@@ -1742,7 +1918,7 @@ def _tick_one_venue(
                     home=home,
                     starting_cash=armed.starting_cash,
                     clock=_run_now_seconds,
-                    timeframe_for_pair=_timeframe_for_armed(armed_list),
+                    timeframe_for_pair=_timeframe_for_armed(armed_list, home=home),
                 )
                 return _tick_and_summarize(home, venue, venue_obj, reader, armed.mode, tick_lock=tick_lock)
             reader = price_reader
@@ -1757,7 +1933,7 @@ def _tick_one_venue(
             print(result, flush=True)
             return 1
         venue_obj, reader = result
-        completed: set[tuple[str, str]] = set()
+        completed = set() if completed is None else completed
         try:
             return _tick_and_summarize(
                 home,
@@ -1788,10 +1964,10 @@ def _tick_one_venue(
 
 
 def _tick_summary_line(rec: dict, mode: str) -> str | None:
-    """One plain line for a tick journal record, or None if it is not a tick."""
-    if rec.get("kind") != "tick":
-        return None
+    """One plain line for a tick journal record, or None if it is not a tick or its detail is not an object."""
     d = rec.get("detail") or {}
+    if rec.get("kind") != "tick" or not isinstance(d, dict):
+        return None
     pair = d.get("pair") or ""
     head = f"{rec.get('venue')} {pair} {rec.get('pack')} ({mode}):"
     reason = d.get("reason")
@@ -1805,6 +1981,8 @@ def _tick_summary_line(rec: dict, mode: str) -> str | None:
         return f"{head} sold {qty('exit_qty')}"
     if qty("stop_qty") not in ("0", "0.0"):
         return f"{head} stop filled, sold {qty('stop_qty')}"
+    if mode == "paper" and reason == "entry" and d.get("metadata_refusal"):
+        return f"{head} entry signal, no simulated buy: instrument rules unavailable or invalid"
     owned = qty("owned_qty_after")
     if reason == "no_candles":
         return f"{head} no closed candle yet, nothing to do"
@@ -1818,19 +1996,78 @@ def _tick_summary_line(rec: dict, mode: str) -> str | None:
 def _tick_and_summarize(home, venue, venue_obj, reader, mode, *, on_pack_completed=None, tick_lock=None) -> int:
     """Run the tick, then print one line per journal record it wrote.
 
-    ``tick_lock`` is the venue's ``TickLock`` when the caller already holds it.
+    Those are the records appended to the journal while the tick ran
+    (``_journal_records_since``), so a journal line it cannot read neither
+    stops nor fails the tick. ``tick_lock`` is the venue's ``TickLock`` when
+    the caller already holds it.
     """
     from krellbot.run import tick as run_tick
 
-    before = len(_read_journal_records(home))
+    ends = _journal_ends(home)
     rc = run_tick(
         venue=venue, venue_obj=venue_obj, reader=reader, on_pack_completed=on_pack_completed, tick_lock=tick_lock
     )
-    for rec in _read_journal_records(home)[before:]:
+    for rec in _journal_records_since(home, ends):
         line = _tick_summary_line(rec, mode)
         if line:
             print(kb_sanitize.text(line, max_len=200), flush=True)
     return rc
+
+
+def _journal_ends(home: Path) -> dict[Path, tuple[int, int, int] | None]:
+    """Each journal file's device, inode and size, or None when they cannot be read.
+
+    Only file metadata is read: nothing is opened or decoded, and the cost
+    does not grow with the journal.
+    """
+    ends: dict[Path, tuple[int, int, int] | None] = {}
+    for path in Path(home, "journal").glob("*.jsonl"):
+        try:
+            stat = path.stat()
+        except OSError:
+            ends[path] = None
+        else:
+            ends[path] = (stat.st_dev, stat.st_ino, stat.st_size)
+    return ends
+
+
+def _journal_records_since(home: Path, ends: dict[Path, tuple[int, int, int] | None]) -> list[dict]:
+    """The journal objects appended since ``ends`` (``_journal_ends``), in journal order.
+
+    A new file is read whole, and one that grew is read from its old end, so
+    a record that was in the journal before is not read again unless an edit
+    in place moved it past that end. Records are framed on byte LF only, as
+    the writer frames them, and a line that is not UTF-8, not JSON, nested
+    too deep to parse or not an object is skipped, as the engine's reader skips it
+    (``run.reconcile._tick_records``). A file that cannot be read, whose old
+    end is unknown, or that was replaced since adds nothing: what is new in
+    it cannot be told.
+    """
+    records: list[dict] = []
+    for path in sorted(Path(home, "journal").glob("*.jsonl")):
+        try:
+            stat = path.stat()
+            start = 0
+            if path in ends:
+                end = ends[path]
+                if end is None or end[:2] != (stat.st_dev, stat.st_ino):
+                    continue
+                start = end[2]
+            if stat.st_size <= start:
+                continue
+            with path.open("rb") as stream:
+                stream.seek(start)
+                data = stream.read()
+        except OSError:
+            continue
+        for line in data.split(b"\n"):
+            try:
+                record = json.loads(line.decode("utf-8"))
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
 
 
 def cmd_status(args):
@@ -2538,6 +2775,10 @@ def main(argv):
         return cmd_uninstall_help()
     if argv[1] == "backup" and len(argv) >= 2:
         return cmd_backup(argv[2:])
+    if argv[1] == "operations-webhook":
+        from krellbot.api.operations_webhook import serve
+
+        return serve(_resolve_backup_home(), argv[2:])
     if argv[1:3] == ["service", "heartbeat"]:
         # The scheduler's heartbeat check reads no keys, so it runs before
         # the legacy key migration below.

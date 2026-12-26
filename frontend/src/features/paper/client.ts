@@ -224,8 +224,11 @@ export type PaperRunFillAmounts = {
   kind: string;
   qty: string | null;
   price: string | null;
-  /** What the paper wallet charged, in the quote asset. */
+  /** What the paper wallet charged, in ``fee_asset`` when it is set, else in the quote asset. */
   fee: string | null;
+  /** The asset the fee was taken in, when the engine names one: the run's
+   *  base or quote (a HollaEx buy pays in BTC). Absent means the quote. */
+  fee_asset?: string;
   /** A stop fill's trigger price, when the engine recorded one. */
   trigger: string | null;
   ts_ms: number;
@@ -861,18 +864,23 @@ function exactDecimal(raw: unknown): string | null {
 function adaptRunFills(raw: Record<string, unknown>): PaperRunFills {
   const fillsRaw = Array.isArray(raw.fills) ? raw.fills : [];
   const fills: PaperRunFillAmounts[] = [];
+  const assets = [str(raw.base), str(raw.quote)].filter((asset) => asset !== "");
   for (const item of fillsRaw) {
     if (item === null || typeof item !== "object") {
       continue;
     }
     const fill = item as Record<string, unknown>;
+    const named = fill.fee_asset !== undefined && fill.fee_asset !== null;
+    // Only the run's own base or quote names a fee's asset; a fee in any other has no unit to show.
+    const feeAsset = named && typeof fill.fee_asset === "string" && assets.includes(fill.fee_asset) ? fill.fee_asset : null;
     fills.push({
       coid: str(fill.coid),
       side: str(fill.side),
       kind: str(fill.kind, "market"),
       qty: exactDecimal(fill.qty),
       price: exactDecimal(fill.price),
-      fee: exactDecimal(fill.fee),
+      fee: named && feeAsset === null ? null : exactDecimal(fill.fee),
+      ...(feeAsset === null ? {} : { fee_asset: feeAsset }),
       trigger: exactDecimal(fill.trigger),
       ts_ms: num(fill.ts_ms),
     });
@@ -2102,6 +2110,7 @@ export type PaperSizePreviewRequest =
  */
 export type PaperSizePreviewState =
   | "sized"
+  | "scheduled"
   | "holding"
   | "no_price"
   | "no_rules"
@@ -2176,6 +2185,7 @@ export type PaperSizePreviewClient = {
 
 const SIZE_PREVIEW_STATES: readonly PaperSizePreviewState[] = [
   "sized",
+  "scheduled",
   "holding",
   "no_price",
   "no_rules",
@@ -2403,4 +2413,375 @@ export async function getPaperPositionAge(select: PaperStatusSelect): Promise<Pa
     throw new Error(`position age read failed: ${response.status}`);
   }
   return adaptPositionAge(await response.json(), select);
+}
+
+// ---- M35.5: the strategy review of one paper run -------------------------------
+
+/** The decisions a review records (`decisions`), in the API's words. */
+export const STRATEGY_REVIEW_DECISIONS = ["keep", "pause_entries", "retire"] as const;
+export type StrategyReviewDecision = (typeof STRATEGY_REVIEW_DECISIONS)[number];
+
+/** The comparison's six counts since the arm (`observed`), unknown bars included. */
+export const STRATEGY_REVIEW_COUNTS = [
+  "match",
+  "signal_gated",
+  "signal_without_fill",
+  "bar_missing",
+  "decision_differs",
+  "unknown",
+] as const;
+export type StrategyReviewCount = (typeof STRATEGY_REVIEW_COUNTS)[number];
+
+/** The linked run's stored backtest: its first and last UTC day, and its headline figures. */
+export type StrategyReviewExpected = {
+  from: string;
+  to: string;
+  /** Whether the backtest used the dataset the comparison replays. */
+  same_dataset: boolean;
+  trade_count: number;
+  total_return_pct: number;
+  max_drawdown_pct: number;
+};
+
+/**
+ * What the comparison showed: the backtest (`expected`, or null with
+ * `expected_reason`) and the paper run since its arm (`observed` and
+ * `window`). `run_id` can name the linked run while `expected` is null.
+ */
+export type StrategyReviewEvidence = {
+  run_id: string | null;
+  expected: StrategyReviewExpected | null;
+  expected_reason: string | null;
+  observed: Record<StrategyReviewCount, number>;
+  window: { from_bar_ms: number; to_bar_ms: number; paper_ticks: number };
+};
+
+/** One recorded decision, with the evidence it rested on. `review_key` is compared, never shown. */
+export type StrategyReviewEntry = {
+  recorded_ms: number;
+  decision: StrategyReviewDecision;
+  reason: string;
+  review_key: string | null;
+  evidence: StrategyReviewEvidence;
+};
+
+export type StrategyReviewHistoryStatus = "complete" | "full" | "damaged" | "unreadable" | "unavailable";
+const STRATEGY_REVIEW_HISTORY: readonly StrategyReviewHistoryStatus[] = [
+  "complete",
+  "full",
+  "damaged",
+  "unreadable",
+  "unavailable",
+];
+
+/**
+ * ``GET /api/v1/paper/strategy-review``, checked. `evidence` and `review_key`
+ * are null while the comparison cannot run, and `unavailable` says why.
+ * `history` is null when the log cannot be read or found; any status but
+ * `complete` comes with `history_problem`, whose message says what to do.
+ */
+export type StrategyReview = {
+  venue: string;
+  pair: string;
+  unavailable: { code: string; message: string; refusal_code: string | null } | null;
+  evidence: StrategyReviewEvidence | null;
+  review_key: string | null;
+  history: StrategyReviewEntry[] | null;
+  history_status: StrategyReviewHistoryStatus;
+  history_problem: { message: string } | null;
+};
+
+/**
+ * One request's answer: a checked review (`appended` from a recorded
+ * decision, else null), a refusal, a reply this page cannot check, or none.
+ */
+export type StrategyReviewAnswer =
+  | { kind: "review"; review: StrategyReview; appended: boolean | null }
+  | { kind: "refused"; status: number; code: string | null; message: string | null }
+  | { kind: "unverified" }
+  | { kind: "no_answer" };
+
+/** A decision to record on the evidence `review_key` names. */
+export type StrategyReviewRecord = PaperStatusSelect & {
+  review_key: string;
+  decision: StrategyReviewDecision;
+  reason: string;
+};
+
+const STRATEGY_REVIEW_PATH = "/api/v1/paper/strategy-review";
+const REVIEW_HASH = /^[0-9a-f]{64}$/;
+const REVIEW_DAY = /^\d{4}-\d\d-\d\d$/;
+
+type ReviewRaw = Record<string, unknown>;
+const isReviewRaw = (value: unknown): value is ReviewRaw =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isReviewHash = (value: unknown): value is string => typeof value === "string" && REVIEW_HASH.test(value);
+const isReviewText = (value: unknown): value is string => typeof value === "string" && value !== "";
+const isReviewNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const isReviewCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const isReviewDay = (value: unknown): value is string => typeof value === "string" && REVIEW_DAY.test(value);
+const isReviewDecision = (value: unknown): value is StrategyReviewDecision =>
+  STRATEGY_REVIEW_DECISIONS.some((known) => known === value);
+
+// The server strips a reason as Python's str.strip() does, which also takes U+001C to U+001F and U+0085 for
+// space. Stripped the same way first, the reason sent is the one the log keeps.
+const REVIEW_SPACE = /[\s\x1c-\x1f\x85]/;
+function stripReviewReason(reason: string): string {
+  let start = 0;
+  let end = reason.length;
+  while (start < end && REVIEW_SPACE.test(reason[start])) start += 1;
+  while (end > start && REVIEW_SPACE.test(reason[end - 1])) end -= 1;
+  return reason.slice(start, end);
+}
+
+/** The backtest's figures, from the linked run: each is shown, so each is checked. */
+function adaptReviewExpected(raw: ReviewRaw): StrategyReviewExpected | null {
+  const expected = raw.expected;
+  if (
+    !isReviewRaw(expected) ||
+    raw.run_id === null ||
+    !isReviewDay(expected.from) ||
+    !isReviewDay(expected.to) ||
+    expected.from > expected.to ||
+    typeof expected.same_dataset !== "boolean" ||
+    !isReviewCount(expected.trade_count) ||
+    !isReviewNumber(expected.total_return_pct) ||
+    !isReviewNumber(expected.max_drawdown_pct)
+  ) {
+    return null;
+  }
+  return {
+    from: expected.from,
+    to: expected.to,
+    same_dataset: expected.same_dataset,
+    trade_count: expected.trade_count,
+    total_return_pct: expected.total_return_pct,
+    max_drawdown_pct: expected.max_drawdown_pct,
+  };
+}
+
+/**
+ * The evidence of the paper run on `select` and pack revision `pack`, or null
+ * when it is another run's or a part the card shows is out of shape. Its
+ * other digests, its arm and its receipt are never shown, so they are not
+ * checked here: the server binds them into the review key it checks before
+ * it records a decision.
+ */
+function adaptReviewEvidence(raw: unknown, select: PaperStatusSelect, pack: string): StrategyReviewEvidence | null {
+  if (
+    !isReviewRaw(raw) ||
+    raw.venue !== select.venue ||
+    raw.pair !== select.pair ||
+    raw.pack_sha256 !== pack ||
+    !(raw.run_id === null || isReviewHash(raw.run_id))
+  ) {
+    return null;
+  }
+  const { observed, window } = raw;
+  if (!isReviewRaw(observed) || !STRATEGY_REVIEW_COUNTS.every((key) => isReviewCount(observed[key]))) {
+    return null;
+  }
+  if (
+    !isReviewRaw(window) ||
+    !Number.isSafeInteger(window.from_bar_ms) ||
+    !Number.isSafeInteger(window.to_bar_ms) ||
+    (window.from_bar_ms as number) > (window.to_bar_ms as number) ||
+    !isReviewCount(window.paper_ticks)
+  ) {
+    return null;
+  }
+  const expected = raw.expected === null ? null : adaptReviewExpected(raw);
+  if (raw.expected !== null && expected === null) {
+    return null;
+  }
+  return {
+    run_id: raw.run_id,
+    expected,
+    // An unknown reason reads as unknown; it never hides the review.
+    expected_reason: expected === null && typeof raw.expected_reason === "string" ? raw.expected_reason : null,
+    observed: Object.fromEntries(STRATEGY_REVIEW_COUNTS.map((key) => [key, observed[key] as number])) as Record<
+      StrategyReviewCount,
+      number
+    >,
+    window: {
+      from_bar_ms: window.from_bar_ms as number,
+      to_bar_ms: window.to_bar_ms as number,
+      paper_ticks: window.paper_ticks,
+    },
+  };
+}
+
+function adaptReviewEntry(raw: unknown, select: PaperStatusSelect, pack: string): StrategyReviewEntry | null {
+  if (
+    !isReviewRaw(raw) ||
+    !isReviewNumber(raw.recorded_ms) ||
+    !isReviewDecision(raw.decision) ||
+    !isReviewText(raw.reason)
+  ) {
+    return null;
+  }
+  const evidence = adaptReviewEvidence(raw.evidence, select, pack);
+  if (evidence === null) {
+    return null;
+  }
+  const key = typeof raw.review_key === "string" ? raw.review_key : null;
+  return { recorded_ms: raw.recorded_ms, decision: raw.decision, reason: raw.reason, review_key: key, evidence };
+}
+
+/**
+ * Check a review body for `select` before anything is drawn from it. A body
+ * for another market or contract, or with any part the card shows or sends
+ * back out of shape, is null, never shown in part. Fields the card never
+ * shows are not checked, so a change to one never hides the review.
+ */
+export function adaptStrategyReview(raw: unknown, select: PaperStatusSelect): StrategyReview | null {
+  if (
+    !isReviewRaw(raw) ||
+    raw.schema_version !== "1" ||
+    raw.mode !== "paper" ||
+    raw.venue !== select.venue ||
+    raw.pair !== select.pair
+  ) {
+    return null;
+  }
+  // The pack revision ties the evidence and every decision shown to this run.
+  const pack = isReviewText(raw.pack_sha256) ? raw.pack_sha256 : null;
+  let evidence: StrategyReviewEvidence | null = null;
+  let unavailable: StrategyReview["unavailable"] = null;
+  if (raw.status === "compared") {
+    if (!isReviewText(raw.review_key) || pack === null) {
+      return null;
+    }
+    evidence = adaptReviewEvidence(raw.evidence, select, pack);
+    if (evidence === null) {
+      return null;
+    }
+  } else if (raw.status === "unavailable") {
+    const why = raw.unavailable;
+    if (!isReviewRaw(why) || !isReviewText(why.code) || !isReviewText(why.message)) {
+      return null;
+    }
+    const refusal = isReviewText(why.refusal_code) ? why.refusal_code : null;
+    unavailable = { code: why.code, message: why.message, refusal_code: refusal };
+  } else {
+    return null;
+  }
+  const status = STRATEGY_REVIEW_HISTORY.find((known) => known === raw.history_status);
+  if (status === undefined) {
+    return null;
+  }
+  const unread = status === "unreadable" || status === "unavailable";
+  let history: StrategyReviewEntry[] | null = null;
+  if (raw.history !== null || !unread) {
+    if (!Array.isArray(raw.history) || unread || pack === null) {
+      return null;
+    }
+    history = [];
+    for (const item of raw.history) {
+      const entry = adaptReviewEntry(item, select, pack);
+      if (entry === null) {
+        return null;
+      }
+      history.push(entry);
+    }
+  }
+  // Shown only while the log is not complete, and then it must say what to do.
+  let historyProblem: StrategyReview["history_problem"] = null;
+  if (status !== "complete") {
+    const problem = raw.history_problem;
+    if (!isReviewRaw(problem) || !isReviewText(problem.message)) {
+      return null;
+    }
+    historyProblem = { message: problem.message };
+  }
+  return {
+    venue: select.venue,
+    pair: select.pair,
+    unavailable,
+    evidence,
+    review_key: evidence === null ? null : (raw.review_key as string),
+    history,
+    history_status: status,
+    history_problem: historyProblem,
+  };
+}
+
+/**
+ * One review request. A network failure is `no_answer`; a refusal keeps only
+ * its status, code and message; a 2xx body `check` rejects is `unverified`.
+ * Nothing it sends or receives is logged or stored.
+ */
+async function askStrategyReview(
+  url: string,
+  init: RequestInit,
+  check: (body: unknown) => StrategyReviewAnswer | null,
+): Promise<StrategyReviewAnswer> {
+  let response: Response;
+  try {
+    response = await fetch(url, { credentials: "same-origin", cache: "no-store", redirect: "error", ...init });
+  } catch {
+    return { kind: "no_answer" };
+  }
+  const body: unknown = await response.json().catch(() => undefined);
+  if (!response.ok) {
+    const refusal = isReviewRaw(body) ? body : {};
+    return {
+      kind: "refused",
+      status: response.status,
+      code: isReviewText(refusal.code) ? refusal.code : null,
+      message: isReviewText(refusal.message) ? refusal.message : null,
+    };
+  }
+  return check(body) ?? { kind: "unverified" };
+}
+
+/** GET the review of the paper run on `select`: the evidence now and the decisions recorded. It writes nothing. */
+export function readStrategyReview(select: PaperStatusSelect, signal: AbortSignal): Promise<StrategyReviewAnswer> {
+  const query = new URLSearchParams({ venue: select.venue, pair: select.pair });
+  return askStrategyReview(`${STRATEGY_REVIEW_PATH}?${query.toString()}`, { method: "GET", signal }, (body) => {
+    const review = adaptStrategyReview(body, select);
+    return review === null ? null : { kind: "review", review, appended: null };
+  });
+}
+
+/**
+ * POST one decision. Only the body carries the reason. The answer counts
+ * only when it is this market's review on the same evidence, with this
+ * decision and reason last in its history.
+ */
+export function recordStrategyReview(
+  request: StrategyReviewRecord,
+  signal: AbortSignal,
+): Promise<StrategyReviewAnswer> {
+  const select = { venue: request.venue, pair: request.pair };
+  const reason = stripReviewReason(request.reason);
+  return askStrategyReview(
+    STRATEGY_REVIEW_PATH,
+    {
+      method: "POST",
+      signal,
+      headers: { "Content-Type": "application/json", "X-Krellbot-CSRF": getCsrf() },
+      body: JSON.stringify({
+        venue: request.venue,
+        pair: request.pair,
+        review_key: request.review_key,
+        decision: request.decision,
+        reason,
+      }),
+    },
+    (body) => {
+      const review = adaptStrategyReview(body, select);
+      const appended = isReviewRaw(body) ? body.appended : undefined;
+      const last = review?.history?.[review.history.length - 1];
+      return review !== null &&
+        typeof appended === "boolean" &&
+        review.review_key === request.review_key &&
+        last?.decision === request.decision &&
+        last.review_key === request.review_key &&
+        last.reason === reason
+        ? { kind: "review", review, appended }
+        : null;
+    },
+  );
 }

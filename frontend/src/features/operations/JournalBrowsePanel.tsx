@@ -133,6 +133,13 @@ function formatReadableDetail(detail: unknown): string {
 /** The refusal codes the daily loss limit holds new buys with. */
 const LOSS_LIMIT_CODES: ReadonlySet<string> = new Set(["daily_loss_limit", "loss_limit_unavailable"]);
 
+/**
+ * The refusal codes a paper run holds new buys with while its strategy file
+ * can't be read (`run.tick_rules`). The run may still hold and sell then, so
+ * its line says what it sold and holds beside the hold.
+ */
+const STRATEGY_FILE_CODES: ReadonlySet<string> = new Set(["strategy_file_unreadable", "strategy_rules_unavailable"]);
+
 function isZeroQty(value: unknown): boolean {
   return Number(String(value ?? "0")) === 0;
 }
@@ -144,6 +151,8 @@ function isZeroQty(value: unknown): boolean {
  * records the limit's code only then, and an entry signal with new buys
  * paused and nothing bought, sold or held after the tick is one the pause
  * held. A stop that filled earlier in the same tick is shown beside it.
+ * A buy held because the strategy file couldn't be read also shows what the
+ * tick sold and what the run still holds (`STRATEGY_FILE_CODES`).
  * The words are history: the journal never says a hold is still on.
  */
 function heldEntryLine(row: JournalRecordRow): string | null {
@@ -154,7 +163,7 @@ function heldEntryLine(row: JournalRecordRow): string | null {
   const refused = typeof d.intent_refused === "string" ? d.intent_refused : "";
   const flat = ["entry_qty", "exit_qty", "owned_qty_after"].every((key) => isZeroQty(d[key]));
   let held: string | null = null;
-  if (LOSS_LIMIT_CODES.has(refused)) {
+  if (LOSS_LIMIT_CODES.has(refused) || STRATEGY_FILE_CODES.has(refused)) {
     held = refusalHistory(refused);
   } else if (refused === "" && d.reason === "entry" && d.entries_paused === true && flat) {
     held = d.kill_switch === true ? HELD_BY_KILL_SWITCH : HELD_BY_PAUSE;
@@ -164,6 +173,11 @@ function heldEntryLine(row: JournalRecordRow): string | null {
   }
   const stopFill = isZeroQty(d.stop_qty) ? "" : ` · Stop filled, sold ${String(d.stop_qty)}`;
   const pair = typeof d.pair === "string" && d.pair !== "" ? ` (${d.pair})` : "";
+  if (STRATEGY_FILE_CODES.has(refused)) {
+    const sold = isZeroQty(d.exit_qty) ? "" : `Sold ${String(d.exit_qty)} · `;
+    const holding = isZeroQty(d.owned_qty_after) ? "" : ` · holding ${String(d.owned_qty_after)}`;
+    return `${sold}Buy ${inLine(held)}${stopFill}${holding}${pair}`;
+  }
   return `Buy ${inLine(held)}${stopFill}${pair}`;
 }
 
