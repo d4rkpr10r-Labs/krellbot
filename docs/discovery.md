@@ -46,6 +46,16 @@ breaks the comparison. The feed uses up to twelve consecutive captures and
 records the actual start and end. Check the timestamps before comparing two
 different windows.
 
+A watchlist unusual-activity alert uses this same comparison. After each saved
+capture of a watched market, Krellbot compares the newest two comparable
+public captures taken since the market was saved, and records a move of ten
+points or more in the YES midpoint. A market that reads `forecast_withheld` or
+`forecasts_unavailable` records no move, and Operations neither lists nor
+sends a move it recorded earlier. A scan of a market you do not watch records
+nothing. See
+[Operations chat alerts](telemetry.md#operations-chat-alerts) and
+[ADR 0503](adr/0503-watchlist-activity-delivery.md).
+
 A capture must have exactly the fields the archive writes. A damaged latest
 capture reads as `invalid_observation` for its own market only. A damaged
 older capture ends that market's window. Other markets are not affected.

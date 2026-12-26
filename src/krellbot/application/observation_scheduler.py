@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -12,7 +13,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 
-from krellbot import paths
+from krellbot import notifications, paths
 from krellbot.application import global_loss, live_gate
 from krellbot.application.capture import CaptureService, observation_age
 from krellbot.application.markets import PROVIDERS, _provider, prediction_offline
@@ -36,6 +37,9 @@ OBSERVE_MS = 240_000  # The usual pace for a run that cannot buy.
 MAX_PAUSE_S = 64  # The longest pause after provider failures, even for a longer Retry-After.
 MAX_SPOT = 10  # The most due spot books one pass reads per exchange (ADR 0705).
 SPOT_GAP_S = 1  # The least time between two spot read starts on one exchange, whatever the budget.
+# While another process holds the alert delivery record, the scheduler's delivery of its watchlist moves tries again
+# this often, then leaves them to a later pass: that process may have read its alerts before the move was recorded.
+DELIVERY_TRIES, DELIVERY_PAUSE_S = 5, 1.0
 _ENDED = ("not_open", "past_close_time")
 # Held for a terminal worker's whole run (ADR 0918). Only terminal workers take this one, so a worker that cannot is
 # the second in this home. A page pass looks at the second one, and only while it holds its own lock.
@@ -234,6 +238,9 @@ class ObservationScheduler:
         # Per exchange, kept in memory only. Each exchange's own thread alone reads and writes its entries.
         self._spot_failures = {}  # Failed reads in a row, and when the pause they set ends, in ms.
         self._spot_started = {}  # When the last read started, on the monotonic clock.
+        self._delivery_lock = threading.Lock()
+        # None while no delivery thread runs. False while one runs, True when it must then pass once more.
+        self._delivery = None
 
     def _pace(self):
         """How often to check a run that cannot buy, and how long a held price stays fresh, in ms."""
@@ -325,6 +332,40 @@ class ObservationScheduler:
     def _capture(self, home, provider, market):
         return capture(home, provider, market, transport=self.windows[provider])
 
+    def _deliver_moves(self):
+        """Send the watchlist moves a pass recorded on a thread of its own, so a chat host never holds up a pass.
+
+        One thread at a time. A move recorded while it runs makes it pass once more, since the pass under way may
+        have read the moves before that one. It is not a daemon: an exit waits for the sends under way, which the
+        chat timeouts bound, and at most DELIVERY_TRIES pauses. A send recorded as started is never repeated.
+        """
+        with self._delivery_lock:
+            if self._delivery is not None:
+                self._delivery = True
+                return
+            self._delivery = False
+        try:
+            threading.Thread(target=self._deliver, name="watch-activity-alerts").start()
+        except RuntimeError:
+            with self._delivery_lock:
+                self._delivery = None
+
+    def _deliver(self):
+        again = True
+        try:
+            while again:
+                for _ in range(DELIVERY_TRIES):
+                    if notifications.notify_watch_activity(self.home, now=self.clock() // 1000) is not None:
+                        break
+                    time.sleep(DELIVERY_PAUSE_S)
+                with self._delivery_lock:
+                    again = self._delivery
+                    self._delivery = False if again else None
+        except Exception as exc:  # noqa: BLE001 - delivery is advisory; the error's text can name a path or a market
+            logging.getLogger(__name__).warning("watchlist move delivery failed: %s", type(exc).__name__)
+            with self._delivery_lock:
+                self._delivery = None
+
     def _read_spot_book(self, venue, pair):
         """Read one book, and count the exchange's failed reads in a row as a request window does."""
         provider = "spot-" + venue
@@ -396,6 +437,7 @@ class ObservationScheduler:
                 self._check(checks, report)
             except Exception as exc:  # noqa: BLE001 - runs that cannot be listed never stop captures
                 report["runs_error"] = type(exc).__name__
+            service = None
             try:
                 # A paused provider's captures would only record gaps. The other provider still captures.
                 paused = report["paused"] = [p for p in PROVIDERS if self.windows[p].paused()]
@@ -404,6 +446,8 @@ class ObservationScheduler:
                 report["age"] = observation_age(self.home, service.store, self.clock())
             except Exception as exc:  # noqa: BLE001 - the checks above stay reported
                 report["capture_error"] = type(exc).__name__
+            if service is not None and service.activity:
+                self._deliver_moves()  # After the capture lock is released.
             if spots:
                 # After the prediction work of this pass. Each exchange reads on its own thread.
                 done = report["spot"] = {}

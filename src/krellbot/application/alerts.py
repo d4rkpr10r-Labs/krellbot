@@ -236,6 +236,24 @@ def _load_acks(home: Path) -> dict[str, int]:
     return out
 
 
+def acknowledged(home: Path, alert_id: str, occurrence_ts: int) -> bool | None:
+    """Whether the ack file, read now, acknowledges this occurrence of the alert. None when the file cannot be read.
+
+    ``_load_acks`` reads such a file as holding no ack, which suits a list. A send must not go out on that reading.
+    """
+
+    try:
+        decoded = json.loads(_ack_path(home).read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(decoded, dict):
+        return None
+    ack_ts = decoded.get(alert_id)
+    return isinstance(ack_ts, int) and ack_ts >= occurrence_ts
+
+
 def _save_acks(home: Path, acks: dict[str, int]) -> None:
     run_dir = Path(home) / "run"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1331,7 +1349,19 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
     alerts.extend(_collect_feed_stale(Path(home)))
     if read_license_cache:
         alerts.extend(_collect_license_cache_broken(Path(home), now=now))
+    alerts.extend(_collect_watch_activity(Path(home), now=now))
+    alerts = _apply_acks(alerts, acks)
+    return _order(alerts)
+
+
+def _collect_watch_activity(home: Path, *, now: int) -> list[Alert]:
+    alerts = []
+    held = None
     for venue, market, stamp in watch_activity.recent_activity(home, now):
+        if held is None:
+            held = watch_activity.held_back(home)  # The sealed split, read only when there is a move to show.
+        if held(venue, market, stamp):
+            continue
         kind = watch_activity.KIND
         code = "yes_midpoint_moved_10pp"
         alerts.append(
@@ -1348,8 +1378,18 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
                 False,
             )
         )
-    alerts = _apply_acks(alerts, acks)
-    return _order(alerts)
+    return alerts
+
+
+def collect_watch_activity(home: Path, *, now: int) -> list[Alert]:
+    """The watchlist moves, as ``collect`` builds them: same ids, times and acknowledgements.
+
+    Reads only the move records, the ack file and, when there is a move, the sealed forecast split, so the observation
+    scheduler's delivery opens no other store or journal.
+    """
+
+    home = Path(home)
+    return _order(_apply_acks(_collect_watch_activity(home, now=now), _load_acks(home)))
 
 
 # The kinds the scheduler heartbeat (``krellbot service heartbeat``) checks.

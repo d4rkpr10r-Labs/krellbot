@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from pathlib import Path
 
+from krellbot.application import watch_activity
 from krellbot.application.markets import PROVIDERS, prediction_offline
 from krellbot.application.observation_store import ObservationStore
 from krellbot.application.watchlist import saved_markets
@@ -89,8 +91,10 @@ class CaptureService:
         self.store = ObservationStore(home)
         self.reader = reader
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
+        self.activity = 0  # The watchlist moves the last pass recorded (``watch_activity.record_capture``).
 
     def run_once(self, budgets, *, keys=None):
+        self.activity = 0
         if set(budgets) - PROVIDERS.keys() or any(type(n) is not int or n < 0 for n in budgets.values()):
             raise ValueError("Use nonnegative whole capture budgets per provider.")
         if prediction_offline():
@@ -160,7 +164,16 @@ class CaptureService:
                 ):
                     captured += int(sample is not None)
                     gaps += int(gap is not None)
+                    if gap is None:
+                        self._record_move(provider, market)
             return {"attempts": attempts, "captured": captured, "gaps": gaps, "backlog": backlog}
+
+    def _record_move(self, provider, market):
+        """Record the watchlist move this saved capture shows. Advisory: a failure never fails the capture or the pass."""
+        try:
+            self.activity += watch_activity.record_capture(self.home, provider, market, self.clock())
+        except Exception as exc:  # noqa: BLE001 - the capture is saved; the error's text can name a path or a market
+            logging.getLogger(__name__).warning("watchlist move check failed: %s", type(exc).__name__)
 
     def recording(self, provider, market_id):
         """Return replay input only. Absences remain on the independent sequence timeline."""
