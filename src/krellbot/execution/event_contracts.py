@@ -208,6 +208,18 @@ class _State:
         return [o for o in self.orders.values() if o["owner"] == owner and o["status"] == "reserved"]
 
 
+def _settlement_unit_error(market: EventContractMarket) -> str | None:
+    """A record that names a unit other than its venue's own pays and corrects nothing (ADR 1174)."""
+    if market.payoff.currency != family_risk.UNITS[market.id.provider]:
+        return "settlement_unit_mismatch"
+    return None
+
+
+# Each describes one read that contradicts itself or its venue's unit, not the result, so a strictly newer
+# coherent read of the market supersedes it.
+_READ_ERRORS = SETTLEMENT_EVIDENCE_ERRORS | {"settlement_unit_mismatch"}
+
+
 def _position(market: str, leg: str) -> dict:
     return {
         "market": market,
@@ -697,6 +709,10 @@ class PredictionPaperLedger:
             # at which a local reservation was written.
             stamp = market.observed_at_ms
             problem = settlement_evidence_error(market)
+            if not problem and market.lifecycle == FINALIZED:
+                # Only a final pays or corrects, so only a final must name its venue's unit. As any final, it still
+                # cancels reservations and blocks new orders on this market.
+                problem = _settlement_unit_error(market)
             # A contradictory open report supersedes older reservations across owners.
             # Preserve its original status on the position for later review.
             gate = UNKNOWN if problem and market.lifecycle == OPEN else market.lifecycle
@@ -743,7 +759,7 @@ class PredictionPaperLedger:
                 "observed_ms": stamp,
             }
             if problem:
-                # Do not treat an inconsistent clock as a repeat of a valid payout.
+                # An inconsistent clock or unit must not look like a repeat of a valid payout.
                 evidence.update(problem=problem, settled_ts_ms=market.settled_ts_ms)
             previous = p.get("evidence")
             if stamp < p["observed_ms"] or previous == evidence:
@@ -756,13 +772,13 @@ class PredictionPaperLedger:
                 p.update(status="unresolved", reason="conflicting_observations")
             elif isinstance(result, SettlementUnresolved):
                 # A contradictory read never replaces another reason the position is unresolved for.
-                kept = problem and p["status"] == "unresolved" and p.get("reason") not in SETTLEMENT_EVIDENCE_ERRORS
+                kept = problem and p["status"] == "unresolved" and p.get("reason") not in _READ_ERRORS
                 p.update(status="unresolved", reason=p.get("reason") if kept else result.reason)
             elif isinstance(result, SettlementPending):
                 # A position that only contradictory reads left unresolved, and that was never settled,
                 # takes this read's ordinary state. The read is strictly newer: an older one returned
                 # above, and a different one at the same time is conflicting.
-                contradicted = p["status"] == "unresolved" and p.get("reason") in SETTLEMENT_EVIDENCE_ERRORS
+                contradicted = p["status"] == "unresolved" and p.get("reason") in _READ_ERRORS
                 if settled_qty or (p["status"] == "unresolved" and not contradicted):
                     p.update(status="unresolved", reason="awaiting_final_correction")
                 else:

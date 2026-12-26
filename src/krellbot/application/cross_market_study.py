@@ -30,7 +30,15 @@ from krellbot.domain.event_contract import FINALIZED, OPEN, SettlementPayout, se
 from krellbot.pack.event_contract import check_event
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.recording_stream import MAX_FRAMES
-from krellbot.predictions.replay import _check_tokens, _fee_identity, _frame, _integer
+from krellbot.predictions.replay import (
+    UNIT_MISMATCH,
+    _check_tokens,
+    _fee_identity,
+    _frame,
+    _integer,
+    own_unit,
+    read_before_open,
+)
 from krellbot.research import experiment_manifest as manifest
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 from krellbot.research.holdout_locks import HoldoutLockRefusal, read_holdout_locks, refusal_message
@@ -245,7 +253,7 @@ def _case(home, item, withheld, locks, seen):
         return _closed(row, "too_late", late_reason)
     if anchor is None:
         return _closed(row, "skipped", skip)
-    first = next(raw for raw, at, _ in early if at == anchor["captured_at_ms"])
+    first, contract = next((raw, market) for raw, at, market in early if at == anchor["captured_at_ms"])
     if identity.provider == "polymarket" and late:
         # The later readings name the bound reading's tokens.
         _check_tokens([first, *(raw for raw, _ in late)], key[1])
@@ -254,6 +262,9 @@ def _case(home, item, withheld, locks, seen):
         _, close, rules = _terms({"provider": key[0], "market_id": key[1], "observations": [raw]}, key)
         if (close, rules) != (anchor["close_ms"], anchor["rules_digest"]):
             raise ValueError("The recorded contract changed after the decision.")
+    if not own_unit(contract):
+        # Refused as the replay refuses it (ADR 1163), even when nothing below replays it (ADR 1158).
+        raise ValueError(UNIT_MISMATCH)
     probe = btc_events.forecast(anchor, item["spot"], decision_ms=decision, as_of_ms=as_of)
     earliest = max(anchor["close_ms"], anchor["cutoff_ms"])
     # The label reads every final after the source time. Only finals after the decision reach a replay.
@@ -350,6 +361,10 @@ def _blocked(identity, timed, later, final, decision, deadline):
     except ValueError:
         # The replay reads one Kalshi fee model across the frames it is given.
         return "mixed_fee_models"
+    if read_before_open(frame.market, frame.book):
+        # The replay would refuse this fill (ADR 1163). Its book comes after the decision, so only the market record
+        # can be this early. Every reason above keeps its place.
+        return "before_open_time"
     return None
 
 
