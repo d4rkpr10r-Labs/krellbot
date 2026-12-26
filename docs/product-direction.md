@@ -44,8 +44,9 @@ Monetization is optional and separate from the free engine:
 
 ## Non-negotiable rules
 
-- Exchange credentials live in the **OS keychain only** (see
+- Exchange credentials live in the **OS keychain** by default (see
   `SECURITY.md`); never plaintext product storage for new stores.
+  Environment variables and a keyfile are a developer override.
 - Never present backtests, fixtures, or rehearsals as **market
   performance**.
 - No returns promises. Packs are tools, **not personalized advice**.
