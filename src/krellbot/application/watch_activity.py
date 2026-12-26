@@ -17,9 +17,17 @@ KIND = "watchlist_unusual_activity"
 # The watchlist's own lock (``watchlist.change_watchlist``). A capture writes a move only while holding it, and a
 # removal deletes the move under it, so no move of a removed watch stays recorded.
 _WATCHLIST_LOCK = "prediction-watchlist"
-# A watchlist save or removal holds that lock for one small file write. A capture waits this long for it.
+# A watchlist save or removal holds that lock for a few small file changes, a removal a moment longer while a reader
+# has a move file open on Windows (``_waiting_out_readers``). A capture waits this long for it.
 _LOCK_TRIES = 50
 _LOCK_PAUSE_S = 0.01
+# Windows refuses to delete or replace a file while another thread or process has it open without delete sharing, as
+# every reader of these files opens them: a delete with ERROR_SHARING_VIOLATION (32), a replace with
+# ERROR_ACCESS_DENIED (5) or 32. A reader holds one for well under a millisecond, so a delete or replace here tries
+# again, 10 ms apart, ten tries in all, then fails as before. No error on another system carries these codes.
+_IN_USE = (5, 32)
+_IN_USE_TRIES = 10
+_IN_USE_PAUSE_S = 0.01
 # Beside each move record ``<identity>.json``, two notes about that move, each ``[time, names]``, with the move's time
 # in seconds, as its alert carries it. ``.events`` names the events its readings named, written with the move under the
 # watchlist lock. ``.sends`` names the destinations it reached, a chat destination from the moment its send starts,
@@ -35,6 +43,19 @@ def _identity(provider: str, market_id: str) -> str:
 
 def _path(home: Path, provider: str, market_id: str, suffix: str = ".json") -> Path:
     return Path(home) / "run" / "watch-activity" / f"{_identity(provider, market_id)}{suffix}"
+
+
+def _waiting_out_readers(change, *args, **kwargs) -> None:
+    """``change(*args, **kwargs)``, a delete or a replace, tried again for a moment while Windows refuses it because a
+    reader has the file open (``_IN_USE``). Raises the last refusal once the tries run out, as one refusal did."""
+    for attempt in range(1, _IN_USE_TRIES + 1):
+        try:
+            change(*args, **kwargs)
+            return
+        except PermissionError as exc:
+            if attempt == _IN_USE_TRIES or getattr(exc, "winerror", None) not in _IN_USE:
+                raise
+        time.sleep(_IN_USE_PAUSE_S)
 
 
 def _midpoint(provider: str, market_id: str, book: dict) -> Decimal:
@@ -69,7 +90,7 @@ def record_watch_activity(home: Path, provider: str, market_id: str, prior_book:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and json.loads(path.read_bytes())[2] >= stamp:
             return False
-        atomic_write(path, json.dumps([provider, market_id, stamp]).encode())
+        _waiting_out_readers(atomic_write, path, json.dumps([provider, market_id, stamp]).encode())
         return True
     except (OSError, ValueError, ArithmeticError, TypeError, KeyError, IndexError):
         return False
@@ -141,9 +162,10 @@ def record_capture(home: Path, provider: str, market_id: str, now_ms: int) -> bo
 
 def discard(home: Path, provider: str, market_id: str) -> None:
     """Forget the market's recorded move and the notes beside it. The caller holds the watchlist lock and is removing
-    the watch. The move goes first, so no note is deleted while its move is still recorded."""
+    the watch. The move goes first, so no note is deleted while its move is still recorded. A file a reader still holds
+    open once the tries run out stops the removal there, with the error Windows gave."""
     for suffix in (".json", _EVENTS, _SENDS):
-        _path(home, provider, market_id, suffix).unlink(missing_ok=True)
+        _waiting_out_readers(_path(home, provider, market_id, suffix).unlink, missing_ok=True)
 
 
 def deliverable(home: Path, provider: object, market_id: object, first_ts: int) -> bool:
@@ -161,7 +183,8 @@ def deliverable(home: Path, provider: object, market_id: object, first_ts: int) 
 
 def _note(home: Path, provider: str, market_id: str, suffix: str, first_ts: int, names) -> None:
     """Write a note beside the move at ``first_ts``. Raises OSError when it cannot be written."""
-    atomic_write(_path(home, provider, market_id, suffix), json.dumps([first_ts, sorted(names)]).encode())
+    note = json.dumps([first_ts, sorted(names)]).encode()
+    _waiting_out_readers(atomic_write, _path(home, provider, market_id, suffix), note)
 
 
 def _noted(home: Path, provider: object, market_id: object, suffix: str, first_ts: int, *, missing):
