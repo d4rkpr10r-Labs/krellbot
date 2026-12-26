@@ -11,6 +11,7 @@ from krellbot.application.experiment_verifier import ExperimentRefused
 from krellbot.application.forecast_scores import frozen_scores
 from krellbot.application.forecast_split import FrozenSplit
 from krellbot.application.forecasts import ForecastRegistry
+from krellbot.research.holdout_locks import HoldoutLockKey, record_holdout_lock
 from tests.test_btc_events import DECISION, NOW, frame
 from tests.test_cross_market_study import case, final, tape
 from tests.test_forecast_registry import declared
@@ -35,10 +36,23 @@ CHAIN = [
 ]
 
 
-def named(event, market="KXBTC-SIBLING"):
+def named(event, market="KXBTC-SIBLING", **terms):
     """Another contract whose every reading names ``event``."""
     rows = (frame(NOW, event_ticker=event), frame(NOW + 1000, event_ticker=event))
-    return case(recording=tape(*rows, final(frame(NOW + 2000, event_ticker=event))), market=market)
+    return case(recording=tape(*rows, final(frame(NOW + 2000, event_ticker=event))), market=market, **terms)
+
+
+def lock(home, pack_id):
+    """A holdout lock on the spot window every case reads."""
+    record_holdout_lock(
+        home,
+        HoldoutLockKey(pack_id, "kraken", "BTCUSD", "1h"),
+        holdout_from_ms=NOW - 10,
+        holdout_to_ms=NOW + 1000,
+        locked_at="2026-12-13T00:00:00Z",
+        job_id="x",
+        run_id=None,
+    )
 
 
 def judged(row):
@@ -52,17 +66,32 @@ def closed(row):
 
 def test_a_sibling_strike_of_a_withheld_event_is_blocked_exactly_as_the_withheld_contract(tmp_path, fixture):
     _, clock, client, _ = fixture
+    # Siblings that a reading showing the result would make too late, that `bind` would skip, or that a holdout lock
+    # would block, as a home without the split shows.
+    shown = named("TEST", market="KXBTC-SHOWN")
+    shown["recording"]["observations"][0]["market"]["result"] = "yes"
+    locked = named("TEST", market="KXBTC-LOCKED")
+    locked["pack"]["id"] = "locked-pack"
+    siblings = [named("TEST"), shown, named("TEST", market="KXBTC-UNBOUND", reference="unknown"), locked]
+    lock(tmp_path / "plain", "locked-pack")
+    assert [(row["effect"], row["reason"]) for row in study(tmp_path / "plain", siblings)["decisions"]] == [
+        ("helped", None),
+        ("too_late", "outcome_known"),
+        ("skipped", "unknown_reference"),
+        ("blocked", "holdout_overlap"),
+    ]
     locked_registry(tmp_path, client, clock)
+    lock(tmp_path, "locked-pack")
     before = (tmp_path / "ops.sqlite").read_bytes()
-    withheld, sibling, other = study(tmp_path, [case(market="TEST"), named("TEST"), case(market="TRAIN")])["decisions"]
-    assert (sibling["effect"], sibling["reason"], sibling["outcome"], sibling["target_yes"]) == (
+    withheld, *rows, other = study(tmp_path, [case(market="TEST"), *siblings, case(market="TRAIN")])["decisions"]
+    assert (withheld["effect"], withheld["reason"], withheld["outcome"], withheld["target_yes"]) == (
         "blocked",
         "forecast_withheld",
         None,
         None,
     )
     # Neither the code, the row nor the order of the checks tells a sibling from the contract the list withholds.
-    assert closed(sibling) == closed(withheld)
+    assert [closed(row) for row in rows] == [closed(withheld)] * len(siblings)
     assert judged(other)
     assert (tmp_path / "ops.sqlite").read_bytes() == before
     assert frozen_scores(tmp_path)["state"] == "locked"
@@ -182,25 +211,33 @@ def test_a_study_outside_every_withheld_family_keeps_its_bytes(tmp_path, fixture
     assert study_transfer.export(tmp_path, cases) == study_transfer.export(tmp_path / "fresh", cases)
 
 
-def test_a_split_sealed_while_a_study_reads_the_home_still_withholds_the_family(tmp_path, fixture, monkeypatch):
+@pytest.mark.parametrize("between", ["sealed", "revealed"])
+def test_one_state_of_the_split_decides_when_it_changes_between_the_two_reads(tmp_path, fixture, monkeypatch, between):
     _, clock, client, _ = fixture
     registry = ForecastRegistry(tmp_path, clock_ms=clock)
     resolve(registry, client, clock, "TRAIN")
     cutoff = clock.ms
     resolve(registry, client, clock, "TEST")
+    if between == "revealed":
+        digest = FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)["sha256"]
     read = ForecastRegistry.rows
     calls = []
 
-    def rows_then_lock(self):
+    def rows_then_change(self):
         listed = read(self)
-        FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
+        if between == "sealed":
+            FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
+        else:
+            FrozenSplit(tmp_path).reveal(digest)
         calls.append("rows")
         return listed
 
     holdout = watch_recording._holdout
-    monkeypatch.setattr(ForecastRegistry, "rows", rows_then_lock)
-    monkeypatch.setattr(watch_recording, "_holdout", lambda home: calls.append("families") or holdout(home))
+    monkeypatch.setattr(ForecastRegistry, "rows", rows_then_change)
+    monkeypatch.setattr(watch_recording, "_holdout", lambda home: calls.append("holdout") or holdout(home))
     rows = study(tmp_path, [case(market="TEST"), named("TEST"), case(market="TRAIN")])["decisions"]
-    assert [row["effect"] for row in rows] == ["blocked", "blocked", "helped"]
-    # One read of each per study, the families after the masked list.
-    assert calls == ["rows", "families"]
+    # The holdout read alone decides: sealed, the whole family is withheld; revealed, nothing is.
+    expected = ["blocked", "blocked", "helped"] if between == "sealed" else ["helped"] * 3
+    assert [row["effect"] for row in rows] == expected
+    # One read of each per study, the holdout after the masked list.
+    assert calls == ["rows", "holdout"]

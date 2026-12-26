@@ -2,10 +2,11 @@
 
 Only `joint_paper` and `study_transfer` call it, never a run or command, and nothing it returns is a claim about
 market performance. The home is read for three things only, each once per study: the forecast registry's
-masked list and then the sealed holdout's event families, to see which contracts the frozen split withholds
-(ADR 0820), and the spot holdout locks. Nothing is written to it. Each alternative runs main's exact
-prediction replay (`experiment_verifier.record`) in its own temporary ledger. Every Decimal step runs in the
-scorer's fixed context, so the caller's context cannot change a result.
+masked list, which refuses the study when the registry cannot be read, then the sealed holdout, which alone
+decides which contracts and event families the frozen split withholds (ADR 0820), and the spot holdout
+locks. Nothing is written to it. Each alternative runs main's exact prediction replay
+(`experiment_verifier.record`) in its own temporary ledger. Every Decimal step runs in the scorer's fixed
+context, so the caller's context cannot change a result.
 
 Malformed input raises ValueError. A refusal raises `ExperimentRefused`, a kind of ValueError.
 """
@@ -96,15 +97,16 @@ def study(home, cases):
 
 
 def _withheld(home):
-    """Contracts the frozen split withholds, then the sealed holdout's families, or None for the families.
+    """What the sealed holdout withholds, read once as watch export reads it (ADR 0910), or None when nothing is.
 
-    The masked list shows a withheld forecast's declaration only. The families are read after it, as watch export
-    reads them (ADR 0910), so a split sealed or a forecast declared between the two reads only withholds more.
+    The masked list is read first only so that a forecast registry that cannot be read refuses the study whatever
+    the split's state: the holdout read skips the records when nothing is sealed or the split is revealed. What is
+    withheld comes from the holdout read alone, one state of the split, even when it is sealed, revealed or added to
+    between the two reads.
     """
     try:
-        rows = ForecastRegistry(home).rows()
-        markets = {(row["provider"], row["market_id"]) for row in rows if row["outcome"] == "withheld"}
-        return markets, watch_recording._holdout(home)
+        ForecastRegistry(home).rows()
+        return watch_recording._holdout(home)
     except (
         ValueError,
         TypeError,
@@ -119,13 +121,10 @@ def _withheld(home):
 
 
 def _withholds(withheld, key, events):
-    """The split withholds this contract, or one of ``events`` its readings name joins a withheld family."""
-    markets, families = withheld
-    if key in markets:
-        return True
-    if families is None:
+    """The sealed holdout withholds this contract, or one of ``events`` its readings name joins a withheld family."""
+    if withheld is None:
         return False
-    held, groups, root = families
+    held, groups, root = withheld
     return key in held or any(root(f"{key[0]}:{event}") in groups for event in events)
 
 

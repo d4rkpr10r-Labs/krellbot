@@ -10,11 +10,12 @@ library as its own bytes, and each file has its own limit. A cases file's object
 before it is parsed. Parsing the body, the study and rendering the answer all happen in the worker thread.
 A refusal carries fixed words only.
 
-Nothing is written to the home: a study reads only the forecast registry's masked list and the holdout
-locks, and each replay runs in a temporary ledger outside the home. Nothing is saved, armed or deployed,
-and a study file holds digests of the inputs, never the inputs. A study cannot be interrupted: once its
-thread starts it runs to the end, even after its client leaves or the workstation starts to stop, and only
-then gives back the place. A verified study is research evidence on recorded data, never market performance.
+Nothing is written to the home: a study reads only the forecast registry's masked list, the sealed holdout
+with its family links and the holdout locks, and each replay runs in a temporary ledger outside the home.
+Nothing is saved, armed or deployed, and a study file holds digests of the inputs, never the inputs. A study
+cannot be interrupted: once its thread starts it runs to the end, even after its client leaves or the
+workstation starts to stop, and only then gives back the place. A verified study is research evidence on
+recorded data, never market performance.
 """
 
 from __future__ import annotations
