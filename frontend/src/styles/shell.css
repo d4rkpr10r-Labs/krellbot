@@ -330,7 +330,16 @@
   padding: 0 var(--space-page-x, 22px);
 }
 
-.kbot-shell__main:is([data-page="workstation"], [data-page="strategies"], [data-page="packs"]) {
+/* Calm views share one content column (docs/design-system.md, Width).
+   Research, Studio, Operations and Deploy may use the full width. */
+.kbot-shell__main:is(
+    [data-page="home"],
+    [data-page="workstation"],
+    [data-page="strategies"],
+    [data-page="packs"],
+    [data-page="settings"],
+    [data-page="krell"]
+  ) {
   width: min(100%, calc(var(--page-column-max) + 2 * var(--space-page-x)));
   margin-inline: auto;
 }
@@ -402,32 +411,7 @@
   margin-top: var(--space-stack, 12px);
 }
 
-.kbot-shell__pagehead {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin: 0;
-}
-
-.kbot-shell__pagehead-copy {
-  min-width: 0;
-}
-
-.kbot-shell__heading {
-  font-size: clamp(var(--font-size-xl), 2.6vw, var(--font-size-2xl));
-  letter-spacing: -0.55px;
-  font-weight: 700;
-  margin: 0;
-}
-
-.kbot-shell__pagehead .kbot-shell__pagesub {
-  margin: var(--space-2) 0 0;
-  color: var(--muted);
-  font-size: var(--font-size-md);
-  max-width: 66ch;
-}
+/* The page header is components/page/PageHeader (PageHeader.signal.css). */
 
 /* Strategies' Library toggle is a pill beside the page, not a full-width bar. */
 .kbot-shell__library-toggle {
@@ -976,12 +960,6 @@
   align-content: start;
 }
 
-.kbot-ops__head {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-}
-
 .kbot-ops__title {
   font-size: var(--font-size-lg);
   margin: 0;
@@ -1149,26 +1127,6 @@
 
 /* ============ laptop layout ============ */
 
-/* Let the seven tabs give up padding before wrapping the utilities. With
- * flex-basis:auto, wider system text can move Search to the next line
- * until Manrope arrives. Retain wrapping for warnings and venue grants. */
-@media (min-width: 1260px) {
-  .kbot-shell__brandbar .kbot-shell__nav-root {
-    flex-basis: 456px;
-  }
-
-  .kbot-shell__nav-root .kbot-nav__primary {
-    width: 100%;
-    --tab-padding-limit: var(--space-3);
-  }
-
-  /* The wider fallback labels and gaps use up to 438px. Share spare
-   * width between the two sides of each tab, up to the usual padding. */
-  .kbot-shell__nav-root .kbot-nav__primary > button {
-    padding-inline: clamp(2px, (100% - 438px) / 14, var(--tab-padding-limit));
-  }
-}
-
 /*
  * 641–1439px: the brand, every tab, More and the utilities share one row
  * from 1280px up, with room left for text metrics and a desktop scrollbar.
@@ -1187,10 +1145,6 @@
 
   .kbot-shell__palette-keys {
     display: none;
-  }
-
-  .kbot-shell__nav-root .kbot-nav__primary {
-    --tab-padding-limit: 9px;
   }
 }
 

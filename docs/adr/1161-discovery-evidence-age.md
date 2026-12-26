@@ -1,34 +1,43 @@
-# 1161. Age discovery matches with their market and book
+# 1161 · Age discovery trials by the limit and times the feed states
 
 ## Context
 
-D-07 checks both observation times on the server. A fresh book can arrive
-with older market terms. While the feed stays open, the browser could still
-offer a trial after the terms expired. Rows without depth could keep their
-match labels until close. D-01 also searched Polymarket condition IDs across
-pages while omitting them from the current page preview.
+The trial route refuses evidence once the latest capture, its market record
+or its book is over 60 seconds old, or once the contract closes. The page
+aged only the book, against a 60-second constant of its own. A fresh book
+with an older market record kept **Try on paper** on after the server
+would refuse it. Rows with a match but no book never aged. The page's timer
+started after the first paint and read only the wall clock: a slow answer
+or a late effect left an expired trial on, a clock set back turned one on
+again, and a click between ticks could send it.
 
 ## Options
 
-Poll the server for each visible match, or include the market observation
-time in each local snapshot and age it alongside the book.
+Asking the server about each row adds requests for an answer the feed
+already holds. A single expiry time per row hides which read aged, so the
+page could not say why. Sending each market record's time and the limit
+lets the page age rows the way the server does and name the cause.
 
 ## Decision
 
-Add the market observation time to the version 1 feed. Use elapsed time
-since the read to age the oldest relevant evidence. Warn when evidence
-exceeds 60 seconds or the contract closes and disable expired trials.
-Older responses retain their available capture and book timestamps.
-Use the existing Polymarket condition ID in the browser preview too.
+Feed and scan answers add `max_age_ms`, the engine's `MAX_AGE_MS`, and each
+row's `market_observed_ms`. The page turns a row off once its older read is
+over that limit, or at the close, and says which. It counts from when the
+read was sent, as the larger of wall and steady time, never decreasing. It
+reads that clock on every render, ticks from a layout effect, and checks
+again on a click and when a hidden tab is shown. A running trial keeps
+its button until the server answers, and its row shows the expiry after
+that. An answer without `max_age_ms`, from an older engine, uses 60
+seconds counted from when it is shown, as before. The trial route is
+unchanged and still decides.
 
 ## Consequences
 
-A snapshot can expire before its newest quote. Reading again stays
-explicit. The server checks current evidence and holdouts on submission.
-No recording digest, paper model or provider request changes.
+A slow scan, sleep or a clock set forward can turn a trial off early.
+Reading again offers one on fresh evidence; nothing else turns it back
+on. No recording, digest, trial rule or provider request changes.
 
 ## Reversal
 
-A versioned feed can replace the timestamps with an explicit expiry if
-the server enforces the same checks and older readers can still age their
-snapshots. Preview and cross-page search should keep the same ID fields.
+Remove the two fields and the page's use of them. The trial route needs no
+change either way.

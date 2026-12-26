@@ -1,0 +1,7 @@
+/* KRELL-SIGNAL-20261010: the round-trip CSV button (ADR 0808). In the
+   trades-and-risk grid it is sized to its words, as the research card's
+   other buttons are; the research phone rule makes it full width. */
+
+.kbot-research__trade-export {
+  justify-self: start;
+}
