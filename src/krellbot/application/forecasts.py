@@ -17,10 +17,11 @@ from krellbot.domain.event_contract import (
     DETERMINED,
     DISPUTED,
     FINALIZED,
+    KALSHI,
     OPEN,
+    POLYMARKET,
     PRODUCTION,
     SettlementPayout,
-    settlement_evidence_error,
     settlement_payout,
 )
 from krellbot.predictions.comparison import _digest
@@ -213,18 +214,17 @@ def _events(old, market):
 
 
 def _contradicts(old, market):
-    """A reading stamped after the recorded outcome's that the outcome cannot stand beside (ADR 1204).
+    """A reading stamped after a settled outcome's that the result cannot stand beside (ADR 1204).
 
-    It shows the market trading again, names another event, or dates its settlement after itself beyond the clock
-    tolerance (ADR 0914). A moved close alone is not one: a close at or before the proof already makes the forecast
-    late, so a different outcome. A field the outcome was stored without is not compared.
+    It shows the market trading again or names another event. A moved close alone is not one: a close at or before
+    the proof already makes the forecast late, so another outcome. Nor is a settlement dated after the reading, which
+    ADR 0914 reads as the clocks disagreeing. Late, void and unresolved outcomes have no target to contradict. An
+    outcome stored without its time is not compared, nor one stored without its event on the event.
     """
     at, event = old.get("outcome_ms"), old.get("event_ticker")
-    if type(at) is not int or market.observed_at_ms <= at:
+    if old.get("outcome") != "settled" or type(at) is not int or market.observed_at_ms <= at:
         return False
-    if isinstance(event, str) and market.event_ticker != event:
-        return True
-    return market.lifecycle == OPEN or settlement_evidence_error(market) is not None
+    return market.lifecycle == OPEN or (isinstance(event, str) and market.event_ticker != event)
 
 
 def _proven(declared, horizon, evidence, market):
@@ -463,9 +463,7 @@ class ForecastRegistry:
                 same = _same(pairs.get(key, first), native_ids)
                 # Every reading keeps its event, even after the outcome is recorded.
                 kept = {**old, "events": _events(old, market)}
-                # A final dated before its own settlement contradicts itself (ADR 0914), so it gives no outcome.
-                ahead = old["outcome"] == "pending" and settlement_evidence_error(market) is not None
-                if status == "pending" or market.observed_at_ms < declared or not same or ahead:
+                if status == "pending" or market.observed_at_ms < declared or not same:
                     # Evidence stops accumulating once an outcome is recorded. A
                     # reading stamped before registration never sets the outcome,
                     # and one of another pair adds only what can stop scoring.
@@ -487,8 +485,11 @@ class ForecastRegistry:
                             new = kept
                         else:
                             new.update(outcome="disputed", target_yes=None)
-                if new["outcome"] == old["outcome"] != "pending" and same and _contradicts(old, market):
-                    # The outcome stood, yet this reading contradicts it. Only the outcome and its target change: the
+                # Only a reading known to be of the record's own listing can contradict it: any Kalshi reading, or one
+                # of the pair a Polymarket forecast keeps. A Polymarket outcome recorded without a pair has none.
+                own = key in pairs if market.id.provider == POLYMARKET else market.id.provider == KALSHI
+                if new["outcome"] == old["outcome"] and same and own and _contradicts(old, market):
+                    # The result stood, yet this reading contradicts it. Only the outcome and its target change: the
                     # record keeps the first outcome's time, close, event and evidence.
                     new = {**new, "outcome": "disputed", "target_yes": None}
                 if new == old:

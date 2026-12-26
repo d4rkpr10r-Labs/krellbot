@@ -113,8 +113,19 @@ _RC_UPGRADE = 17
 MCP_PROTOCOL_VERSION = "2025-11-25"
 MCP_SERVER_NAME = "krellbot"
 MCP_CLIENT_NAME = "krellbot-frozen-smoke"
-# The MCP-only reads of the workstation's own evidence, which docs/mcp.md lists after the other read tools.
-MCP_WORKSTATION_TOOLS = ("watchlist", "forecasts", "experiment", "paper_risk", "why_different")
+# The MCP-only reads of the workstation's own evidence, then its drafts (read tools too, which change nothing),
+# which docs/mcp.md lists after the other read tools.
+MCP_WORKSTATION_TOOLS = (
+    "watchlist",
+    "forecasts",
+    "experiment",
+    "paper_risk",
+    "why_different",
+    "draft_watchlist",
+    "draft_forecast",
+    "draft_experiment",
+    "draft_paper_risk",
+)
 # Every tool in the docs/mcp.md tools table, in its order.
 # tests/test_frozen_build_collects_mcp.py keeps the two in step.
 MCP_DOCUMENTED_TOOLS = (

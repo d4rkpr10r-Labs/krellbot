@@ -441,9 +441,6 @@ function Declarations({ rows, split, busy, check }: {
   if (!rows.length) return <p className="market-note">No forecasts declared yet.</p>;
   return <ul className="market-list">{[...contracts.values()].map(group => {
     const [first] = group;
-    // Before the lock only. A later reading can contradict a settled result, so a settled contract can be read again.
-    const action = split.state !== "unlocked" ? "" : group.some(row => row.outcome === "pending") ? "Check"
-      : group.some(row => row.outcome === "settled") ? "Recheck" : "";
     return <li className="market-watch-row" key={identity({ provider: first.provider, market_id: first.market_id })}>
       <div>
         <div>{PROVIDERS[first.provider]} · {first.market_id}</div>
@@ -456,7 +453,8 @@ function Declarations({ rows, split, busy, check }: {
           <DeclaredWith row={row} />
         </div>)}
       </div>
-      {action && <button type="button" disabled={busy} onClick={() => check(first)}>{action} outcome for {first.market_id}</button>}
+      {split.state === "unlocked" && group.some(row => row.outcome === "pending") &&
+        <button type="button" disabled={busy} onClick={() => check(first)}>Check outcome for {first.market_id}</button>}
     </li>;
   })}</ul>;
 }
@@ -775,7 +773,9 @@ function Evaluation() {
         <h3 id={id + "-check"}>2 · Check outcomes</h3>
         {split.state === "unlocked"
           ? <p>Check outcome reads the named contract from its provider. It never takes a typed result. A forecast scores
-            only if a reading showed its market still open after you declared it. Check pending outcomes before you lock.</p>
+            only if a reading showed its market still open after you declared it. A check reads every horizon of the
+            contract. A reading that contradicts a settled result marks it Disputed, and it is never scored. Check
+            pending outcomes before you lock.</p>
           : <p>The split is frozen. Later outcome checks do not change it.</p>}
       </section>
 

@@ -2,7 +2,7 @@
 
 The one place a front door should build its core, so both offer the same
 tools: the five built-in verbs, the read tools, ``compare``, the paper
-change tools and the workstation reads (offered to MCP clients only). The
+change tools and the workstation reads and drafts (offered to MCP clients only). The
 stdio MCP server (:mod:`krellbot.mcp.stdio`) and Krell's
 front door in the engine (:func:`krellbot.agent.krell_loop.build_krell_core`)
 both build their core here. Each ``register_*`` call is idempotent
@@ -34,7 +34,7 @@ def build_agent_core(
     fetch: Callable[..., Any] | None = None,
     confirm: ConfirmLedger | None = None,
 ) -> AgentToolCore:
-    """Return a core bound to ``home`` with the read, research, change and workstation read tools registered."""
+    """Return a core bound to ``home`` with the read, research, change and workstation tools registered."""
     core = AgentToolCore(Path(home), clock=clock, fetch=fetch, confirm=confirm)
     register_read_tools(core)
     register_research_tools(core)
