@@ -4,14 +4,14 @@ Only the Markets joint paper routes (`api/joint.py`) call it, never a run or com
 study's `spot` alternative, its prior and the BTC probe averaged with equal weight, and
 its paper execution is that alternative's: main's exact prediction replay in its own
 temporary ledger, filled only from fresh depth strictly after the decision. Every clock,
-skip, block and refusal is the study's, so withheld forecasts and holdout locks hold here
-too. Nothing is written to the home: it is read once for the forecast registry's masked
-list and once for the holdout locks. The receipt carries the study's label for a
-decision the study does not judge, such as `too_late` with `outcome_known`, whose paper
-execution can still show a fill and a payout. It never says whether the blend helped or
-failed: one decision is not a score. A receipt is simulated research evidence about
-recorded data, never market performance, and a receipt from elsewhere grants no trust:
-compare it only with a local rerun (`verify`).
+skip, block and refusal is the study's, so withheld forecasts, their event families and
+holdout locks hold here too. Nothing is written to the home: it is read once each for the
+forecast registry's masked list, the sealed holdout with its family links and the holdout
+locks. The receipt carries the study's label for a decision the study does not judge, such
+as `too_late` with `outcome_known`, whose paper execution can still show a fill and a
+payout. It never says whether the blend helped or failed: one decision is not a score. A
+receipt is simulated research evidence about recorded data, never market performance, and
+a receipt from elsewhere grants no trust: compare it only with a local rerun (`verify`).
 """
 
 from __future__ import annotations
@@ -29,7 +29,8 @@ def replay(home, pack, inputs):
 
     Raises ValueError for a pack that does not lint, malformed inputs, or a recorded contract whose terms
     digest is not the pack's ``rules_digest``. `ExperimentRefused`, a kind of ValueError, refuses the
-    replay when the home's forecast records or holdout locks cannot be read.
+    replay when the home's forecast records, a sealed holdout's family links or the holdout locks
+    cannot be read.
     """
     if check_joint(pack):
         raise ValueError("Choose a joint pack that passes lint.")

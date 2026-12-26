@@ -1,11 +1,12 @@
 """Compare a spot-informed BTC forecast, the market midpoint and the same forecast without spot input (ADR 1302).
 
 Only `joint_paper` and `study_transfer` call it, never a run or command, and nothing it returns is a claim about
-market performance. The home is read for two things only, each once per study: the forecast registry's
-masked list, to see which contracts the frozen split withholds, and the spot holdout locks. Nothing is
-written to it. Each alternative runs main's exact prediction replay (`experiment_verifier.record`) in
-its own temporary ledger. Every Decimal step runs in the scorer's fixed context, so the caller's context
-cannot change a result.
+market performance. The home is read for three things only, each once per study: the forecast registry's
+masked list, which refuses the study when the registry cannot be read, then the sealed holdout, which alone
+decides which contracts and event families the frozen split withholds (ADR 0820), and the spot holdout
+locks. Nothing is written to it. Each alternative runs main's exact prediction replay
+(`experiment_verifier.record`) in its own temporary ledger. Every Decimal step runs in the scorer's fixed
+context, so the caller's context cannot change a result.
 
 Malformed input raises ValueError. A refusal raises `ExperimentRefused`, a kind of ValueError.
 """
@@ -19,7 +20,7 @@ from collections import Counter
 from decimal import Decimal, localcontext
 from pathlib import Path
 
-from krellbot.application import btc_events
+from krellbot.application import btc_events, watch_recording
 from krellbot.application.capture import _terms
 from krellbot.application.experiment_verifier import ExperimentRefused, record
 from krellbot.application.forecast_scores import _CONTEXT, sample_baseline, score
@@ -70,7 +71,7 @@ def study(home, cases):
     """One decision per contract, each with three isolated alternatives on identical evidence.
 
     Raises ValueError for malformed input, never a partial report. `ExperimentRefused` refuses the
-    whole study when the registry or the holdout locks cannot be read.
+    whole study when the registry, a sealed holdout's family links or the holdout locks cannot be read.
     """
     if not isinstance(cases, list) or not 1 <= len(cases) <= MAX_CASES:
         raise ValueError(f"Supply 1 to {MAX_CASES} BTC study cases.")
@@ -96,12 +97,35 @@ def study(home, cases):
 
 
 def _withheld(home):
-    """Contracts the frozen split withholds. The masked list shows a withheld forecast's declaration only."""
+    """What the sealed holdout withholds, read once as watch export reads it (ADR 0910), or None when nothing is.
+
+    The masked list is read first only so that a forecast registry that cannot be read refuses the study whatever
+    the split's state: the holdout read skips the records when nothing is sealed or the split is revealed. What is
+    withheld comes from the holdout read alone, one state of the split, even when it is sealed, revealed or added to
+    between the two reads.
+    """
     try:
-        rows = ForecastRegistry(home).rows()
-        return {(row["provider"], row["market_id"]) for row in rows if row["outcome"] == "withheld"}
-    except (ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error, OSError):
+        ForecastRegistry(home).rows()
+        return watch_recording._holdout(home)
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RecursionError,
+        sqlite3.Error,
+        OSError,
+        watch_recording.Refused,
+    ):
         raise ExperimentRefused(REGISTRY_UNAVAILABLE, _REGISTRY_MESSAGE) from None
+
+
+def _withholds(withheld, key, events):
+    """The sealed holdout withholds this contract, or one of ``events`` its readings name joins a withheld family."""
+    if withheld is None:
+        return False
+    held, groups, root = withheld
+    return key in held or any(root(f"{key[0]}:{event}") in groups for event in events)
 
 
 def _locks(home):
@@ -244,7 +268,10 @@ def _case(home, item, withheld, locks, seen):
     # Every input is well formed. Blocks and skips from here on.
     prior = pack["forecast"]["probability_yes"]
     row = _row(key, item, decision, as_of)
-    if key in withheld:
+    # Every reading counts, whenever it was captured, so a contract that left a withheld event or joined one stays
+    # withheld, as in watch export.
+    events = {market.event_ticker for _, _, market in early} | {frame.market.event_ticker for _, frame in late}
+    if _withholds(withheld, key, events):
         return _closed(row, "blocked", "forecast_withheld")
     if _holdout_overlap(locks, pack, mapping, candles, decision):
         return _closed(row, "blocked", "holdout_overlap")
