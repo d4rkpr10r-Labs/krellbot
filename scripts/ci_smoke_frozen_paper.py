@@ -113,6 +113,8 @@ _RC_UPGRADE = 17
 MCP_PROTOCOL_VERSION = "2025-11-25"
 MCP_SERVER_NAME = "krellbot"
 MCP_CLIENT_NAME = "krellbot-frozen-smoke"
+# The MCP-only reads of the workstation's own evidence, which docs/mcp.md lists after the other read tools.
+MCP_WORKSTATION_TOOLS = ("watchlist", "forecasts", "experiment", "paper_risk", "why_different")
 # Every tool in the docs/mcp.md tools table, in its order.
 # tests/test_frozen_build_collects_mcp.py keeps the two in step.
 MCP_DOCUMENTED_TOOLS = (
@@ -129,6 +131,7 @@ MCP_DOCUMENTED_TOOLS = (
     "catalogue",
     "explain_bar",
     "tour_step",
+    *MCP_WORKSTATION_TOOLS,
     "draft",
     "validate",
     "backtest",
@@ -933,9 +936,11 @@ def _phase_mcp(ctx: _Context) -> None:
         env=ctx.child_env(),
         log_path=ctx.log_path,
     )
+    reads = [tool for tool in result.tools if tool in MCP_WORKSTATION_TOOLS]
     print(
         f"ok: mcp -> {result.server_name} {result.server_version} answered initialize "
-        f"(protocol {result.protocol_version}) and listed {len(result.tools)} tools over stdio"
+        f"(protocol {result.protocol_version}) and listed {len(result.tools) - len(reads)} tools and the "
+        f"{len(reads)} workstation reads over stdio"
     )
 
 

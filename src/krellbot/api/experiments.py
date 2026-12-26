@@ -5,7 +5,7 @@ one flat JSON object of text fields. The body's size is bounded while it arrives
 and each field's size before that field is parsed. A spot experiment's data can be the CSV Research saves instead
 of JSON (ADR 0716). One command runs at a time, in a worker thread, and keeps its place until the thread ends,
 whatever happens to its request. Answers use fixed words, never exception text or anything that was sent, and are
-never cached.
+never cached. Files are read and refusals worded by `experiment_answers`, which the MCP `experiment` read also uses.
 
 Nothing is written to the home. Export records as `record` does: only a spot pack meets the home's holdout lock, and
 only under the locked pack's id. A copy under another id and every event pack are not checked. Inspect runs nothing.
@@ -24,7 +24,12 @@ from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
 from krellbot.api.predictions import _until_set
+from krellbot.application import experiment_answers as answers
 from krellbot.application import experiment_transfer as transfer
+from krellbot.application.experiment_answers import REFUSED_INPUT as _REFUSED_INPUT
+from krellbot.application.experiment_answers import no_number as _no_number
+from krellbot.application.experiment_answers import public as _public
+from krellbot.application.experiment_answers import refusal as _refusal
 from krellbot.application.experiment_verifier import ExperimentRefused, csv_attachment, record, verify
 from krellbot.pack.formats import pack_format
 from krellbot.research import experiment_manifest as manifest
@@ -34,12 +39,9 @@ _NO_STORE = {"Cache-Control": "no-store"}
 # An upload that sends nothing for this long gives back its place.
 _UPLOAD_IDLE_SECONDS = 60
 _SETTINGS = ("starting_cash", "fee_bps", "slippage_bps", "slippage_mult")
-# Each field's limit in UTF-8 bytes, checked before the field is parsed. A draft keeps its reader's own limit. A
-# pack's canonical form holds at most 256 KiB, and its file may be indented.
+# Each field's limit in UTF-8 bytes, checked before the field is parsed: a file's as the MCP read checks it.
 _LIMITS = {
-    "document": manifest.MAX_BYTES,
-    "pack": 1024 * 1024,
-    "data": manifest.MAX_BYTES,
+    **answers.FILE_LIMITS,
     "source": 64,
     **dict.fromkeys(_SETTINGS, 64),
 }
@@ -54,9 +56,6 @@ _OTHER_PACK = {
     "spot": ("event_contract", "This is a prediction pack, not a spot pack."),
     "event": ("spot", "This is a spot pack, not a prediction pack."),
 }
-# A Research CSV starts with its first column's name, which no JSON text can. A byte order mark before it still
-# makes it a CSV, so the CSV's own check refuses it in its own words.
-_CSV_STARTS = ("ts_ms", "\ufeffts_ms")
 _SHAPES = {
     "export": tuple(_EXPORTS.values()),
     "inspect": (frozenset({"document"}),),
@@ -76,53 +75,15 @@ _REHEARSAL_COSTS = {
 }
 
 _INVALID_REQUEST = (400, "invalid_request", "Send one JSON object of text fields, without query parameters.")
-_TOO_LARGE = (413, "too_large", "Each experiment file can hold at most 24 MiB, and a pack at most 1 MiB.")
+_TOO_LARGE = (413, "too_large", answers.TOO_LARGE)
 _BUSY = (409, "experiment_busy", "Another experiment command is still running. Try again when it ends.")
 _UPLOAD_STOPPED = "The upload stopped before it finished. Try again."
 _STOPPING = (503, "workstation_stopping", "The workstation is stopping. Start it again, then try again.")
 _FAILED = (500, "experiment_failed", "The experiment command could not finish. Try again.")
-_INVALID_FILE = (400, "invalid_file", "The pack and the data must each be one JSON file.")
+_INVALID_FILE = (400, "invalid_file", answers.INVALID_FILE)
 _EXPORT_INVALID = "Krellbot could not record this experiment. Check the files and the settings."
-_DRAFT_INVALID = "Invalid experiment draft."
-_VERIFY_INVALID = "Krellbot could not check this draft with these files."
-# Only these words from the libraries may leave: each is fixed text that names no input.
-_PUBLIC_MESSAGES = frozenset(
-    {
-        # experiment_transfer
-        "Invalid experiment draft bytes.",
-        "Invalid experiment draft.",
-        "Invalid experiment draft window.",
-        "Experiment draft hash mismatch.",
-        "Unrecognized embedded example.",
-        "Choose the original pack and input data.",
-        "The original pack or data hash does not match.",
-        "Use the embedded example without extra attachments.",
-        # experiment_verifier, and the manifest it seals and reads with
-        "Unsupported experiment pack.",
-        "Invalid experiment data.",
-        "Invalid experiment candle.",
-        (
-            "Use the CSV exactly as Research saved it: its first line ts_ms,open,high,low,close,volume, then one row"
-            " per bar, each ending in a line break."
-        ),
-        "A CSV names no market, so its pack must list exactly one. Use a krellbot.candles.v1 file with this pack.",
-        "Invalid experiment settings.",
-        "Invalid spot settings.",
-        "Experiment needs more work than v1 allows.",
-        "Experiment too large.",
-        "Invalid experiment document.",
-    }
-)
-# Why a home refuses a run. The library's own words name the pack's id, which can be the sender's text.
-_REFUSALS = {
-    "holdout_overlap": "This data overlaps a holdout locked on this workstation",
-    "holdout_lock_changed": "This workstation locked this strategy's holdout to other dates",
-    "holdout_locks_unreadable": "Krellbot cannot read this workstation's holdout locks",
-    "numeric_out_of_range": "The run went past the supported number range",
-}
-_REFUSED = "This workstation refused the run"
-# What the libraries raise for input they refuse. They promise ValueError; the rest is defence.
-_REFUSED_INPUT = (ValueError, RecursionError, TypeError, LookupError, AttributeError, ArithmeticError)
+_DRAFT_INVALID = answers.DRAFT_INVALID
+_VERIFY_INVALID = answers.VERIFY_INVALID
 
 
 class _Refusal(Exception):
@@ -131,14 +92,6 @@ class _Refusal(Exception):
 
 def _refused(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message}}, status_code=status, headers=_NO_STORE)
-
-
-def _public(exc: Exception, fallback: str) -> str:
-    return str(exc) if str(exc) in _PUBLIC_MESSAGES else fallback
-
-
-def _refusal(code: str, outcome: str) -> str:
-    return f"{_REFUSALS.get(code, _REFUSED)}, so {outcome}."
 
 
 def _body_limit(command: str) -> int:
@@ -158,10 +111,6 @@ def _flat(raw: bytes) -> bool:
         return False
     outside = b"".join(text.split(b'"')[::2])
     return outside.count(b"{") == 1 and outside.count(b"}") == 1 and b"[" not in outside
-
-
-def _no_number(_text):
-    raise ValueError("Unsupported number.")
 
 
 def _fields(raw: bytes, command: str) -> dict[str, str]:
@@ -196,19 +145,16 @@ def _fields(raw: bytes, command: str) -> dict[str, str]:
 
 
 def _parsed(text: str):
-    """A pack or data file, read as the manifest reads JSON: object count first, then unique keys."""
-    raw = text.encode("utf-8")
-    if raw.count(b"{") + raw.count(b"[") > manifest._MAX_CONTAINERS:
-        raise _Refusal(*_INVALID_FILE)
+    """A pack or data file, read as the manifest reads JSON (``experiment_answers.parsed``)."""
     try:
-        return json.loads(text, object_pairs_hook=manifest._unique, parse_constant=_no_number)
-    except (ValueError, RecursionError):
+        return answers.parsed(text)
+    except answers.FileRefused:
         raise _Refusal(*_INVALID_FILE) from None
 
 
 def _data(pack, text: str):
     """The data for ``pack``: a spot pack's Research CSV, read as the attachment it stands for, or one JSON file."""
-    if pack_format(pack) == "spot" and text.startswith(_CSV_STARTS):
+    if answers.is_research_csv(pack, text):
         return csv_attachment(pack, text)
     return _parsed(text)
 
@@ -293,12 +239,7 @@ def _verify(home, raw: bytes) -> JSONResponse:
     except _REFUSED_INPUT as exc:
         return _refused(400, "invalid_draft", _public(exc, _VERIFY_INVALID))
     if result["status"] == "refused":
-        code = result["reason"]
-        result = {
-            **result,
-            "reason": code if code in _REFUSALS else "refused",
-            "message": _refusal(code, "it was not verified"),
-        }
+        result = answers.refused_result(result)
     return _answer({"sha256": _sha256(document), "result": result})
 
 
