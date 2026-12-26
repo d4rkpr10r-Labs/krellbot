@@ -32,11 +32,15 @@ stop and indicators, and nothing else from the pack. Each listed bar
 adds `input`, the replay's candle for that bar, and `paper.journal_ms`,
 the time the paper tick was journaled. `input` is null when the dataset
 has no candle at that time. `journal_ms` is null when more than one
-paper tick names the bar. The newest-1,000 view without paging
-parameters is unchanged.
+paper tick names the bar. In either view, `paper.signal`, `position`
+and `action` are null when the bar's tick cannot be read as one
+evaluation (`duplicate_ticks` or `tick_unreadable`). The newest-1,000
+view without paging parameters is otherwise unchanged.
 
 If the status is unavailable, read the reason in `unavailable`. There
 is no comparison window in that case.
+A paged read of a run no dataset covers still lists the blocks its
+journal recorded: see [When no dataset covers the run](#when-no-dataset-covers-the-run).
 
 ## Read the six categories separately
 
@@ -124,6 +128,17 @@ decision. After a page change, focus moves to the bar it opens.
 - **Rule** reads the entry, exit and stop from the verified pack.
 - **Trigger** shows the replay candle and any recorded paper stop trigger.
 - **Fill** keeps the paper reference, wallet price and replay fill apart.
+
+If two ticks cover the same bar or a tick's quantities cannot be read,
+the paper signal, position, action and fill read **unknown**. That tick
+adds no paper marker or blocked entry, and its lane reads **unknown on
+this bar**. The replay, the reason and the journal time stay visible.
+The time reads unknown when two ticks name the bar.
+
+**No recorded market order fill** on the paper side means the tick was
+readable and recorded no such fill. A stop can still appear separately.
+If the tick recorded a fill without its price, the quantity stays visible
+beside **unknown price**.
 
 These links open local evidence. Reopening a link checks the bar timestamp,
 pack and dataset digests. A changed comparison asks you to reopen it.
@@ -446,6 +461,44 @@ only when the gate's field can record that code in this version, and
 text recorded where a code belongs never reaches an answer. Otherwise
 the newest-1,000 view is unchanged. See
 [ADR 0826](adr/0826-holds-beside-a-difference.md).
+
+## When no dataset covers the run
+
+When no local dataset covers every bar the paper run was due to
+evaluate, no replay runs, and **Why different?** says so. Under that
+notice, **Blocked entries and exits in the paper journal** lists the
+entries and exits this run was due to make and a rule held, as its own
+paper ticks recorded them. Nothing is compared: no bar is counted as a
+match or a difference, and no block opens a bar. Each block names its
+decision, its reason in words, the rule behind that reason, and the
+time its candle opened, in UTC. Filter by **Decision** and **Reason**.
+The list shows 20 blocks at a time. To compare the run with a replay,
+import or fetch the market's candles from its first bar to its last.
+
+These are the blocks the comparison lists for paper, read from the same
+ticks in the same way. A missing fill alone is not a block. A
+reconciliation hold comes only from its tick's evidence file, never
+from the journal line alone. A bar that another run may have recorded,
+that has more than one tick, or whose amounts cannot be read is counted
+as unknown and lists nothing, and the list says how many. When part of
+the journal could not be read, it says how many lines and files.
+
+If the strategy's locked holdout covers any bar of the run, or the
+holdout record cannot be read, the list is not shown, since its blocks
+would show what the strategy did in the holdout. One sentence under the
+notice says which of the two it is. Every other reason shows its notice
+alone. A saved link to a comparison bar never opens
+this list. A filter or page read after a new tick, a restart of the
+strategy, or a change to a block's evidence says the journal changed.
+
+A paged read adds `journal_refusals`: the fields of
+`comparison.refusals`, plus `label`, `bar_count` (the bars the run
+recorded since it was armed), `unknown` and `run_sha256`. Its items have
+no `index` or `class`. The same `refusal_` fields filter and page it.
+When the holdout hides it, the read adds `journal_withheld` instead:
+`holdout_locked` or `holdout_unreadable`, and nothing else.
+An unpaged read is unchanged. See
+[ADR 1128](adr/1128-journal-only-refusals.md).
 
 ## Inspect scheduled buys
 

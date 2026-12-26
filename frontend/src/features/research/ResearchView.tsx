@@ -102,6 +102,7 @@ import {
   roundHalfEven,
 } from "../../components/format/decimalFormat";
 import { BarAndFills } from "./BarAndFills";
+import { RecordedDepth } from "./RecordedDepth";
 import { msToUtcFieldValue, ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
 import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
@@ -2924,6 +2925,7 @@ const TraceExplorer = memo(function TraceExplorer({
 }): JSX.Element {
   const readEquity = client.getTimedEquity;
   const readComparison = client.getRevisionComparison;
+  const readDepth = client.getRecordedDepth;
   const [picked, setPicked] = useState<(BarPick & { loadId: number }) | null>(null);
   const barPick = picked !== null && picked.loadId === loadId ? picked : null;
   const onSelectBar = useCallback((label: string, index: number | null): void => {
@@ -3081,6 +3083,8 @@ const TraceExplorer = memo(function TraceExplorer({
             )}
             configHash={readConfigHash(receipt)}
             fills={fills}
+            jobId={jobId}
+            readDepth={readDepth}
           />
         ) : null}
       </div>
@@ -3098,6 +3102,9 @@ type SelectedBarDetailProps = {
   decision: BarDecision;
   configHash: string;
   fills: FillsState;
+  /** The saved job, when there is one: its bars' first fills can be checked against recorded depth. */
+  jobId?: string | null;
+  readDepth?: ResearchClient["getRecordedDepth"];
 };
 
 function SelectedBarDetail({
@@ -3109,6 +3116,8 @@ function SelectedBarDetail({
   decision,
   configHash,
   fills,
+  jobId = null,
+  readDepth,
 }: SelectedBarDetailProps): JSX.Element {
   const { legs, stop, exactStop } = decision;
   const close = readBarClose(bar);
@@ -3217,6 +3226,24 @@ function SelectedBarDetail({
         loading={fills.status === "loading"}
         stop={exactStop ?? stop}
       />
+      {jobId !== null &&
+      readDepth !== undefined &&
+      typeof bar.bar_ts === "number" &&
+      Number.isSafeInteger(bar.bar_ts) &&
+      bar.bar_ts >= 0 &&
+      legs !== null &&
+      legs.length > 0 ? (
+        // Keyed by the selection, apart from its sibling BarAndFills: another bar, job or market starts the
+        // check afresh, and two siblings with one key would leave the old inspection on screen.
+        <RecordedDepth
+          key={`recorded-depth/${selection}`}
+          jobId={jobId}
+          barTs={bar.bar_ts}
+          leg={legs[0]}
+          receipt={receipt}
+          read={readDepth}
+        />
+      ) : null}
     </div>
   );
 }

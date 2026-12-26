@@ -35,7 +35,7 @@ const KRAKEN_LEGACY_CODES = [
  * when exactly one USD-family quote fits and no Kraken legacy code does:
  * ETHTUSD (ETHT/USD or ETH/TUSD), SHIBUSD and XETHZUSD read unknown.
  */
-function units({ pair, venue }: Record<string, unknown>): string[] {
+export function units({ pair, venue }: Record<string, unknown>): string[] {
   if (typeof pair !== "string") return [];
   const named = humanPair({ pair, venue: typeof venue === "string" ? venue : "" });
   if (named === null) return [];

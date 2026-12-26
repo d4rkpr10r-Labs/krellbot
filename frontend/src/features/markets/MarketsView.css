@@ -360,7 +360,8 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
 .market-forecast-content,
 .forecast-step,
 .forecast-report,
-.forecast-confirm {
+.forecast-confirm,
+.forecast-estimate {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
@@ -376,14 +377,17 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
   align-items: start;
   min-width: 0;
 }
-.forecast-lock {
+.forecast-lock,
+.forecast-estimate-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
   align-items: end;
   gap: var(--space-3);
 }
-.forecast-lock > p { grid-column: 1 / -1; }
-.forecast-lock > button, .forecast-step > button { justify-self: start; }
+.forecast-lock > p, .forecast-estimate-form > p { grid-column: 1 / -1; }
+.forecast-lock > button, .forecast-estimate-form > button, .forecast-step > button { justify-self: start; }
+.forecast-estimate { padding-top: var(--space-3); }
+.forecast-declared { margin-top: var(--space-1); }
 .market-forecast code { font-family: var(--font-mono); overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: no-preference) {

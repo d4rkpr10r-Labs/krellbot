@@ -6,6 +6,7 @@
  * unsupported, with the raw detail shown safely as text.
  */
 import { publicPair, publicVenue } from "../paper/marketAvailability";
+import { NumberTooLarge, parsePackTerms, RepeatedField } from "./packJson";
 
 export const NOT_SUPPLIED = "not supplied";
 
@@ -72,6 +73,11 @@ export type ExplainResult = {
   savedStatus: "saved" | "unsaved";
   /** true when the bytes parsed as a JSON object. */
   parsed: boolean;
+  /**
+   * Why JSON.parse reads the bytes yet nothing is explained (ADR 1117): they name
+   * a field twice, or hold a number JSON.parse reads as Infinity. Absent otherwise.
+   */
+  unstated?: "repeated field" | "number too large";
   /** Stored fields we can show but not verify. */
   metadata: {
     label: string | null;
@@ -699,15 +705,17 @@ function readMetadataString(pack: Record<string, Json>, key: string): string | n
 export function explainPack(bytes: string, revisionId: string | null): ExplainResult {
   const savedStatus = revisionId === null ? "unsaved" : "saved";
   let parsed = false;
+  let unstated: ExplainResult["unstated"];
   let pack: Record<string, Json> = {};
   try {
-    const value = JSON.parse(bytes) as Json;
+    const value = parsePackTerms(bytes) as Json;
     if (isRecord(value)) {
       pack = value;
       parsed = true;
     }
-  } catch {
-    parsed = false;
+  } catch (cause) {
+    if (cause instanceof RepeatedField) unstated = "repeated field";
+    else if (cause instanceof NumberTooLarge) unstated = "number too large";
   }
 
   const indicatorsInput = pack.indicators;
@@ -762,6 +770,7 @@ export function explainPack(bytes: string, revisionId: string | null): ExplainRe
     revisionId,
     savedStatus,
     parsed,
+    ...(unstated && { unstated }),
     metadata: {
       label: readMetadataString(pack, "label"),
       packId: readMetadataString(pack, "id"),

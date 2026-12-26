@@ -58,12 +58,15 @@ uv run python -m tests.test_eth_stop_example_matches_the_engine
 
 ## Starter example runs
 
-In the first-run wizard or Workspace's starter chooser, choose **See an
-example run** on a starter. Every starter the catalogue ships has one:
-Dual moving average, Mean reversion and Range breakout. Opening one
-makes no API request and changes no strategy, paper run, balance, order
-or setting, nor the market or starter you choose. The first one you
-open loads its code from the local app.
+In the first-run wizard, Workspace's starter chooser or Strategies under
+**Free Starter Examples**, choose **See an example run** on a starter.
+Every starter the catalogue ships has one: Dual moving average, Mean
+reversion and Range breakout. Opening one makes no API request and
+changes no strategy, paper run, balance, order or setting, nor the
+market or starter you choose. In Strategies it leaves the draft you are
+editing as it is and keeps its unsaved changes and cursor position:
+only **Use** replaces the draft, as it always has. The first one you open loads its
+code from the local app.
 
 All three use the same 84 synthetic hourly SUI/USD candles for Kraken,
 the starters' own market, whatever market you choose for your run. They
@@ -94,11 +97,12 @@ fills at the next bar's open, starts with 1,000 USD and pays the 0.40%
 Kraken paper fee and 0.05% slippage on each fill. Executable size is
 unknown. The example does not pick a best size.
 
-The example's file loads only when you open one. In the chooser a run
-shows only for the starter rules it used: the browser compares a digest
-of the card's pack with the one saved with the run. If the file cannot
-load, its contents no longer fit the example's sentences or the rules
-differ, the example says it is unavailable and shows no numbers.
+The example's file loads only when you open one. In Workspace's chooser
+and in Strategies a run shows only for the starter rules it used: the
+browser compares a digest of the starter's pack with the one saved with
+the run. If the file cannot load, its contents no longer fit the
+example's sentences or the rules differ, the example says it is
+unavailable and shows no numbers.
 
 ## Keep the starter examples true
 

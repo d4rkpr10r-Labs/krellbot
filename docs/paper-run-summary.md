@@ -17,6 +17,21 @@ costs can make the eventual loss larger than the stop distance suggests.
 Repeated trades can consume the whole simulated balance. A daily loss
 limit pauses new buys.
 
+If the saved revision has entry protections, **What can block a trade**
+names each one with its length in bars, as a scheduled plan's review
+does: "Its cooldown (2 bars) and stop-loss guard (4 bars) can hold new
+buys after a closed trade." A lock holds new buys only, on the bar a
+trade closes and that many bars after it. Exits and the stop still sell.
+A cooldown follows every closed trade. A stop-loss guard, drawdown lock
+or low-profit lock holds when its condition is met over its recent
+trades, and every lock holds after a close whose result cannot be
+confirmed ([Pack format](pack-format.md)). Closed paper trades of this
+strategy on this market count, earlier runs included, so a run with none
+starts with no lock. Settings the review cannot read say so. The review
+shows the settings, not a lock in force: **Spot entry protections** in
+the [Paper risk dashboard](paper-risk-dashboard.md) shows the last check
+of each armed run.
+
 If the summary says **Unknown**, check the saved rules and venue. A
 file-only market needs a replay. A scheduled market still needs enough
 closed bars, available paper cash and permission to buy.
@@ -93,3 +108,16 @@ most 8.10 in paper funds. A qualifying YES or NO decision still needs a
 newer book before a fill. Unknown fees, expired forecasts or missing
 depth can leave a run with no purchase. The engine checks the submitted
 inputs when you press Start.
+
+## When the review is withheld
+
+A review states one value for each term. Strategy text beside the
+editor that names a field twice, such as two spending caps or an escaped
+spelling of the same name, gets no review, order size, explained rules
+or CSV export. Neither does a number too large to read, such as `1e400`.
+Strategies says which and what to fix: "The same field appears twice.
+Keep one value for each field, then save." Correct the text and the
+review comes back.
+
+Run reads the revision as the server parsed it, so its review states the
+value Start uses. See [ADR 1117](adr/1117-ambiguous-review.md).

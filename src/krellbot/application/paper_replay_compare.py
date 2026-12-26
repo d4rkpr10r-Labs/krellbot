@@ -56,7 +56,11 @@ A dataset is a version of this market in the content-addressed dataset store
 ``datasets.json`` whose digest a stored research run of this market recorded
 in its M29.2 coverage manifest (a user CSV names no market of its own). One
 that misses the first or the last compared bar does not cover the run, and
-the answer is ``no_covering_dataset``, never a partial replay. The M29.1
+the answer is ``no_covering_dataset``, never a partial replay. A paged read of
+such a run still lists the blocks paper's own ticks recorded
+(``journal_refusals``, ``_journal_refusals``), compared with nothing, unless the
+strategy's locked holdout covers one of its bars or cannot be read; then
+``journal_withheld`` says which of the two (ADR 1128). The M29.1
 research run of these pack bytes on this market is linked by its run id,
 preferring one on the same dataset.
 
@@ -86,6 +90,7 @@ import copy
 import hashlib
 import json
 import re
+import stat
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -116,7 +121,12 @@ from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
 from krellbot.pack.spot_plan import recurring_plan
-from krellbot.research.holdout_locks import HoldoutLockRefusal, check_holdout_lock
+from krellbot.research.holdout_locks import (
+    HoldoutLockRefusal,
+    HoldoutLocksUnreadable,
+    check_holdout_lock,
+    holdout_locks_path,
+)
 
 # Read-only imports from risk paths: the coid the tick gives an intent, its journaled codes,
 # the digest it records for the protection rules it checked, and the paper venue's slippage.
@@ -176,6 +186,9 @@ CODE_NO_COVERING_DATASET = "no_covering_dataset"
 CODE_REPLAY_REFUSED = "replay_refused"
 CODE_HOLDOUT_LOCKED = "holdout_locked"
 CODE_SCHEDULED = "scheduled_plan"
+# Why a paged read of a run no dataset covers lists no journal blocks (``journal_withheld``): only which of the two.
+WITHHELD_HOLDOUT_LOCKED = "holdout_locked"
+WITHHELD_HOLDOUT_UNREADABLE = "holdout_unreadable"
 UNAVAILABLE_MESSAGES: dict[str, str] = {
     CODE_VENUE_NOT_SUPPORTED: "venue not supported for replay",
     CODE_PACK_UNREADABLE: "The armed pack file cannot be read, so its bars cannot be replayed.",
@@ -735,6 +748,36 @@ def _paper_bar(
     return bar
 
 
+def _read_paper(
+    home: Path,
+    records: list[dict],
+    armed: kb_config.ArmedPack,
+    bar_ts: int,
+    by_coid: dict[str, dict],
+    stops: dict[str, dict],
+) -> _PaperBar:
+    """One bar's paper tick (``_paper_bar``) with what its verified evidence adds (``paper_tick_evidence.read``).
+
+    Only that evidence sets a reconciliation hold, a price reference or a stop change: the journal's own record never
+    does, so a tick without evidence names none of them.
+    """
+    return _with_evidence(home, _paper_bar(records, armed, bar_ts, by_coid, stops), records[0], armed)
+
+
+def _with_evidence(home: Path, paper: _PaperBar, record: dict, armed: kb_config.ArmedPack) -> _PaperBar:
+    """``paper`` with the fields its tick's verified evidence sets, and none the journal record names."""
+    if paper.unreadable is None:
+        supplement = paper_tick_evidence.read(home, record, armed.pack_sha256)
+        paper.detail = {
+            **paper.detail,
+            "reconcile_blocked": None,
+            "modeled_px": None,
+            "stop_change": None,
+            **supplement,
+        }
+    return paper
+
+
 def _entry_gate(detail: dict) -> tuple[str, str] | None:
     """The gate a tick journaled on a new entry, as ``(gate, journaled key or code)``; ``None`` for none."""
     if detail.get("kill_switch") is True:
@@ -1130,7 +1173,8 @@ def _research_link(linked: list[dict], digest: str | None) -> dict | None:
 
 def _paper_view(bar: _PaperBar) -> dict:
     return {
-        "signal": bar.signal,
+        # A tick that cannot be read as one evaluation decided nothing this read can name, so not its first signal.
+        "signal": None if bar.unreadable is not None else bar.signal,
         "position": bar.position,
         "action": bar.action,
         "stops": copy.deepcopy(bar.stops),
@@ -1463,6 +1507,83 @@ def _refusals(paper: _PaperBar | None, replay: _ReplayBar | None, armed: _ArmedR
     return out
 
 
+def _journal_refusals(
+    home: Path,
+    ticks: dict[int, list[dict]],
+    uncertain: set[int],
+    armed: kb_config.ArmedPack,
+    armed_rules: _ArmedRules | None,
+    query: RefusalQuery,
+    journal: dict[str, int],
+) -> dict:
+    """The blocks this run's paper ticks recorded, listed as ``comparison.refusals`` lists them, when no replay ran.
+
+    Each bar's paper holds are ``_refusals`` with no replay, read from the ticks a comparison reads and their verified
+    evidence: no replay, wallet, candle or research result is read. Nothing is compared, so an item names no class and
+    no comparison index. ``unknown`` counts the bars a comparison reads as unknown on paper's side (another run may
+    have journaled the tick, more than one tick, quantities that cannot be read): a hold on them is not listed.
+    """
+    # Imported here: it imports this module. Its label says what both lists are: this run's own paper records.
+    from krellbot.application.scheduled_decisions import LABEL as PAPER_RECORDS
+
+    rows: list[dict] = []
+    holds: list[list[dict]] = []
+    unknown = 0
+    for stamp in sorted(ticks):
+        paper = None if stamp in uncertain else _paper_bar(ticks[stamp], armed, stamp, {}, {})
+        if paper is None or paper.unreadable is not None:
+            unknown += 1
+        elif (paper.signal, paper.position, paper.action) == ("entry", "flat", "none"):
+            # Evidence sets one hold, a reconciliation hold on an entry that did not happen (``_entry_gate``). No
+            # other tick can hold on it, so only these ticks read it.
+            paper = _with_evidence(home, paper, ticks[stamp][0], armed)
+        rows.append({"bar_ts": stamp, "class": None})
+        holds.append(_refusals(paper, None, armed_rules))
+    listed = list_refusals(rows, holds, query, journal)
+    for item in listed["items"]:
+        del item["index"], item["class"]
+    return {
+        **listed,
+        "label": PAPER_RECORDS,
+        "bar_count": len(rows),
+        "unknown": unknown,
+        "run_sha256": _run_sha256(armed),
+    }
+
+
+def _holdout_withholds(
+    home: Path, pack: dict, armed: kb_config.ArmedPack, tf: str, window: tuple[int, int]
+) -> str | None:
+    """Why no journal block of ``window`` may be listed: the strategy's locked holdout covers one of its bars
+    (``WITHHELD_HOLDOUT_LOCKED``), or its lock store cannot be read (``WITHHELD_HOLDOUT_UNREADABLE``); else ``None``.
+
+    A block on a holdout bar would show what the strategy did there, as a comparison of those bars reads
+    ``holdout_locked``. Only a regular file is read, so a pipe or device at the store's path cannot block this read,
+    and any failure to read it withholds the list: the answer keeps its notice.
+    """
+    key = holdout_lock_key(pack, venue=armed.venue, pair=armed.pair, timeframe=tf)
+    if key is None:
+        return None
+    try:
+        if not stat.S_ISREG(holdout_locks_path(home).stat().st_mode):
+            return WITHHELD_HOLDOUT_UNREADABLE
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return WITHHELD_HOLDOUT_UNREADABLE
+    try:
+        check_holdout_lock(
+            home, key, declared=None, scored_from_ms=window[0], scored_to_ms=window[1], confirmation=False
+        )
+    except HoldoutLocksUnreadable:
+        return WITHHELD_HOLDOUT_UNREADABLE
+    except HoldoutLockRefusal:
+        return WITHHELD_HOLDOUT_LOCKED
+    except Exception:  # noqa: BLE001 - a store nested past the recursion limit, or any other failure to read it
+        return WITHHELD_HOLDOUT_UNREADABLE
+    return None
+
+
 # ---- the projection ---------------------------------------------------------------
 
 
@@ -1654,7 +1775,11 @@ def project_replay_compare(
     selects (``comparison_refusals.list_refusals``, every one when
     ``None``). A recurring-buy plan reads ``scheduled_plan``; its paged
     read lists the arm's schedule receipts instead, filtered by
-    ``refusal_query.code`` alone. See the module docstring. Read-only.
+    ``refusal_query.code`` alone. When no dataset covers the run, a paged
+    read lists, as ``journal_refusals``, the decisions paper alone held,
+    selected by ``refusal_query`` in the same way, or names in
+    ``journal_withheld`` why the holdout hides them. See the module
+    docstring. Read-only.
     """
     home = Path(home)
     armed = _paper_arm(home, venue, pair)
@@ -1725,6 +1850,15 @@ def project_replay_compare(
     elif body["research_run"] is None:
         body["notes"].append(NOTE_NO_RESEARCH_RUN)
     if chosen is None:
+        withheld = _holdout_withholds(home, pack, armed, tf, window) if page is not None else None
+        if withheld is not None:
+            body["journal_withheld"] = withheld
+        elif page is not None:
+            # No replay can run, so a paged read lists the blocks paper's own ticks recorded, and compares nothing.
+            journal = unreadable_since(skipped, armed.armed_at_ts)
+            body["journal_refusals"] = _journal_refusals(
+                home, ticks, uncertain, armed, armed_rules, refusal_query or RefusalQuery(), journal
+            )
         return _unavailable(body, CODE_NO_COVERING_DATASET)
 
     candles, start = _replay_range(chosen, window, tf_ms)
@@ -1792,16 +1926,7 @@ def project_replay_compare(
     missing: list[bool] = []
     for bar_ts in sorted(set(ticks) | inside):
         known = bar_ts in ticks and bar_ts not in uncertain
-        paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if known else None
-        if paper is not None and paper.unreadable is None:
-            supplement = paper_tick_evidence.read(home, ticks[bar_ts][0], armed.pack_sha256)
-            paper.detail = {
-                **paper.detail,
-                "reconcile_blocked": None,
-                "modeled_px": None,
-                "stop_change": None,
-                **supplement,
-            }
+        paper = _read_paper(home, ticks[bar_ts], armed, bar_ts, by_coid, stops) if known else None
         replay = replayed.get(bar_ts) if bar_ts in inside else None
         if bar_ts in uncertain:
             row = _row(bar_ts, CLASS_UNKNOWN, "run_identity_unknown", side=SIDE_PAPER, replay=replay)

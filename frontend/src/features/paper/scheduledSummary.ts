@@ -108,7 +108,13 @@ const PROTECTIONS = [
   ["drawdown_lock", "drawdown lock"], ["low_profit_lock", "low-profit lock"],
 ] as const;
 
-function protectionText(config: unknown): string {
+/**
+ * The saved `risk.protections` in words, for a scheduled plan's review and a
+ * single-order one: the paper tick holds only new buys under them, after a
+ * closed trade (`domain.protections`). It names the settings, never a lock
+ * that holds now. Empty without protections; settings it cannot read say so.
+ */
+export function protectionText(config: unknown): string {
   if (config === undefined) return "";
   const unknown = " Its protection settings could not be read: check them before starting.";
   if (!fields(config, ["version", ...PROTECTIONS.map(([key]) => key)]) || config.version !== 1) return unknown;
