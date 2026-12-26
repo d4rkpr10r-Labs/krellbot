@@ -67,6 +67,8 @@ _PUBLIC_MESSAGES = (
     "Polymarket token identity unavailable. Capture a new recording.",
     "Polymarket condition or outcome token mismatch.",
     "Recorded settlement evidence contradicts the market state or observation time. Capture a new recording.",
+    "Recorded settlement unit does not match the provider. Capture a new recording.",
+    "A later observation moves the opening time past a book the replay could use. Capture a new recording.",
     "Market identity changed during the recording.",
     "Recording SHA-256 does not match. Check the selected file.",
     "Unknown paper action.",

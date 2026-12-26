@@ -27,6 +27,7 @@ from krellbot.domain.event_contract import (
     trading_eligibility,
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
+from krellbot.execution.family_risk import UNITS
 from krellbot.predictions import queue
 from krellbot.predictions.comparison import compare
 from krellbot.predictions.edge import prepare_arm
@@ -46,6 +47,9 @@ SIDES = ("yes_bids", "yes_asks", "no_bids", "no_asks")
 SETTLEMENT_CONTRADICTION = (
     "Recorded settlement evidence contradicts the market state or observation time. Capture a new recording."
 )
+# Each venue settles in its own unit, as the paper ledger counts it (execution.family_risk.UNITS). Nothing converts.
+UNIT_MISMATCH = "Recorded settlement unit does not match the provider. Capture a new recording."
+OPENING_MOVED = "A later observation moves the opening time past a book the replay could use. Capture a new recording."
 
 
 def _digest(data):
@@ -254,6 +258,10 @@ class _RecordedObservation:
             book = rows[index]["book"]
         if book is None:
             raise ValueError("no_recorded_book")
+        # A decision or a fill reads the book after every check of the market itself. A market record or book read
+        # before the opening time is not trading evidence, even in a capture that ended after it.
+        if min(book["observed_at_ms"], self.market.observed_at_ms) < self.market.open_ts_ms:
+            raise ValueError("before_open_time")
         return {
             **book,
             "provider": self.market.id.provider,
@@ -365,6 +373,26 @@ def _check_tokens(rows, market_id):
         raise ValueError("Polymarket condition or outcome token mismatch.")
 
 
+def _check_trading_terms(provider, frames, book_reads):
+    """Refuse a recording in another unit, or one that moves its opening past a book it could use (ADR 1163).
+
+    Every observation must settle in the venue's own unit. An observation with a book, eligible at its capture and
+    read at or after its own opening time, can decide or fill. A later observation may not move the opening time past
+    its reads: the recording would then have traded before the market opened. Otherwise each keeps its own terms.
+    """
+    used = None  # the earliest read of an observation that can decide or fill
+    for frame, book_read in zip(frames, book_reads, strict=True):
+        market = frame.market
+        if market.payoff.currency != UNITS[provider]:
+            raise ValueError(UNIT_MISMATCH)
+        if used is not None and market.open_ts_ms > used:
+            raise ValueError(OPENING_MOVED)
+        if book_read is not None and trading_eligibility(market, now_ms=frame.at_ms).eligible:
+            read = min(book_read, market.observed_at_ms)
+            if read >= market.open_ts_ms:
+                used = read if used is None else min(used, read)
+
+
 def _validated_recording(recording, recording_sha256, *, minimum):
     """Every check of the recording itself, in the same order for a preview and a replay."""
     if not isinstance(recording, dict) or set(recording) != {
@@ -395,11 +423,14 @@ def _validated_recording(recording, recording_sha256, *, minimum):
         _check_tokens(rows, identity.market_ticker)
     frames = []
     books = 0
+    # When each observation's book was read, or None. A streamed observation's book is not kept in memory.
+    book_reads = []
     for index, row in enumerate(rows):
         frame = _frame(row, identity, MAX_LEVELS)
         if settlement_evidence_error(frame.market):
             raise ValueError(SETTLEMENT_CONTRADICTION)
         books += frame.book is not None
+        book_reads.append(None if frame.book is None else frame.book["observed_at_ms"])
         if isinstance(rows, FrameStore):
             # Retain the verified identity and fee terms. Load the original depth only when used.
             frame = replace(frame, book=None, archived=(rows, index))
@@ -415,6 +446,7 @@ def _validated_recording(recording, recording_sha256, *, minimum):
     fee_identity = _fee_identity(provider, frames)
     if any(b <= a for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order observations by strictly increasing capture time.")
+    _check_trading_terms(provider, frames, book_reads)
     return identity, frames, stamps, fee_identity, recorded_digest, books
 
 

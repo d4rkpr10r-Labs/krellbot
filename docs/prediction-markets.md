@@ -533,6 +533,18 @@ pending decision cannot fill. A repeated, absent or empty later book cannot
 supply fills. Check the decision list for the reason. Local replay under an
 entry freeze remains available in its own temporary ledger.
 
+Each observation is checked against its own opening and close. A decision
+or fill never uses a market record or book read before the opening time,
+even when the capture ended after it. The decision list then says
+**before open time**, unless an earlier check already refused it, and a
+pending decision waits for a later book. A capture at or after the close
+says **past close time**, or **not open** when its record already says
+closed. A recording is refused when it settles in a unit other than its
+venue's: USD for Kalshi and pUSD for Polymarket. Nothing is converted. It
+is also refused when a later observation moves the opening time past a
+book the replay could already use. Preview, import and replay give the
+same refusal.
+
 ### When a result is unverifiable
 
 A paper position reads **unresolved** with `future_settlement` when the
