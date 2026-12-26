@@ -39,6 +39,29 @@ and run on this computer: no venue account, key or connection is needed.
 - Use a private folder outside the Krellbot checkout. The script refuses
   a folder inside it.
 
+## Rehearse the build
+
+Before the first session, check that the build you will use still gives
+the answers in the key below. From the Krellbot checkout:
+
+```sh
+uv sync --frozen --group dev
+cd frontend
+npm ci --include=dev
+npx playwright install chromium
+npm run build
+npm run test:e2e -- e2e/first-decision-examples.spec.ts
+```
+
+It walks the three tasks as you will, each in a new, empty home with no
+keys, on a 390 × 844 phone screen. It starts in the first-run wizard,
+skips setup, opens each example from its page and checks every answer on
+the screen against the key. The stop example sends no command. Each
+waiting example sends only its four replays to the workstation on this
+computer, and nothing goes to the internet. If it fails, do not run
+sessions on that build. The rehearsal records nothing and is not a
+session.
+
 ## Consent
 
 Read this aloud. Type `consent` only after a clear yes.
