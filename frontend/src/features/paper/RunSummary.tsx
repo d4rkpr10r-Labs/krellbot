@@ -6,7 +6,7 @@ import { conditionSentence, explainPack, type ExplainResult } from "../strategie
 import type { OwnedRevisionBytes } from "../strategies/libraryClient";
 import { paperCoverage } from "./marketAvailability";
 import { forwardSummary } from "./forwardSummary";
-import { scheduledSummary } from "./scheduledSummary";
+import { protectionText, scheduledSummary } from "./scheduledSummary";
 import "./RunSummary.css";
 
 type Market = { venue: string; pair: string };
@@ -83,7 +83,8 @@ export function spotSummary(bytes: string, market?: Market, balance?: string,
     size: rules.allocation.supported ? rules.allocation.text.replace(/^at/, "At") + "." : "Unknown",
     loss: "The whole paper balance can be lost across trades. " + stop +
       " cannot guarantee an exit price or limit the loss to a fixed amount.",
-    blocks: source + "Too few closed bars, a paused run, a loss limit or insufficient cash can prevent a buy.",
+    blocks: source + "Too few closed bars, a paused run, a loss limit or insufficient cash can prevent a buy." +
+      protectionText(pack.risk?.protections),
   };
 }
 
