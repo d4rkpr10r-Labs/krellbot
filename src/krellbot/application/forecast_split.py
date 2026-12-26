@@ -7,7 +7,7 @@ import json
 from contextlib import closing
 from pathlib import Path
 
-from krellbot.application.forecasts import EVIDENCE, HORIZONS, _decided_ms, _records
+from krellbot.application.forecasts import EVIDENCE, HORIZONS, _decided_ms, _pairs, _records
 from krellbot.execution.family_risk import saved_links
 from krellbot.storage.database import OperationalStore
 
@@ -203,7 +203,7 @@ class FrozenSplit:
                     raise ValueError("Need eligible independent training and test events.")
                 from krellbot.application.forecast_scores import bind_benchmarks
 
-                bind_benchmarks(self.path.parent, split)
+                bind_benchmarks(self.path.parent, split, _pairs(db))
                 data = {
                     "version": 1,
                     "cutoff_ms": cutoff_ms,

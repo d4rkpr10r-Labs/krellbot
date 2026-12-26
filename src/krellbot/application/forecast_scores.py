@@ -20,6 +20,7 @@ from krellbot.application.forecast_split import _identity, _read, past_inputs
 from krellbot.application.forecasts import PROBABILITY
 from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import _ARCHIVE, ObservationStore
+from krellbot.application.prediction_identity import _names
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame, own_unit, read_before_open
@@ -97,13 +98,14 @@ def baseline(store, row):
         return _baseline(db, row)
 
 
-def _baseline(db, row):
+def _baseline(db, row, kept=None):
     """The latest recorded book before the forecast, never an earlier one past it.
 
     The reading must come at or before the forecast's source time, and before its
     registration and close. A failed read, or a reading that does not qualify or
-    cannot be read, leaves the forecast unmatched. Archive errors are raised for
-    the caller to handle.
+    cannot be read, leaves the forecast unmatched. So does a reading of another
+    pair than the one the forecast keeps, if it keeps one (ADR 0913). Archive
+    errors are raised for the caller to handle.
     """
     provider, market, _ = _identity(row)
     through = min(row["as_of_ms"], row["declared_ms"] - 1, row["close_ms"] - 1)
@@ -118,6 +120,8 @@ def _baseline(db, row):
         data = json.loads(found["sample"])
         (raw,) = data["observations"]
         if found["observed_ms"] != raw["captured_at_ms"]:
+            return None
+        if kept is not None and kept not in _names(raw["instrument"]):
             return None
     except (ValueError, KeyError, ArithmeticError, TypeError, RecursionError, AttributeError):
         return None
@@ -168,9 +172,10 @@ def sample_baseline(row, data):
         return None
 
 
-def bind_benchmarks(home, split):
+def bind_benchmarks(home, split, pairs=None):
     """Save each training and test forecast's midpoint in the split before it is sealed.
 
+    ``pairs`` maps a forecast's provider, market and horizon to the pair it keeps.
     Without an archive every forecast is unmatched. An archive that exists but
     cannot be read refuses the lock, because no midpoint can be added after it.
     The lock holds the local store meanwhile, so the archive is read in one
@@ -187,7 +192,7 @@ def bind_benchmarks(home, split):
         with closing(_readings(store)) as db, localcontext(_CONTEXT):
             db.execute("BEGIN")
             for row in rows:
-                row["baseline"] = _baseline(db, row)
+                row["baseline"] = _baseline(db, row, (pairs or {}).get(_identity(row)))
     except sqlite3.OperationalError as exc:
         if _interrupted(home, exc):
             raise ObservationsInterrupted("A crash left a capture archive write unfinished.") from exc

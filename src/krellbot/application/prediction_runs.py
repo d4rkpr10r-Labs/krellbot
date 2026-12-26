@@ -427,8 +427,9 @@ class PredictionRuns:
                 return refused
         from krellbot.application.forecasts import note_market
 
-        # Best effort. Evidence that the event was undecided never changes this tick.
-        note_market(ledger.store, market, self.now())
+        # Best effort. Evidence that the event was undecided never changes this tick. It is evidence only for a
+        # forecast that keeps this read's pair (ADR 0913).
+        note_market(ledger.store, market, self.now(), native_ids)
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]
