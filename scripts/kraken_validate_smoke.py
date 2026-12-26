@@ -32,7 +32,7 @@ from krellbot.venues.kraken import (
 
 # Kraken wire symbol for BTC/USD (M1 scope).
 PAIR = "XBTUSD"
-SMOKE_COID = "krellbot-validate-smoke"
+SMOKE_COID = "krellbot-validate"
 STOP_FRACTION = Decimal("0.95")
 
 

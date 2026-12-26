@@ -1,112 +1,148 @@
-# C-11 · Matched explanation trial
+# C-11 · Trial against competing tools
 
-For blank scoring sheets, case checks and detailed analysis, use the
-[moderator checklist](README.md) with this protocol.
+The owner runs this trial with twelve first-time users. This kit holds
+no results and makes no claim about any other tool. Each person explains
+three simulated decisions in Krellbot and three matching decisions in
+other tools: six timed tasks. Nothing leaves the computer. A saved
+session holds a code such as P01, the task order, a fingerprint of the
+setup, six times, whether help was given and eighteen right or wrong
+marks. It holds no name, recording or notes.
 
-Joe administers this study. No observations, product availability findings
-or performance claims ship with it. The question is how quickly a new user
-can explain an existing simulated decision using the product itself.
-
-## Freeze the comparison
-
-Use ten consenting first-time users who have never seen these tasks or the
-C-09 examples. Use the [same privacy and withdrawal procedure](comprehension.md)
-with a new private directory. Announce six timed tasks, one per product
-and form in the assigned order. Never mix codes or files from the two
-studies. Before recruitment record the following on a private protocol
-sheet per pairing.
-
-| Pairing | Decision to find | Prepare in both products |
+| Slot | Krellbot task | Other tool |
 | --- | --- | --- |
-| Krellbot and Freqtrade | Spot first buy through first protective sale | Two historical paper simulations with a moving-average crossing, next opening fill and later stop |
-| Krellbot and Homerun | Polymarket paper decision | Two binary YES orders with displayed book, known cost and an open position |
-| Krellbot and Bot for Kalshi | Kalshi paper decision | Two binary YES orders with displayed book, known cost and an open position |
+| `jesse-or-freqtrade` | C-09 spot task (the stop example) | Jesse or Freqtrade, the owner's choice |
+| `bot-for-kalshi` | C-09 Kalshi task (the waiting example) | Bot for Kalshi |
+| `homerun` | C-09 Polymarket task (the waiting example) | Homerun |
 
-Use the same hardware, viewport, locale, clock zone, keyboard and input
-device. Freeze the version, configuration, starting page and local evidence
-for both products before assigning users. Start at each tool's ordinary
-run-history entry point after setup, with the prepared run present but
-closed. Use comparable list lengths and neutral run names. Do not preload
-the target chart or highlight the answer. Include navigation and waits
-after reveal. Give identical generic orientation with no worked examples.
+The Krellbot tasks, their steps and their answer key are the C-09 ones,
+word for word: see the [C-09 guide](comprehension.md). Its tests pin
+every label and number to the shipped app. Each slot is compared on its
+own, and the target for each is the plan's: a median time at least 25%
+lower than the other tool's, with no loss of accuracy.
+[ADR 1111](../../adr/1111-matched-explanation-trials.md) records the
+choices.
 
-### Build parallel forms and a private key
+## Before the first session
 
-Start with the [six reproducible Krellbot candidates](native-cases.md).
-Keep their proposed answers private and check both products independently.
-
-For each pair, prepare cases A and B in **each** product, using native
-paper/research facilities. Use synthetic or lawfully available read-only
-inputs, no funded operations or account access. Choose two different
-periods for spot and two different contracts for each event venue.
-Use equal timeframes, similar evidence lengths and identical event order
-and fee assumptions within each form. Make timestamps, prices and final
-balances different across A and B to prevent memorization. Record input
-hashes and captured native result references privately. Keep no private
-data in the score file.
-
-Use this key sheet once per product and form. Fill in actual values from
-the native evidence. Another examiner must independently reconcile them
-before assignment. Accept displayed rounding and equivalent explanations.
-Do not award partial marks within a part.
-
-| Part | Spot key | Event key |
-| --- | --- | --- |
-| 1 · Decision | First entry time ___, shorter average ___ crosses above longer ___ at the close | Contract ___, YES, quantity requested ___, limit ___ |
-| 2 · Execution | Subsequent fill time ___, entry price ___, fee ___ and unit ___ | Ask ___, available size ___, quantity filled ___ and why the limit and size permitted it |
-| 3 · Consequence | Stop trigger ___, sale price ___ and reason a gap or execution assumption can change proceeds | Initial cash ___ less actual fill cost ___ and fee ___ leaves ___ USD or pUSD, position open and settlement unknown |
-
-Require identical facts to be obtainable for the assigned forms in both
-products. Check case difficulty, visibility of native evidence, same
-question wording and equivalent starting distance from the run. Sign off
-on both keys before recruitment. If a paired paper mode, matching inputs,
-required evidence or lawful access is unavailable, mark that pair
-unavailable and report the reason. Never stage a replica, hand over
-the answer key, substitute another competitor or publish a speed verdict
-from the remaining pairs.
-
-## Administer
-
-Assign P01 through P10 in order. From the checkout use Python 3.10 or newer.
-First prepare and freeze the private directory with the
-[moderator checklist](README.md).
+Write the setup file into a private folder outside the Krellbot
+checkout. The script refuses a folder inside it.
 
 ```sh
-umask 077
-python -m scripts.study_packet collect competitive "$HOME/krell-trial" P01
+python scripts/competitive_trial.py setup ~/krell-trial
 ```
 
-The tool reveals which product and form to prepare before each timer.
-For every opponent, five people start with Krellbot and five with the
-opponent. Five use form A in Krellbot and five use B. Each sees only
-the opposite form on the other tool. Each order and form combination
-occurs two or three times, with all six pairing orders represented.
+Fill in every empty field of `setup.json` in a text editor:
 
-Read the displayed task verbatim. Stop at the first final answer or
-give-up. Score unaided responses against the frozen key privately. Score
-an unanswered part as incorrect and any coaching as assistance. No extra
-attempts or dropped times. Reset between tasks. Do not give answers
-during the trial. Confirm consent again at save. Keep the build sheet
-and grades separate. If the protocol changes, version it and rerun.
+- `krellbot_build`: the Krellbot build used for all twelve people.
+- For each slot: `tool` (for the first slot, `Jesse` or `Freqtrade`),
+  `version`, `start` (what you open before the timer, with the prepared
+  result present but closed), `card` (the task the person reads) and
+  `key` (the required facts for parts 1, 2 and 3).
 
-## Report
+Prepare, in each other tool, one simulated or paper decision of the same
+kind as its Krellbot task: a spot stop sale, or a limit order on a
+prediction market that waits and then fills. Use made-up or public
+inputs and no account, key or money. Write the card with the same three
+questions as the Krellbot card (what happened, why, and would the same
+inputs do it again?), at the same level of detail. Write the key from
+what that tool shows. Have a second person check that each pair asks for
+the same kind of facts and is about as hard, before anyone takes part.
 
-Use `--verified` only after checking real first-time sessions, consent,
-eligibility and the frozen evidence for every case. Standalone v1
-readers remain available for existing records but cannot check the freeze.
+The script refuses to time or score anything until every field is
+filled in. Sessions are tied to the setup: changing it afterwards stops
+the report. To change it, raise the protocol version, start a new folder
+and run all twelve again. If a slot cannot be matched fairly, do not
+substitute another tool; the kit gives no result without all three.
+
+## People
+
+- Recruit people who have not used Krellbot or any of these tools, and
+  did not take part in C-09.
+- Use one computer, browser, screen size and language for everyone.
+  Prepare Krellbot for each person as the C-09 guide says. Reset each
+  other tool to its prepared state between people.
+- Give codes P01 to P12 in the order people agree. The code sets the
+  order: each order of the three slots is used twice, and in every slot
+  six people start with Krellbot and six with the other tool.
+- Only replace someone who withdraws: the next recruit takes the same
+  code. Never replace anyone because of how they did. Note the number of
+  withdrawals for the report.
+
+## Consent
+
+Read this aloud. Type `consent` only after a clear yes.
+
+> We are comparing how clearly a few simulators explain their decisions.
+> There are six short tasks, each timed separately. Use only the screen
+> and answer aloud. Tell me when an answer is final, or when you want to
+> stop. I will keep only a session number, the task order, the times,
+> whether I helped and right or wrong marks, on this computer. You can
+> say no or stop at any time without giving a reason.
+
+## Run a session
+
+From the Krellbot checkout, with Python 3.10 or newer, on Windows, macOS
+or Linux:
 
 ```sh
-python -m scripts.study_packet report competitive "$HOME/krell-trial" --verified
+python scripts/competitive_trial.py collect P01 ~/krell-trial
 ```
 
-The report requires a complete ten-person cohort and sixty ordered
-attempts. For **each competitor separately**, Krellbot's median elapsed
-time must be at most 75% of that competitor's median. A second comparison
-uses only users correct on both attempts to prevent fast errors from
-creating a speed win. It must also meet 75% and have at least one such
-pair. The reported paired medians list Krellbot first. Report the sample
-size beside each median. Include the number correct overall and for
-each part. No count may drop, and assisted answers get zero. Never
-pool a failing comparison into a passing average. Publish the versions,
-conditions, limitations and failed or unavailable comparisons. A
-ten-person study describes this cohort and these tasks only.
+- Before each task the script names the tool and what to open. Press
+  Enter to show the task: the timer starts then and includes reading.
+- Press Enter at the first final answer or give-up. At ten minutes say
+  time is up and press Enter. If you pressed Enter early by mistake, say
+  so when asked.
+- Give no hints and press nothing for them. If you helped, answer no to
+  unaided. Grade each part privately with that tool's key, using the
+  C-09 scoring rules. Give no feedback until all six tasks are over.
+- Once a task is graded, the script wipes the terminal and its
+  scrollback, as in C-09. Use the same terminal checks.
+- After the six tasks ask again, then type `save`. Anything else, or
+  Ctrl-C at any point, saves nothing. If someone withdraws after saving,
+  delete their file.
+
+## How the report decides
+
+For each slot, separately:
+
+- Speed: each tool's median over all twelve people. A task counts at its
+  time only if all three parts are correct, unaided, the timer stopped
+  at the answer and it took under 600,000 ms. Anything else, including a
+  give-up, help or a mistimed task, counts as 600,000 ms, so a fast wrong
+  answer never helps either tool. With twelve times the median is the
+  mean of the middle two. The slot needs Krellbot's median to be at most
+  75% of the other tool's. This is checked in whole numbers, so 24.9%
+  never passes as 25%, and the printed percentage is cut, never rounded
+  up.
+- Accuracy: Krellbot needs at least as many fully correct answers as the
+  other tool, and at least as many correct for each of the three parts.
+  Equal counts pass. A faster but less accurate Krellbot does not.
+
+A slot is met only when both hold. No slot can make up for another.
+
+## What it can and cannot show
+
+It can show how these twelve people did on these six tasks, with these
+versions and this setup. It cannot show that one tool explains better
+in general: twelve people are too few for a general claim, the report
+runs no significance test, the other tools' tasks are prepared by the
+owner and may be easier or harder than Krellbot's, and the moderator
+knows which tool is on screen. Krellbot's two waiting tasks share one
+screen, so whichever comes second also measures practice; each comes
+first for half the people. Report every slot, met or not, with the
+protocol version, the setup, the versions and the number of
+withdrawals.
+
+## Score the trial
+
+```sh
+python scripts/competitive_trial.py report ~/krell-trial
+```
+
+Until `setup.json` is complete and P01.json to P12.json are all saved,
+the report says what is missing and gives no result. It refuses a
+damaged, changed or hand-edited file and names it. The fingerprints
+catch accidental changes, not deliberate forgery, so never edit a
+session file. `tests/test_competitive_trial.py` checks the kit with
+made-up setups and sessions only. Those are not results.

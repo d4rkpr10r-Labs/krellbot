@@ -1,859 +1,122 @@
 {
   "schema": 1,
-  "bars": [
-    {
-      "barTs": 1772409600000,
-      "close": "2994.00",
-      "low": "2988.01",
-      "open": "3000.00"
+  "venue": "coinbase",
+  "pair": "ETH-USD",
+  "timeframe": "1h",
+  "bar_count": 24,
+  "starting_cash": "1000",
+  "fee_bps": 120,
+  "slippage_bps": 5,
+  "fill_model": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings.",
+  "stop_models": {
+    "static_v1": "Keep the entry signal\u2019s protective stop until the position closes.",
+    "ratcheted_v1": "After each continuing entry signal, raise the stop if higher. The new level applies from the next bar."
+  },
+  "bar": 10,
+  "candles": {
+    "9": {
+      "close": "3601.79"
     },
-    {
-      "barTs": 1772413200000,
-      "close": "2982.04",
-      "low": "2976.08",
-      "open": "2991.01"
+    "10": {
+      "open": "3061.52",
+      "low": "3009.57"
     },
-    {
-      "barTs": 1772416800000,
-      "close": "2967.14",
-      "low": "2961.21",
-      "open": "2979.06"
-    },
-    {
-      "barTs": 1772420400000,
-      "close": "2955.28",
-      "low": "2949.37",
-      "open": "2964.17"
-    },
-    {
-      "barTs": 1772424000000,
-      "close": "3046.99",
-      "low": "2952.32",
-      "open": "2958.24"
-    },
-    {
-      "barTs": 1772427600000,
-      "close": "3156.79",
-      "low": "3043.94",
-      "open": "3050.04"
-    },
-    {
-      "barTs": 1772431200000,
-      "close": "3286.35",
-      "low": "3153.63",
-      "open": "3159.95"
-    },
-    {
-      "barTs": 1772434800000,
-      "close": "3404.78",
-      "low": "3283.06",
-      "open": "3289.64"
-    },
-    {
-      "barTs": 1772438400000,
-      "close": "3510.43",
-      "low": "3401.36",
-      "open": "3408.18"
-    },
-    {
-      "barTs": 1772442000000,
-      "close": "3601.79",
-      "low": "3506.91",
-      "open": "3513.94"
-    },
-    {
-      "barTs": 1772445600000,
-      "close": "3015.60",
-      "low": "3009.57",
-      "open": "3061.52"
-    },
-    {
-      "barTs": 1772449200000,
-      "close": "2613.92",
-      "low": "2608.69",
+    "11": {
       "open": "2653.73"
-    },
-    {
-      "barTs": 1772452800000,
-      "close": "2317.24",
-      "low": "2312.61",
-      "open": "2352.53"
-    },
-    {
-      "barTs": 1772456400000,
-      "close": "2099.88",
-      "low": "2095.68",
-      "open": "2131.86"
-    },
-    {
-      "barTs": 1772460000000,
-      "close": "1944.28",
-      "low": "1940.39",
-      "open": "1973.89"
-    },
-    {
-      "barTs": 1772463600000,
-      "close": "1819.36",
-      "low": "1815.72",
-      "open": "1847.07"
-    },
-    {
-      "barTs": 1772467200000,
-      "close": "1873.94",
-      "low": "1815.72",
-      "open": "1819.36"
-    },
-    {
-      "barTs": 1772470800000,
-      "close": "1920.79",
-      "low": "1870.19",
-      "open": "1873.94"
-    },
-    {
-      "barTs": 1772474400000,
-      "close": "1872.77",
-      "low": "1869.02",
-      "open": "1920.79"
-    },
-    {
-      "barTs": 1772478000000,
-      "close": "1816.59",
-      "low": "1812.96",
-      "open": "1872.77"
-    },
-    {
-      "barTs": 1772481600000,
-      "close": "1871.09",
-      "low": "1812.96",
-      "open": "1816.59"
-    },
-    {
-      "barTs": 1772485200000,
-      "close": "1927.22",
-      "low": "1867.35",
-      "open": "1871.09"
-    },
-    {
-      "barTs": 1772488800000,
-      "close": "1879.04",
-      "low": "1875.28",
-      "open": "1927.22"
-    },
-    {
-      "barTs": 1772492400000,
-      "close": "1954.20",
-      "low": "1875.28",
-      "open": "1879.04"
     }
-  ],
-  "scenarios": [
+  },
+  "original_atr": 2,
+  "distances": [
     {
-      "pack": {
-        "schema_version": 1,
-        "id": "j10-eth-breakout",
-        "version": "1.0.0",
-        "label": "ETH range breakout",
-        "author": "paper-run-fills tests",
-        "timeframe": "1h",
-        "indicators": {
-          "top": {
-            "fn": "sma",
-            "src": "high",
-            "len": 4
-          },
-          "floor": {
-            "fn": "sma",
-            "src": "low",
-            "len": 4
-          }
-        },
-        "entry": {
-          "all": [
-            [
-              "close",
-              ">",
-              "top"
-            ],
-            [
-              "volume",
-              ">",
-              150
-            ]
-          ]
-        },
-        "exit": {
-          "any": [
-            [
-              "close",
-              "<",
-              "floor"
-            ],
-            [
-              "volume",
-              "<=",
-              150
-            ]
-          ]
-        },
-        "risk": {
-          "max_account_pct": 33,
-          "stop": {
-            "type": "atr",
-            "len": 4,
-            "mult": 1
-          }
-        },
-        "markets": [
-          {
-            "venue": "coinbase",
-            "pair": "ETH-USD"
-          }
-        ]
-      },
-      "fixed": {
-        "schema_version": "1",
-        "status": "simulated",
-        "engine_version": "0.9.7",
-        "venue": "coinbase",
-        "pair": "ETH-USD",
-        "pack_id": "j10-eth-breakout",
-        "pack_sha256": "b2ca140db9fcfc09cfe47f93d4f27610d5819f202390b92670a626e5d1657c0d",
-        "data_manifest_sha256": "e00e985d04c754cff0296a3ba0570018e44c61d91761d0d88898b28c15e9ae93",
-        "stop_model": {
-          "id": "static_v1",
-          "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-        },
-        "fill_model": {
-          "id": "next_open",
-          "version": 1,
-          "resolution": "bar",
-          "timeframe": "1h",
-          "size": "unknown",
-          "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-        },
-        "fee_bps": 120,
-        "slippage_bps": 5,
-        "starting_cash": "1000",
-        "history_bars": 0,
-        "trade_from_ms": 1772409600000,
-        "to_ms": 1772492400000,
-        "selected": {
-          "bar_ts": 1772445600000,
-          "index": 10,
-          "signal": "exit",
-          "queued": "sell",
-          "position_before": "long",
-          "position_after": "long",
-          "stop_before": "3005.437500000000105",
-          "stop_after": "3005.437500000000105",
-          "fills": [],
-          "unfunded": false
-        },
-        "scenario_sha256": "28185b3d22a3498faef7a37bb28cf266dc7c5b742431c6554c330733413183a7",
-        "ordered_decision_sha256": "c63c7a2ac83e1a57c16a92cd3daa9fac9c45c99faf5154fadb97210dbfd95b98",
-        "cash_sha256": "90fb06e44fe384532b238502b776099084231a6bcad92eac9a6a17ec87995d03",
-        "bar_count": 24,
-        "stop_count": 1,
+      "atr": 1,
+      "static_v1": {
+        "stop": "3005.437500000000105",
+        "position": "long",
+        "queued": "exit",
         "first_stop": {
           "index": 11,
-          "bar_ts": 1772449200000,
           "trigger": "3005.437500000000105",
           "price": "2652.4031350"
-        },
-        "raise_count": 0,
-        "final_equity": "926.1538433306100508",
-        "pnl": "-73.8461566693899492"
+        }
       },
-      "ratchet": {
-        "schema_version": "1",
-        "status": "simulated",
-        "engine_version": "0.9.7",
-        "venue": "coinbase",
-        "pair": "ETH-USD",
-        "pack_id": "j10-eth-breakout",
-        "pack_sha256": "b2ca140db9fcfc09cfe47f93d4f27610d5819f202390b92670a626e5d1657c0d",
-        "data_manifest_sha256": "e00e985d04c754cff0296a3ba0570018e44c61d91761d0d88898b28c15e9ae93",
-        "stop_model": {
-          "id": "ratcheted_v1",
-          "assumptions": "After each continuing entry signal, raise the stop if higher. The new level applies from the next bar."
-        },
-        "fill_model": {
-          "id": "next_open",
-          "version": 1,
-          "resolution": "bar",
-          "timeframe": "1h",
-          "size": "unknown",
-          "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-        },
-        "fee_bps": 120,
-        "slippage_bps": 5,
-        "starting_cash": "1000",
-        "history_bars": 0,
-        "trade_from_ms": 1772409600000,
-        "to_ms": 1772492400000,
-        "selected": {
-          "bar_ts": 1772445600000,
-          "index": 10,
-          "signal": "exit",
-          "queued": null,
-          "position_before": "long",
-          "position_after": "flat",
-          "stop_before": "3502.45150634765634",
-          "stop_after": null,
-          "fills": [
-            {
-              "kind": "stop",
-              "trigger": "3502.45150634765634",
-              "price": "3059.9892400",
-              "qty": "0.10685892"
-            }
-          ],
-          "unfunded": false
-        },
-        "scenario_sha256": "333872af6828b4f41df8874cfaf4932e0c50a382fb3485fd0497f0bd1f55aff4",
-        "ordered_decision_sha256": "ef7b91586b2c8ba153fd062b25d2470276d8c06d8674527d41aa88289fe9224d",
-        "cash_sha256": "8c6d028d793390f61a26d3d692df9bef1d1541039c0d33345c0dae40f5a8034d",
-        "bar_count": 24,
-        "stop_count": 1,
+      "ratcheted_v1": {
+        "stop": "3502.45150634765634",
+        "position": "flat",
+        "queued": null,
         "first_stop": {
           "index": 10,
-          "bar_ts": 1772445600000,
           "trigger": "3502.45150634765634",
           "price": "3059.9892400"
-        },
-        "raise_count": 6,
-        "final_equity": "968.1038558721234112",
-        "pnl": "-31.8961441278765888"
+        }
       }
     },
     {
-      "pack": {
-        "schema_version": 1,
-        "id": "j10-eth-breakout",
-        "version": "1.0.0",
-        "label": "ETH range breakout",
-        "author": "paper-run-fills tests",
-        "timeframe": "1h",
-        "indicators": {
-          "top": {
-            "fn": "sma",
-            "src": "high",
-            "len": 4
-          },
-          "floor": {
-            "fn": "sma",
-            "src": "low",
-            "len": 4
-          }
-        },
-        "entry": {
-          "all": [
-            [
-              "close",
-              ">",
-              "top"
-            ],
-            [
-              "volume",
-              ">",
-              150
-            ]
-          ]
-        },
-        "exit": {
-          "any": [
-            [
-              "close",
-              "<",
-              "floor"
-            ],
-            [
-              "volume",
-              "<=",
-              150
-            ]
-          ]
-        },
-        "risk": {
-          "max_account_pct": 33,
-          "stop": {
-            "type": "atr",
-            "len": 4,
-            "mult": 2
-          }
-        },
-        "markets": [
-          {
-            "venue": "coinbase",
-            "pair": "ETH-USD"
-          }
-        ]
-      },
-      "fixed": {
-        "schema_version": "1",
-        "status": "simulated",
-        "engine_version": "0.9.7",
-        "venue": "coinbase",
-        "pair": "ETH-USD",
-        "pack_id": "j10-eth-breakout",
-        "pack_sha256": "7ea79d7a2cef8c96d3246e28ee6c891ce333c29715fdde36247348d70fbf1185",
-        "data_manifest_sha256": "e00e985d04c754cff0296a3ba0570018e44c61d91761d0d88898b28c15e9ae93",
-        "stop_model": {
-          "id": "static_v1",
-          "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-        },
-        "fill_model": {
-          "id": "next_open",
-          "version": 1,
-          "resolution": "bar",
-          "timeframe": "1h",
-          "size": "unknown",
-          "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-        },
-        "fee_bps": 120,
-        "slippage_bps": 5,
-        "starting_cash": "1000",
-        "history_bars": 0,
-        "trade_from_ms": 1772409600000,
-        "to_ms": 1772492400000,
-        "selected": {
-          "bar_ts": 1772445600000,
-          "index": 10,
-          "signal": "exit",
-          "queued": "sell",
-          "position_before": "long",
-          "position_after": "long",
-          "stop_before": "2963.885000000000210",
-          "stop_after": "2963.885000000000210",
-          "fills": [],
-          "unfunded": false
-        },
-        "scenario_sha256": "093eb9324a8439c605d5f8d4febcfc240c44e11b9d7d0c2f1330a07dbca599dc",
-        "ordered_decision_sha256": "514a67aedf0545d066c76815dec68579f32b63005fc991e2289c57cfe6c428fe",
-        "cash_sha256": "90fb06e44fe384532b238502b776099084231a6bcad92eac9a6a17ec87995d03",
-        "bar_count": 24,
-        "stop_count": 1,
+      "atr": 2,
+      "static_v1": {
+        "stop": "2963.885000000000210",
+        "position": "long",
+        "queued": "exit",
         "first_stop": {
           "index": 11,
-          "bar_ts": 1772449200000,
           "trigger": "2963.885000000000210",
           "price": "2652.4031350"
-        },
-        "raise_count": 0,
-        "final_equity": "926.1538433306100508",
-        "pnl": "-73.8461566693899492"
+        }
       },
-      "ratchet": {
-        "schema_version": "1",
-        "status": "simulated",
-        "engine_version": "0.9.7",
-        "venue": "coinbase",
-        "pair": "ETH-USD",
-        "pack_id": "j10-eth-breakout",
-        "pack_sha256": "7ea79d7a2cef8c96d3246e28ee6c891ce333c29715fdde36247348d70fbf1185",
-        "data_manifest_sha256": "e00e985d04c754cff0296a3ba0570018e44c61d91761d0d88898b28c15e9ae93",
-        "stop_model": {
-          "id": "ratcheted_v1",
-          "assumptions": "After each continuing entry signal, raise the stop if higher. The new level applies from the next bar."
-        },
-        "fill_model": {
-          "id": "next_open",
-          "version": 1,
-          "resolution": "bar",
-          "timeframe": "1h",
-          "size": "unknown",
-          "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-        },
-        "fee_bps": 120,
-        "slippage_bps": 5,
-        "starting_cash": "1000",
-        "history_bars": 0,
-        "trade_from_ms": 1772409600000,
-        "to_ms": 1772492400000,
-        "selected": {
-          "bar_ts": 1772445600000,
-          "index": 10,
-          "signal": "exit",
-          "queued": null,
-          "position_before": "long",
-          "position_after": "flat",
-          "stop_before": "3403.11301269531268",
-          "stop_after": null,
-          "fills": [
-            {
-              "kind": "stop",
-              "trigger": "3403.11301269531268",
-              "price": "3059.9892400",
-              "qty": "0.10685892"
-            }
-          ],
-          "unfunded": false
-        },
-        "scenario_sha256": "08adde421aec1cd65b090608742b0e39f08addd91caff83885084c5e92e68d37",
-        "ordered_decision_sha256": "6e0f10d5be6d1dd312daeb663f1ef869b505369eb599a50801cb1add5bccbdef",
-        "cash_sha256": "8c6d028d793390f61a26d3d692df9bef1d1541039c0d33345c0dae40f5a8034d",
-        "bar_count": 24,
-        "stop_count": 1,
+      "ratcheted_v1": {
+        "stop": "3403.11301269531268",
+        "position": "flat",
+        "queued": null,
         "first_stop": {
           "index": 10,
-          "bar_ts": 1772445600000,
           "trigger": "3403.11301269531268",
           "price": "3059.9892400"
-        },
-        "raise_count": 6,
-        "final_equity": "968.1038558721234112",
-        "pnl": "-31.8961441278765888"
+        }
       }
     },
     {
-      "pack": {
-        "schema_version": 1,
-        "id": "j10-eth-breakout",
-        "version": "1.0.0",
-        "label": "ETH range breakout",
-        "author": "paper-run-fills tests",
-        "timeframe": "1h",
-        "indicators": {
-          "top": {
-            "fn": "sma",
-            "src": "high",
-            "len": 4
-          },
-          "floor": {
-            "fn": "sma",
-            "src": "low",
-            "len": 4
-          }
-        },
-        "entry": {
-          "all": [
-            [
-              "close",
-              ">",
-              "top"
-            ],
-            [
-              "volume",
-              ">",
-              150
-            ]
-          ]
-        },
-        "exit": {
-          "any": [
-            [
-              "close",
-              "<",
-              "floor"
-            ],
-            [
-              "volume",
-              "<=",
-              150
-            ]
-          ]
-        },
-        "risk": {
-          "max_account_pct": 33,
-          "stop": {
-            "type": "atr",
-            "len": 4,
-            "mult": 4
-          }
-        },
-        "markets": [
-          {
-            "venue": "coinbase",
-            "pair": "ETH-USD"
-          }
-        ]
-      },
-      "fixed": {
-        "schema_version": "1",
-        "status": "simulated",
-        "engine_version": "0.9.7",
-        "venue": "coinbase",
-        "pair": "ETH-USD",
-        "pack_id": "j10-eth-breakout",
-        "pack_sha256": "a91ba96b193590a05ff6db6b4bbca15af7a356d0173ccab9228feb40f5b49f48",
-        "data_manifest_sha256": "e00e985d04c754cff0296a3ba0570018e44c61d91761d0d88898b28c15e9ae93",
-        "stop_model": {
-          "id": "static_v1",
-          "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-        },
-        "fill_model": {
-          "id": "next_open",
-          "version": 1,
-          "resolution": "bar",
-          "timeframe": "1h",
-          "size": "unknown",
-          "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-        },
-        "fee_bps": 120,
-        "slippage_bps": 5,
-        "starting_cash": "1000",
-        "history_bars": 0,
-        "trade_from_ms": 1772409600000,
-        "to_ms": 1772492400000,
-        "selected": {
-          "bar_ts": 1772445600000,
-          "index": 10,
-          "signal": "exit",
-          "queued": "sell",
-          "position_before": "long",
-          "position_after": "long",
-          "stop_before": "2880.780000000000420",
-          "stop_after": "2880.780000000000420",
-          "fills": [],
-          "unfunded": false
-        },
-        "scenario_sha256": "930faee5c945db6512f6d700cee4bdc2eba10b37b850482b7f1332390976fd7c",
-        "ordered_decision_sha256": "323b33764ebb1b08831c671755f04e33cc1d35baa47c1da21ebdc15bb9b3438c",
-        "cash_sha256": "90fb06e44fe384532b238502b776099084231a6bcad92eac9a6a17ec87995d03",
-        "bar_count": 24,
-        "stop_count": 1,
+      "atr": 4,
+      "static_v1": {
+        "stop": "2880.780000000000420",
+        "position": "long",
+        "queued": "exit",
         "first_stop": {
           "index": 11,
-          "bar_ts": 1772449200000,
           "trigger": "2880.780000000000420",
           "price": "2652.4031350"
-        },
-        "raise_count": 0,
-        "final_equity": "926.1538433306100508",
-        "pnl": "-73.8461566693899492"
+        }
       },
-      "ratchet": {
-        "schema_version": "1",
-        "status": "simulated",
-        "engine_version": "0.9.7",
-        "venue": "coinbase",
-        "pair": "ETH-USD",
-        "pack_id": "j10-eth-breakout",
-        "pack_sha256": "a91ba96b193590a05ff6db6b4bbca15af7a356d0173ccab9228feb40f5b49f48",
-        "data_manifest_sha256": "e00e985d04c754cff0296a3ba0570018e44c61d91761d0d88898b28c15e9ae93",
-        "stop_model": {
-          "id": "ratcheted_v1",
-          "assumptions": "After each continuing entry signal, raise the stop if higher. The new level applies from the next bar."
-        },
-        "fill_model": {
-          "id": "next_open",
-          "version": 1,
-          "resolution": "bar",
-          "timeframe": "1h",
-          "size": "unknown",
-          "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-        },
-        "fee_bps": 120,
-        "slippage_bps": 5,
-        "starting_cash": "1000",
-        "history_bars": 0,
-        "trade_from_ms": 1772409600000,
-        "to_ms": 1772492400000,
-        "selected": {
-          "bar_ts": 1772445600000,
-          "index": 10,
-          "signal": "exit",
-          "queued": null,
-          "position_before": "long",
-          "position_after": "flat",
-          "stop_before": "3204.43602539062536",
-          "stop_after": null,
-          "fills": [
-            {
-              "kind": "stop",
-              "trigger": "3204.43602539062536",
-              "price": "3059.9892400",
-              "qty": "0.10685892"
-            }
-          ],
-          "unfunded": false
-        },
-        "scenario_sha256": "77d6186acffe58b6e49c0477d74a6d434cbdf58d709cb137fdeac37bda569964",
-        "ordered_decision_sha256": "68bc136012436a75fa33f3c3e5cfe87f248298eda9a62bff6f5d83bc4ac5e830",
-        "cash_sha256": "8c6d028d793390f61a26d3d692df9bef1d1541039c0d33345c0dae40f5a8034d",
-        "bar_count": 24,
-        "stop_count": 1,
+      "ratcheted_v1": {
+        "stop": "3204.43602539062536",
+        "position": "flat",
+        "queued": null,
         "first_stop": {
           "index": 10,
-          "bar_ts": 1772445600000,
           "trigger": "3204.43602539062536",
           "price": "3059.9892400"
-        },
-        "raise_count": 6,
-        "final_equity": "968.1038558721234112",
-        "pnl": "-31.8961441278765888"
+        }
       }
     },
     {
-      "pack": {
-        "schema_version": 1,
-        "id": "j10-eth-breakout",
-        "version": "1.0.0",
-        "label": "ETH range breakout",
-        "author": "paper-run-fills tests",
-        "timeframe": "1h",
-        "indicators": {
-          "top": {
-            "fn": "sma",
-            "src": "high",
-            "len": 4
-          },
-          "floor": {
-            "fn": "sma",
-            "src": "low",
-            "len": 4
-          }
-        },
-        "entry": {
-          "all": [
-            [
-              "close",
-              ">",
-              "top"
-            ],
-            [
-              "volume",
-              ">",
-              150
-            ]
-          ]
-        },
-        "exit": {
-          "any": [
-            [
-              "close",
-              "<",
-              "floor"
-            ],
-            [
-              "volume",
-              "<=",
-              150
-            ]
-          ]
-        },
-        "risk": {
-          "max_account_pct": 33,
-          "stop": {
-            "type": "atr",
-            "len": 4,
-            "mult": 7
-          }
-        },
-        "markets": [
-          {
-            "venue": "coinbase",
-            "pair": "ETH-USD"
-          }
-        ]
-      },
-      "fixed": {
-        "schema_version": "1",
-        "status": "simulated",
-        "engine_version": "0.9.7",
-        "venue": "coinbase",
-        "pair": "ETH-USD",
-        "pack_id": "j10-eth-breakout",
-        "pack_sha256": "dc845023d32d22d416398079114ce913837c1bfb0d1038d696e7f141c139734a",
-        "data_manifest_sha256": "e00e985d04c754cff0296a3ba0570018e44c61d91761d0d88898b28c15e9ae93",
-        "stop_model": {
-          "id": "static_v1",
-          "assumptions": "Keep the entry signal\u2019s protective stop until the position closes."
-        },
-        "fill_model": {
-          "id": "next_open",
-          "version": 1,
-          "resolution": "bar",
-          "timeframe": "1h",
-          "size": "unknown",
-          "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-        },
-        "fee_bps": 120,
-        "slippage_bps": 5,
-        "starting_cash": "1000",
-        "history_bars": 0,
-        "trade_from_ms": 1772409600000,
-        "to_ms": 1772492400000,
-        "selected": {
-          "bar_ts": 1772445600000,
-          "index": 10,
-          "signal": "exit",
-          "queued": "sell",
-          "position_before": "long",
-          "position_after": "long",
-          "stop_before": "2756.122500000000735",
-          "stop_after": "2756.122500000000735",
-          "fills": [],
-          "unfunded": false
-        },
-        "scenario_sha256": "7d1c8d5f8a276f8add5a0bdd2b3d929dfd70af01127df4840e0138a50bd9cea1",
-        "ordered_decision_sha256": "1affbc628da5ddf15a60910ea93b72daaaadb050d0513601adad84ff65a5586e",
-        "cash_sha256": "90fb06e44fe384532b238502b776099084231a6bcad92eac9a6a17ec87995d03",
-        "bar_count": 24,
-        "stop_count": 1,
+      "atr": 7,
+      "static_v1": {
+        "stop": "2756.122500000000735",
+        "position": "long",
+        "queued": "exit",
         "first_stop": {
           "index": 11,
-          "bar_ts": 1772449200000,
           "trigger": "2756.122500000000735",
           "price": "2652.4031350"
-        },
-        "raise_count": 0,
-        "final_equity": "926.1538433306100508",
-        "pnl": "-73.8461566693899492"
+        }
       },
-      "ratchet": {
-        "schema_version": "1",
-        "status": "simulated",
-        "engine_version": "0.9.7",
-        "venue": "coinbase",
-        "pair": "ETH-USD",
-        "pack_id": "j10-eth-breakout",
-        "pack_sha256": "dc845023d32d22d416398079114ce913837c1bfb0d1038d696e7f141c139734a",
-        "data_manifest_sha256": "e00e985d04c754cff0296a3ba0570018e44c61d91761d0d88898b28c15e9ae93",
-        "stop_model": {
-          "id": "ratcheted_v1",
-          "assumptions": "After each continuing entry signal, raise the stop if higher. The new level applies from the next bar."
-        },
-        "fill_model": {
-          "id": "next_open",
-          "version": 1,
-          "resolution": "bar",
-          "timeframe": "1h",
-          "size": "unknown",
-          "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
-        },
-        "fee_bps": 120,
-        "slippage_bps": 5,
-        "starting_cash": "1000",
-        "history_bars": 0,
-        "trade_from_ms": 1772409600000,
-        "to_ms": 1772492400000,
-        "selected": {
-          "bar_ts": 1772445600000,
-          "index": 10,
-          "signal": "exit",
-          "queued": "sell",
-          "position_before": "long",
-          "position_after": "long",
-          "stop_before": "2906.42054443359438",
-          "stop_after": "2906.42054443359438",
-          "fills": [],
-          "unfunded": false
-        },
-        "scenario_sha256": "fde5aa92cd9fbd373081c5dda4e6e8400708ae4dba53893f9d8b9a2ae69fd085",
-        "ordered_decision_sha256": "c880a102b76ea658ae4b3d8c52c3b31998f8411523010018996d4f2cc72b5487",
-        "cash_sha256": "90fb06e44fe384532b238502b776099084231a6bcad92eac9a6a17ec87995d03",
-        "bar_count": 24,
-        "stop_count": 1,
+      "ratcheted_v1": {
+        "stop": "2906.42054443359438",
+        "position": "long",
+        "queued": "exit",
         "first_stop": {
           "index": 11,
-          "bar_ts": 1772449200000,
           "trigger": "2906.42054443359438",
           "price": "2652.4031350"
-        },
-        "raise_count": 4,
-        "final_equity": "926.1538433306100508",
-        "pnl": "-73.8461566693899492"
+        }
       }
     }
   ]
