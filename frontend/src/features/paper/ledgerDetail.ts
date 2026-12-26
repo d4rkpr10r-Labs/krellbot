@@ -120,7 +120,9 @@ function safetyClauses(d: Detail): string[] {
 function tickSummary(d: Detail): string {
   const reason = text(d.reason);
   if (reason === "no_candles") {
-    return "No market data to read";
+    // A paper run with no rules to follow reads no candle and says why (`strategy_rules_unavailable`).
+    const unread = text(d.intent_refused);
+    return unread !== "" ? intentRefused(d, unread, null) : "No market data to read";
   }
   const tickRefused = TICK_REFUSED.get(reason);
   if (tickRefused !== undefined) {
