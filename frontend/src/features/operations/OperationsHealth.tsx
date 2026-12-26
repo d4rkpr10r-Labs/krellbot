@@ -1,145 +1,359 @@
-import { useEffect, useState } from "react";
+/**
+ * Paper run health on Operations (O-02): each paper run's health and next
+ * check, pushed over one authenticated event stream while the page is open.
+ *
+ * Health is the engine's own word for the run. Spot runs use paper health's
+ * rule, so Run and Operations agree. A time the workstation cannot know
+ * reads "—": the panel never makes one up. Deployments already shows each
+ * spot run's last check, and the freeze panel shows the freeze, so neither
+ * is repeated here. A pushed freeze change asks that panel to read again.
+ *
+ * Only a lost connection is announced. Routine pushes, every two seconds,
+ * change the table without a word.
+ *
+ * Each reading also carries the last capture pass's record, shown in a panel
+ * of its own after this one (CaptureStatus): it never changes what this
+ * panel says, and a record that cannot be shown never hides this reading.
+ * Nor does this panel change that one: a reading whose paper part cannot be
+ * read still hands on its capture part.
+ */
+import { useEffect, useRef, useState, type JSX } from "react";
+import { formatMarket } from "../../components/format/marketName";
+import { plainTime } from "../../components/format/timeFormat";
+import { PROVIDERS } from "../markets/client";
+import { CaptureStatus, captureOf, type CaptureReading } from "./CaptureStatus";
+import { useEntryFreeze } from "./EntryFreeze";
 
-const endpoint = "/api/v1/operations/status";
-const statuses = {
-  clock_error: "Check the workstation clock", feed_error: "Feed unavailable",
-  check_incomplete: "Incomplete", no_candles: "No candles", stop_error: "Stop failed",
-  stale: "Stale", held: "Entries held", checked: "Checked", waiting: "Waiting",
-  paused: "Paused", stopped: "Stopped", refused: "Refused", unknown: "Unknown",
+const ENDPOINT = "/api/v1/operations/status";
+/** With no readable push for this long, the reading is hidden as stale. */
+export const SILENCE_MS = 20_000;
+const READ_TIMEOUT_MS = 10_000;
+
+const SPOT_HEALTH: Record<string, string> = {
+  waiting: "No check yet",
+  checked: "Checked",
+  filled: "Simulated trade",
+  held: "New buys held",
+  paused: "New buys paused",
+  blocked: "Needs attention",
+  feed_error: "Feed error",
+  check_incomplete: "Check incomplete",
+  no_candles: "No candles yet",
+  stale_candles: "Market data out of date",
+  stale_rules: "Market rules out of date",
+  stale_check: "Check overdue",
+  refused: "Check refused",
+  unavailable: "Unavailable",
+  clock_error: "Clock error",
 };
-type Check = {
-  venue: string; market: string; health: keyof typeof statuses;
-  file_only?: boolean; eligible?: boolean; last_ms: number | null; next_ms: number | null;
+const EVENT_HEALTH: Record<string, string> = {
+  waiting: "No check yet",
+  checked: "Checked",
+  stale: "Check overdue",
+  refused: "Check refused",
+  paused: "Paused",
+  stopped: "Stopped",
+  clock_error: "Clock error",
+};
+
+type Row = {
+  venue: string;
+  market: string;
+  health: string;
+  next_ms: number | null;
+  file_only?: boolean;
+  eligible?: boolean;
+  last_ms?: number | null;
 };
 type Status = {
-  schema_version: number; as_of_ms: number; frozen: boolean;
+  schema_version: 1;
+  as_of_ms: number;
+  frozen: boolean;
   schedule: {
-    enabled: boolean | null; capacity: number; offline: boolean; error: boolean;
-    next_tick_ms: number | null; period_ms: number;
+    enabled: boolean | null;
+    error: boolean;
+    offline: boolean;
+    capacity: number;
+    period_ms: number;
+    next_tick_ms: number | null;
   };
-  spot: Check[] | null; events: Check[] | null;
+  spot: Row[] | null;
+  events: Row[] | null;
 };
+type Mode = "connecting" | "live" | "reconnecting" | "stopped";
 
-const instant = (ms: number | null) => ms === null ? "Unknown" : new Date(ms).toLocaleString();
+/** A closed word from the server, or "Unknown": never an inherited property. */
+const label = (words: Record<string, string>, key: string, fallback = "Unknown"): string =>
+  Object.hasOwn(words, key) ? words[key]! : fallback;
 
-function valid(data: Status) {
-  const stamp = (ms: number | null) => ms === null || (Number.isSafeInteger(ms) && ms > 0 && ms < 8.64e15);
-  const schedule = data?.schedule;
-  return data?.schema_version === 1 && data.as_of_ms !== null && stamp(data.as_of_ms)
-    && typeof data.frozen === "boolean" && !!schedule && stamp(schedule.next_tick_ms)
+const isStamp = (value: unknown): boolean =>
+  value === null || (Number.isSafeInteger(value) && (value as number) > 0);
+
+function isRows(rows: unknown, events: boolean): boolean {
+  return rows === null || (Array.isArray(rows) && rows.every((row: Partial<Row> | null) =>
+    typeof row?.venue === "string" && typeof row.market === "string" && typeof row.health === "string"
+    && isStamp(row.next_ms)
+    && (events ? typeof row.eligible === "boolean" && isStamp(row.last_ms) : typeof row.file_only === "boolean")));
+}
+
+/** A reading whose every field can be shown as it is. Anything else is not shown at all. */
+export function readable(data: unknown): data is Status {
+  const status = data as Partial<Status> | null;
+  const schedule = status?.schedule;
+  return status?.schema_version === 1 && Number.isSafeInteger(status.as_of_ms) && status.as_of_ms! > 0
+    && typeof status.frozen === "boolean" && !!schedule
     && (schedule.enabled === null || typeof schedule.enabled === "boolean")
     && typeof schedule.error === "boolean" && typeof schedule.offline === "boolean"
-    && Number.isInteger(schedule.capacity) && schedule.capacity > 0
-    && Number.isInteger(schedule.period_ms) && schedule.period_ms > 0
-    && [data.spot, data.events].every(rows => rows === null || (Array.isArray(rows)
-      && rows.every(row => typeof row?.market === "string" && typeof row.venue === "string"
-        && typeof row.health === "string" && Object.hasOwn(statuses, row.health)
-        && stamp(row.last_ms) && stamp(row.next_ms))))
-    && (data.events === null || data.events.every(row => typeof row.eligible === "boolean"));
+    && Number.isSafeInteger(schedule.capacity) && schedule.capacity > 0
+    && Number.isSafeInteger(schedule.period_ms) && schedule.period_ms > 0
+    && isStamp(schedule.next_tick_ms)
+    && isRows(status.spot, false) && isRows(status.events, true);
 }
 
-function Checks({ rows, spot }: { rows: Check[] | null; spot?: boolean }) {
-  if (rows === null) return <li>{spot ? "Spot" : "Event"} checks unavailable</li>;
-  if (!rows.length) return <li>{spot ? "No armed spot runs" : "No event runs"}</li>;
-  return rows.map((row, i) => (
-    <li key={i}>
-      <strong>{row.venue} · {row.market}</strong>
-      <span>{statuses[row.health]}</span>
-      <span>{instant(row.last_ms)}</span>
-      <span>{row.file_only ? "File only" : row.eligible === false ? "No check due" : instant(row.next_ms)}</span>
-    </li>
-  ));
+function Time({ ms }: { ms: number | null | undefined }): JSX.Element {
+  const shown = plainTime(ms);
+  return shown.iso === null ? <>{shown.text}</> : <time dateTime={shown.iso} title={shown.iso}>{shown.text}</time>;
 }
 
-export function OperationsHealth() {
-  const [attempt, retry] = useState(0);
-  const [connected, setConnected] = useState<boolean | null>(null);
+function scheduleLine({ schedule }: Status): string {
+  if (schedule.enabled === null) return "Automatic checks could not be read, so no next check is shown.";
+  if (!schedule.enabled) return "Automatic checks are off, so no next check is shown.";
+  const parts = [
+    `Automatic checks every ${Math.round(schedule.period_ms / 60_000)} min.`,
+    `Up to ${schedule.capacity} event runs per check.`,
+  ];
+  if (schedule.error) parts.push("The scheduler reported an error.");
+  if (schedule.offline) parts.push("Event feeds are offline, so event runs show no next check.");
+  return parts.join(" ");
+}
+
+function SpotRuns({ rows }: { rows: Row[] | null }): JSX.Element {
+  if (rows === null) return <p className="kbot-ops__empty">Spot run health could not be read.</p>;
+  if (rows.length === 0) return <p className="kbot-ops__empty">No paper spot runs.</p>;
+  return (
+    <div className="kbot-ops__scroll">
+      <table className="kbot-ops__table" data-testid="ops-health-spot">
+        <caption>Spot runs</caption>
+        <thead>
+          <tr><th scope="col">Market</th><th scope="col">Health</th><th scope="col">Next check</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={i}>
+              <td>{formatMarket({ venue: row.venue, pair: row.market })}</td>
+              <td>{label(SPOT_HEALTH, row.health)}</td>
+              <td>{row.file_only ? "Local files only" : <Time ms={row.next_ms} />}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function EventRuns({ rows }: { rows: Row[] | null }): JSX.Element {
+  if (rows === null) return <p className="kbot-ops__empty">Event run health could not be read.</p>;
+  if (rows.length === 0) return <p className="kbot-ops__empty">No paper event runs.</p>;
+  return (
+    <div className="kbot-ops__scroll">
+      <table className="kbot-ops__table" data-testid="ops-health-events">
+        <caption>Event runs</caption>
+        <thead>
+          <tr>
+            <th scope="col">Market</th><th scope="col">Health</th>
+            <th scope="col">Last check</th><th scope="col">Next check (estimate)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={i}>
+              <td>{label(PROVIDERS, row.venue, row.venue)} · {row.market}</td>
+              <td>{label(EVENT_HEALTH, row.health)}</td>
+              <td><Time ms={row.last_ms} /></td>
+              <td>{row.eligible ? <Time ms={row.next_ms} /> : "Not due"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const CONNECTION: Record<Mode, string> = {
+  connecting: "Connecting…",
+  live: "Live",
+  reconnecting: "Reconnecting…",
+  stopped: "Updates stopped",
+};
+
+export function OperationsHealth(): JSX.Element {
+  const [attempt, setAttempt] = useState(0);
+  const [mode, setMode] = useState<Mode>("connecting");
   const [status, setStatus] = useState<Status | null>(null);
+  // The latest reading's capture part, or null when there is no current reading.
+  const [capture, setCapture] = useState<CaptureReading | null>(null);
+  const [once, setOnce] = useState(false);
   const [reading, setReading] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+
   useEffect(() => {
     setStatus(null);
+    setCapture(null);
+    setOnce(false);
     if (typeof EventSource === "undefined") {
-      setConnected(false);
+      setMode("stopped");
       return;
     }
-    setConnected(null);
-    const source = new EventSource(endpoint + "/events");
-    let timeout: number;
-    const close = () => {
-      window.clearTimeout(timeout);
+    setMode("connecting");
+    const source = new EventSource(ENDPOINT + "/events");
+    let silence = 0;
+    const stop = (): void => {
+      window.clearTimeout(silence);
+      source.close();
+      setMode("stopped");
+      setStatus(null);
+      setCapture(null);
+    };
+    const wait = (): void => {
+      window.clearTimeout(silence);
+      silence = window.setTimeout(stop, SILENCE_MS);
+    };
+    wait();
+    source.addEventListener("status", (event) => {
+      let data: unknown = null;
+      try {
+        data = JSON.parse((event as MessageEvent<string>).data);
+      } catch {
+        // Not readable: handled below.
+      }
+      if (!readable(data)) {
+        stop();
+        setCapture(captureOf(data));
+        return;
+      }
+      wait();
+      setStatus(data);
+      setCapture(captureOf(data));
+      setOnce(false);
+      setMode("live");
+    });
+    source.onerror = () => {
+      // A closed stream is final. Otherwise the browser reconnects, and the
+      // last reading stays, dated, until the silence limit hides it.
+      if (source.readyState === EventSource.CLOSED) stop();
+      else setMode((current) => (current === "live" ? "reconnecting" : current));
+    };
+    return () => {
+      window.clearTimeout(silence);
       source.close();
     };
-    const fail = () => {
-      close();
-      setConnected(false);
-      setStatus(null);
-    };
-    timeout = window.setTimeout(fail, 20000);
-    source.onerror = () => {
-      setStatus(null);
-      if (source.readyState === EventSource.CLOSED) fail();
-      else setConnected(null); // EventSource reconnects after the bounded stream ends.
-    };
-    source.onmessage = event => {
-      try {
-        const data = JSON.parse(event.data);
-        if (!valid(data)) return fail();
-        window.clearTimeout(timeout);
-        timeout = window.setTimeout(fail, 20000);
-        setStatus(data);
-        setConnected(true);
-      } catch { fail(); }
-    };
-    return close;
   }, [attempt]);
 
-  async function read() {
+  useEffect(
+    () => () => {
+      request.current?.abort();
+      request.current = null;
+    },
+    [],
+  );
+
+  // A freeze or release from any tab or process reaches the freeze panel on
+  // the next push, not on its own next read.
+  const freeze = useEntryFreeze();
+  const engaged = freeze?.state?.engaged;
+  const refreshFreeze = freeze?.refresh;
+  const pushed = status !== null && !once ? status.frozen : undefined;
+  const lastPushed = useRef(pushed);
+  useEffect(() => {
+    if (pushed === lastPushed.current) return;
+    lastPushed.current = pushed;
+    if (pushed !== undefined && engaged !== undefined && pushed !== engaged) refreshFreeze?.();
+  }, [pushed, engaged, refreshFreeze]);
+
+  async function readOnce(): Promise<void> {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const deadline = window.setTimeout(() => controller.abort(), READ_TIMEOUT_MS);
     setReading(true);
-    setStatus(null);
+    setReadFailed(false);
+    let data: unknown = null;
     try {
-      const response = await fetch(endpoint, { cache: "no-store" });
-      const data = response.ok && await response.json();
-      if (valid(data)) setStatus(data);
-    } catch { setStatus(null); }
-    finally { setReading(false); }
+      const response = await fetch(ENDPOINT, {
+        credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
+      });
+      data = response.ok ? await response.json() : null;
+    } catch {
+      data = null;
+    } finally {
+      window.clearTimeout(deadline);
+    }
+    if (request.current !== controller) return;
+    request.current = null;
+    setReading(false);
+    if (readable(data)) {
+      setStatus(data);
+      setOnce(true);
+    } else {
+      setStatus(null);
+      setReadFailed(true);
+    }
+    setCapture(captureOf(data));
   }
 
-  const schedule = status?.schedule;
+  function retry(): void {
+    // The buttons go while the stream reconnects: keep keyboard focus in the panel.
+    heading.current?.focus();
+    request.current?.abort();
+    request.current = null;
+    setReading(false);
+    setReadFailed(false);
+    setAttempt((n) => n + 1);
+  }
+
+  const stopped = mode === "stopped";
+  // A read announces only its own failure. It never repeats that live updates stopped.
+  const notice = !stopped ? ""
+    : readFailed ? "Health could not be read."
+    : reading || once ? "" : "Live updates stopped.";
   return (
-    <section className="kbot-ops__panel ops-paper-health" data-testid="ops-paper-health">
+    <>
+    <section
+      className="kbot-ops__panel kbot-ops__health"
+      aria-labelledby="ops-health-title"
+      data-testid="ops-paper-health"
+    >
       <div className="kbot-ops__panel-head">
-        <h2 className="kbot-ops__panel-title">Paper run health</h2>
-        <span role="status">{connected ? "Updates connected" :
-          connected === null ? "Connecting…" : "Updates unavailable"}</span>
+        <h2 className="kbot-ops__panel-title" id="ops-health-title" ref={heading} tabIndex={-1}>Paper run health</h2>
+        <span className="kbot-ops__health-connection" data-testid="ops-health-connection">
+          {CONNECTION[mode]}
+        </span>
       </div>
-      {connected === false && (
-        <div className="kbot-ops__panel-head">
-          <button type="button" disabled={reading} onClick={read}>Read status once</button>
-          <button type="button" disabled={reading} onClick={() => retry(n => n + 1)}>Retry updates</button>
+      <p className="kbot-ops__health-alert" role="status">{notice}</p>
+      {stopped && (
+        <div className="kbot-ops__row-actions">
+          {/* Not disabled while reading: a disabled button would drop keyboard focus to the page. */}
+          <button type="button" aria-disabled={reading} onClick={() => { if (!reading) void readOnce(); }}>
+            {reading ? "Reading…" : "Read once"}
+          </button>
+          <button type="button" onClick={retry}>Retry updates</button>
         </div>
       )}
-      {schedule && status ? (
+      {status ? (
         <>
-          <div>
-            {connected ? "Run data at" : "One-time snapshot at"} {instant(status.as_of_ms)}
-            {" · "}{status.frozen ? "New entries frozen" : "Entry freeze off"}
-          </div>
-          <div>
-            Schedule {schedule.enabled === null ? "unknown" : schedule.enabled ? "on" : "off"}
-            {schedule.error && " · Scheduler error"}
-            {schedule.enabled && <> · Next tick around {instant(schedule.next_tick_ms)}</>}
-            {" · "}{schedule.period_ms / 60000} min interval
-            {" · "}{schedule.capacity} event checks per tick
-            {status.events && <> · {status.events.filter(row => row.eligible).length} eligible</>}
-            {schedule.offline && " · Event feeds offline"}
-          </div>
-          <ul>
-            <li><strong>Market</strong><strong>Health</strong><strong>Last check</strong><strong>Next estimate</strong></li>
-            <Checks rows={status.spot} spot />
-            <Checks rows={status.events} />
-          </ul>
+          <p className="kbot-ops__health-summary">
+            {once ? "Read once at " : "Read at "}<Time ms={status.as_of_ms} />. {scheduleLine(status)}
+          </p>
+          <SpotRuns rows={status.spot} />
+          <EventRuns rows={status.events} />
         </>
-      ) : connected === false && !reading && "Current status unknown"}
+      ) : stopped && !reading ? (
+        <p className="kbot-ops__empty">Health unknown.</p>
+      ) : null}
     </section>
+    <CaptureStatus pending={capture === null && !(stopped && !reading)} reading={capture} />
+    </>
   );
 }

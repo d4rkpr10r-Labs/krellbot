@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import pytest
 
@@ -25,7 +26,12 @@ def test_read_requires_session_and_does_not_disclose_operator_reason(tmp_path):
     assert body == {"schema_version": "1", "generation": 1, "engaged": True}
 
 
-def test_concurrent_freezes_and_restart_are_monotonic(tmp_path):
+def test_concurrent_freezes_and_restart_are_monotonic(tmp_path, monkeypatch):
+    # Exercise every durable transition even when Windows CI takes longer to
+    # flush contending writes. The separate busy-lock test covers denial.
+    wait_for_writes = 30
+    monkeypatch.setattr(gate, "home_file_lock", partial(gate.home_file_lock, timeout=wait_for_writes))
+
     def engage(index):
         gate.engage_kill(tmp_path, reason="pause", now=index)
 
@@ -33,15 +39,23 @@ def test_concurrent_freezes_and_restart_are_monotonic(tmp_path):
         list(pool.map(engage, range(12)))
     code = """
 import sys
+from functools import partial
 from pathlib import Path
 from krellbot.application import live_gate as gate
 home = Path(sys.argv[1])
+gate.home_file_lock = partial(gate.home_file_lock, timeout=int(sys.argv[2]))
 for _ in range(4):
     gate.engage_kill(home, reason="other process", now=42)
 """
     with ThreadPoolExecutor(max_workers=3) as pool:
         children = [
-            pool.submit(subprocess.run, [sys.executable, "-c", code, str(tmp_path)], check=True, env=os.environ.copy())
+            pool.submit(
+                subprocess.run,
+                [sys.executable, "-c", code, str(tmp_path), str(wait_for_writes)],
+                check=True,
+                env=os.environ.copy(),
+                timeout=60,
+            )
             for _ in range(3)
         ]
         for child in children:
@@ -53,6 +67,24 @@ for _ in range(4):
         pytest.fail("an intent born before a freeze cannot commit after release")
     with gate.entry_commit(tmp_path, 25):
         pass
+
+
+def test_busy_freeze_lock_refuses_writes_and_entries(tmp_path, monkeypatch):
+    lock = gate.home_file_lock
+    monkeypatch.setattr(gate, "home_file_lock", partial(lock, timeout=0))
+
+    with lock(tmp_path, gate._ENTRY_LOCK) as acquired:
+        assert acquired
+        with pytest.raises(gate.EntryFrozen, match="freeze_lock_busy"):
+            gate.engage_kill(tmp_path, reason="busy", now=42)
+        with pytest.raises(gate.EntryFrozen, match="freeze_lock_busy"):
+            gate.release_kill(tmp_path)
+        with pytest.raises(gate.EntryFrozen), gate.entry_commit(tmp_path, 0):
+            pytest.fail("a busy freeze lock cannot admit new entries")
+        assert gate.freeze_state(tmp_path) == gate.FreezeState(0, False)
+
+    gate.engage_kill(tmp_path, reason="released", now=42)
+    assert gate.freeze_state(tmp_path) == gate.FreezeState(1, True)
 
 
 def test_legacy_kill_is_enforced_and_corruption_fails_closed(tmp_path):

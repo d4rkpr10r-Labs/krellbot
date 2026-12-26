@@ -1,7 +1,7 @@
-"""Opt-in desktop and email notifications for Operations alerts.
+"""Opt-in desktop, chat and email notifications for Operations alerts.
 
-Notifications are off by default. The operator enables desktop and/or
-email from the Settings UI; acknowledgement of alerts remains in-app.
+Notifications are off by default. The operator opts into delivery
+in Operations; acknowledgement of alerts remains in-app.
 Telemetry is a separate opt-in (see ``krellbot.telemetry``) and is never
 toggled by this module.
 
@@ -30,10 +30,20 @@ occurrence store, and each pass holds ``<home>/run/notifications-sent.lock``
 from reading the store to writing it, so an occurrence is sent once
 whichever process sees it first. The heartbeat collects only its own kinds,
 so its pass ends no occurrence (``kinds``).
+
+A watchlist move (``watch_activity``) is an alert like the others, with
+two differences. Before each send, under the lock, it is checked again: it
+must still be the market's recorded move, not acknowledged and not held back
+by the sealed forecast split. And a note beside the move names each
+destination it reached, which never gets it again. A chat send that can
+reach its host is noted before it begins and is never retried, so its
+failure delays no other alert. The observation scheduler delivers the moves
+it records itself (``notify_watch_activity``).
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -43,12 +53,13 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Literal, Protocol
 
+from krellbot import chat_alerts
 from krellbot import paths as kb_paths
 
 SCHEMA_VERSION = "1"
@@ -65,11 +76,15 @@ DELIVERY_SCHEMA_VERSION = "1"
 # A channel whose last send failed is not tried again for this long.
 RETRY_SECONDS = 60
 
-Channel = Literal["desktop", "email"]
-CHANNELS: tuple[Channel, ...] = ("desktop", "email")
+Channel = Literal["desktop", "email", "telegram", "discord", "slack"]
+CHANNELS: tuple[Channel, ...] = ("desktop", "email", "telegram", "discord", "slack")
 
 _SENT = "sent"
 _PENDING = "pending"
+# A chat send of a watchlist move that has started. It is never tried again, whatever its result: a chat host can
+# post a message and still fail the reply (``_start_watch_send``).
+_CLAIMED = "claimed"
+WATCH_KIND = "watchlist_unusual_activity"  # ``watch_activity.KIND``
 
 # Fixed copy per failure code. Exception text never reaches the API: it can
 # carry paths, server banners or addresses.
@@ -91,6 +106,7 @@ FAILURE_MESSAGES: dict[str, str] = {
     "smtp_auth_failed": f"The SMTP server refused the login. Check {SMTP_PASSWORD_ENV}.",
     "smtp_rejected": "The SMTP server refused the sender, a recipient or the message.",
     "smtp_error": "The SMTP server returned an error.",
+    "chat_delivery_failed": "Chat delivery failed. Check the channel environment and connection.",
     "notifier_error": "The notifier failed unexpectedly.",
 }
 _UNKNOWN_FAILURE_MESSAGE = "The notification was not delivered."
@@ -200,7 +216,13 @@ def _normalize_email(raw: object) -> dict[str, object]:
 
 def _load(home: Path) -> dict:
     data = _load_json(_config_path(home))
+    try:
+        chat_events = chat_alerts.subscriptions(data.get("chat_events", {}))
+    except ValueError:
+        chat_events = chat_alerts.subscriptions({})
     return {
+        "chat_revision": _as_int(data.get("chat_revision")) or 0,
+        "chat_events": chat_events,
         "desktop_enabled": bool(data.get("desktop_enabled")),
         "email_enabled": bool(data.get("email_enabled")),
         "email": _normalize_email(data.get("email")),
@@ -209,6 +231,8 @@ def _load(home: Path) -> dict:
 
 def _save(home: Path, data: dict) -> None:
     payload = {
+        "chat_revision": data["chat_revision"],
+        "chat_events": data["chat_events"],
         "desktop_enabled": bool(data.get("desktop_enabled")),
         "email_enabled": bool(data.get("email_enabled")),
         "email": _normalize_email(data.get("email")),
@@ -238,8 +262,16 @@ def get_settings(home: Path) -> dict:
             "smtp_port": int(email["smtp_port"]),  # type: ignore[arg-type]
         },
         "smtp_password_env": SMTP_PASSWORD_ENV,
+        "chat_event_labels": dict(chat_alerts.EVENTS),
+        "chat_revision": data["chat_revision"],
+        "chat_events": data["chat_events"],
+        "chat_configured": {name: chat_alerts.configured(name) for name in chat_alerts.CHANNELS},
         "telemetry_separate": True,
     }
+
+
+class SettingsConflict(ValueError):
+    """A stale snapshot or another writer prevents a safe settings update."""
 
 
 def update_settings(home: Path, patch: dict) -> dict:
@@ -247,7 +279,21 @@ def update_settings(home: Path, patch: dict) -> dict:
 
     if not isinstance(patch, dict):
         raise TypeError("settings patch must be an object")
+    # Serialize *all* writers. Even email-only saves read and replace the same
+    # file. A separate lock lets opt-outs proceed during provider delivery.
+    with _store_lock(home, filename="notification-settings.lock") as acquired:
+        if not acquired:
+            raise SettingsConflict
+        return _update_locked(home, patch)
+
+
+def _update_locked(home: Path, patch: dict) -> dict:
     data = _load(home)
+    if "chat_events" in patch:
+        if _as_int(patch.get("chat_revision")) != data["chat_revision"]:
+            raise SettingsConflict
+        data["chat_events"] = chat_alerts.subscriptions(patch["chat_events"])
+        data["chat_revision"] += 1
     if "desktop_enabled" in patch:
         data["desktop_enabled"] = bool(patch["desktop_enabled"])
     if "email_enabled" in patch:
@@ -298,7 +344,10 @@ def _normalize_failure(raw: object) -> dict | None:
     if ts is None or not isinstance(code, str) or not _FAILURE_CODE_RE.fullmatch(code):
         return None
     kind = raw.get("kind")
-    return {"ts": ts, "code": code, "kind": kind if isinstance(kind, str) else None}
+    failure = {"ts": ts, "code": code, "kind": kind if isinstance(kind, str) else None}
+    if raw.get("once") is True:
+        failure["once"] = True
+    return failure
 
 
 def _normalize_occurrence(raw: object) -> dict | None:
@@ -312,7 +361,7 @@ def _normalize_occurrence(raw: object) -> dict | None:
     if isinstance(channels_raw, dict):
         for name in CHANNELS:
             state = channels_raw.get(name)
-            if state in (_SENT, _PENDING):
+            if state in (_SENT, _PENDING, _CLAIMED):
                 channels[name] = state
     return {"first_ts": first_ts, "channels": channels}
 
@@ -358,7 +407,7 @@ def _save_store(home: Path, store: dict) -> None:
 
 
 @contextmanager
-def _store_lock(home: Path) -> Iterator[bool]:
+def _store_lock(home: Path, *, filename: str = SENT_LOCK_FILE) -> Iterator[bool]:
     """Hold the occurrence store's lock for one read-send-record pass.
 
     Yields True when held. The lock is never waited for: when another
@@ -370,7 +419,7 @@ def _store_lock(home: Path) -> Iterator[bool]:
     inode; the kernel releases the lock if its holder exits.
     """
 
-    path = Path(home) / "run" / SENT_LOCK_FILE
+    path = Path(home) / "run" / filename
     fd: int | None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -428,10 +477,11 @@ def _current_occurrence(record: dict | None, first_ts: int) -> dict | None:
 
 def _backing_off(state: dict, now: int) -> bool:
     """True while a channel's last failure is newer than its last send and
-    less than ``RETRY_SECONDS`` old."""
+    less than ``RETRY_SECONDS`` old. A watchlist move's chat send that failed
+    (``once``) is never tried again, so it holds back no other alert."""
 
     failure = state.get("last_failure")
-    if failure is None:
+    if failure is None or failure.get("once"):
         return False
     last_sent = state.get("last_sent_ts")
     if last_sent is not None and last_sent >= failure["ts"]:
@@ -513,6 +563,86 @@ def _alert_acknowledged(alert: object) -> bool:
     if isinstance(alert, dict):
         return bool(alert.get("acknowledged"))
     return bool(getattr(alert, "acknowledged", False))
+
+
+def _alert_market(alert: object) -> tuple[object, object] | None:
+    """The alert's venue and market, or None when it names neither."""
+    if isinstance(alert, dict):
+        venue, pair = alert.get("venue"), alert.get("pair")
+    else:
+        venue, pair = getattr(alert, "venue", None), getattr(alert, "pair", None)
+    return None if venue is None and pair is None else (venue, pair)
+
+
+def _watch_current(home: Path, alert: object) -> bool:
+    """Whether a collected watchlist move is still its market's recorded move (``watch_activity.deliverable``)."""
+    from krellbot.application import watch_activity
+
+    return watch_activity.deliverable(home, *_alert_market(alert), _alert_first_ts(alert))
+
+
+def _start_watch_send(home: Path, store: dict, record: dict, channel: str, alert: object) -> bool:
+    """Whether a watchlist move may be sent on ``channel`` now. The caller holds the store's lock.
+
+    Checked again before each send, since any of it can change after the alerts were read or while an earlier
+    destination is contacted. The move must still be its market's recorded move, not acknowledged, and not held back
+    by the sealed forecast split (``watch_activity.held_back``), and no send of it to this destination may have started.
+    An ack file or a note beside the move that cannot be read holds the move back.
+
+    A chat send that can reach its host is first noted as started beside the move, so a send that fails, times out or
+    is cut off by a crash or a restart is never repeated. When the note cannot be saved, nothing is sent and the move
+    keeps waiting. Desktop and email send as for any alert, and are noted once they succeed (``_note_watch_send``). So
+    does a chat destination not set in this process's environment: its send contacts no host and fails, so a later
+    pass may try again. The note outlives this record, which ends whenever a full pass does not list the move: a list
+    read before the move, a clock set back, a file that could not be read for a moment, or a split sealed until its
+    reveal. A destination the note names never gets the move again.
+    """
+    from krellbot.application import alerts as kb_alerts
+    from krellbot.application import watch_activity
+
+    venue, market = _alert_market(alert)
+    first_ts = _alert_first_ts(alert)  # A move's only time: its ``last_ts`` too, which an ack must reach.
+    if not watch_activity.deliverable(home, venue, market, first_ts):
+        return False
+    if kb_alerts.acknowledged(home, _alert_id(alert), first_ts) is not False:
+        return False
+    if watch_activity.held_back(home)(venue, market, first_ts):
+        return False
+    started = watch_activity.sends(home, venue, market, first_ts)
+    if started is None:
+        return False
+    chat = channel in chat_alerts.CHANNELS
+    if channel in started:
+        record["channels"][channel] = _CLAIMED if chat else _SENT  # Before this record was made.
+        return False
+    if not chat or not chat_alerts.configured(channel):
+        return True
+    try:
+        watch_activity.note_sends(home, venue, market, first_ts, [*started, channel])
+    except OSError:
+        return False
+    record["channels"][channel] = _CLAIMED
+    # For an earlier build after a rollback, which reads only this record. When it cannot be saved now, the end of the
+    # pass saves it again. The note already stops a second send here.
+    with suppress(OSError):
+        _save_store(home, store)
+    return True
+
+
+def _note_watch_send(home: Path, alert: object, channel: str) -> None:
+    """Note beside a watchlist move that it reached desktop or email, so no later record of it sends it there again.
+
+    A chat send is noted before it starts instead. When the note cannot be read or written, only the record keeps the
+    send, as for any alert.
+    """
+    from krellbot.application import watch_activity
+
+    venue, market = _alert_market(alert)
+    first_ts = _alert_first_ts(alert)
+    started = watch_activity.sends(home, venue, market, first_ts)
+    if started is not None and channel not in started:
+        with suppress(OSError):
+            watch_activity.note_sends(home, venue, market, first_ts, [*started, channel])
 
 
 class DesktopLocalNotifier:
@@ -629,7 +759,7 @@ class EmailSmtpNotifier:
 
 @dataclass
 class CompositeNotifier:
-    """Routes channel-tagged notify calls to desktop and email backends."""
+    """Routes channel-tagged calls to opted-in backends."""
 
     desktop: Notifier
     email: Notifier
@@ -646,6 +776,13 @@ class CompositeNotifier:
             self.desktop.notify(channel=channel, title=title, body=body, alert_id=alert_id)
         elif channel == "email":
             self.email.notify(channel=channel, title=title, body=body, alert_id=alert_id)
+        else:
+            try:
+                if chat_alerts.send(channel, title):
+                    return
+            except (OSError, ValueError, AttributeError, http.client.HTTPException):
+                raise NotificationFailed("chat_delivery_failed") from None
+            raise NotificationFailed("chat_delivery_failed")
 
 
 def default_notifier(home: Path) -> Notifier:
@@ -665,6 +802,7 @@ def _ready_channels(data: dict) -> dict[str, bool]:
     return {
         "desktop": bool(data["desktop_enabled"]),
         "email": bool(data["email_enabled"]) and email_is_configured(email_cfg),
+        **{name: bool(data["chat_events"][name]) for name in chat_alerts.CHANNELS},
     }
 
 
@@ -705,12 +843,29 @@ def maybe_notify(
     A channel is recorded as sent only when the notifier returns. A failed
     channel keeps its occurrences pending, records its last failure, and is
     retried at most once every ``RETRY_SECONDS``. A notifier exception never
-    propagates. When both channels are disabled nothing is read, written or
+    propagates. When all channels are disabled nothing is read, written or
     called. Returns the number of successful deliveries.
 
     The workstation and the scheduled tick both call this. The pass holds the
     store's lock from reading it to writing it; when the other process holds
     it, this pass sends and writes nothing and returns 0.
+    """
+
+    return _notify_pass(home, alerts, notifier=notifier, now=now, kinds=kinds) or 0
+
+
+def _notify_pass(
+    home: Path,
+    alerts: list,
+    *,
+    notifier: Notifier | None = None,
+    now: int | None = None,
+    kinds: Iterable[str] | None = None,
+    only: frozenset[str] | None = None,
+) -> int | None:
+    """``maybe_notify``, except that it returns None when another pass holds the store's lock.
+
+    With ``only``, it sends on those channels alone. Every other channel's sends keep waiting for a later pass.
     """
 
     data = _load(home)
@@ -722,8 +877,8 @@ def maybe_notify(
     scope = None if kinds is None else frozenset(kinds)
     with _store_lock(home) as held:
         if not held:
-            return 0
-        return _notify_locked(home, alerts, enabled=enabled, notifier=notifier, now=now, scope=scope)
+            return None
+        return _notify_locked(home, alerts, enabled=enabled, notifier=notifier, now=now, scope=scope, only=only)
 
 
 def _notify_locked(
@@ -734,14 +889,16 @@ def _notify_locked(
     notifier: Notifier | None,
     now: int | None,
     scope: frozenset[str] | None = None,
+    only: frozenset[str] | None = None,
 ) -> int:
     """One ``maybe_notify`` pass. The caller holds the store's lock.
 
-    ``scope`` is ``maybe_notify``'s ``kinds``: None for a full pass.
+    ``scope`` is ``maybe_notify``'s ``kinds``: None for a full pass. ``only`` is ``_notify_pass``'s.
     """
 
     now_s = int(time.time()) if now is None else int(now)
     active = notifier if notifier is not None else default_notifier(home)
+    subscriptions = _load(home)["chat_events"]
     store = _load_store(home)
     occurrences: dict[str, dict] = store["occurrences"]
     channels: dict[str, dict] = store["channels"]
@@ -757,34 +914,52 @@ def _notify_locked(
         if alert_id is None or _alert_acknowledged(alert):
             continue
         open_ids.add(alert_id)
+        kind = _alert_kind(alert)
+        eligible = [name for name in enabled if name not in subscriptions or kind in subscriptions[name]]
+        # A watchlist move collected from its record names its market. A bare event that names none, as some callers
+        # pass, is delivered like any other alert.
+        moved = kind == WATCH_KIND and _alert_market(alert) is not None
+        if moved and not _watch_current(home, alert):
+            # Collected before a later move of its market or before its watch was removed. It neither sends nor
+            # replaces the stored record, so a later move already sent is not taken for a new one and sent again.
+            continue
         stored = occurrences.get(alert_id)
         record = _current_occurrence(stored, _alert_first_ts(alert))
         if record is None:
             record = {
                 "first_ts": _alert_first_ts(alert),
-                "channels": {name: _PENDING for name in enabled},
+                "channels": {name: _PENDING for name in eligible},
             }
         if record is not stored:
             occurrences[alert_id] = record
             dirty = True
-        for channel in enabled:
+        for channel in eligible:
             if record["channels"].get(channel) != _PENDING or channel in waiting:
                 continue
+            if only is not None and channel not in only:
+                continue
             try:
+                chat = channel in subscriptions
+                if chat and kind not in _load(home)["chat_events"][channel]:
+                    continue  # Consent can change while another destination is being contacted.
+                if moved and not _start_watch_send(home, store, record, channel, alert):
+                    dirty = dirty or record["channels"].get(channel) != _PENDING
+                    continue
                 active.notify(
                     channel=channel,
-                    title=_alert_title(alert),
-                    body=_alert_body(alert),
-                    alert_id=alert_id,
+                    title=chat_alerts.EVENTS[kind] if chat else _alert_title(alert),
+                    body="" if chat else _alert_body(alert),
+                    alert_id="" if chat else alert_id,
                 )
             except Exception as exc:  # noqa: BLE001 — a notifier never fails the caller
-                channels[channel]["last_failure"] = {
-                    "ts": now_s,
-                    "code": _failure_code(exc),
-                    "kind": _alert_kind(alert),
-                }
+                failure = {"ts": now_s, "code": _failure_code(exc), "kind": _alert_kind(alert)}
+                if record["channels"].get(channel) == _CLAIMED:
+                    failure["once"] = True  # A watchlist move's chat send, never tried again (``_backing_off``).
+                channels[channel]["last_failure"] = failure
                 waiting.add(channel)
             else:
+                if moved and record["channels"].get(channel) != _CLAIMED:
+                    _note_watch_send(home, alert, channel)
                 record["channels"][channel] = _SENT
                 channels[channel]["last_sent_ts"] = now_s
                 deliveries += 1
@@ -831,5 +1006,26 @@ def delivery_status(home: Path) -> dict:
     return {
         "schema_version": DELIVERY_SCHEMA_VERSION,
         "retry_seconds": RETRY_SECONDS,
-        "channels": out,
+        "channels": {name: out[name] for name in ("desktop", "email")},
+        "chat_channels": {name: out[name] for name in chat_alerts.CHANNELS},
     }
+
+
+def notify_watch_activity(home: Path, *, now: int) -> int | None:
+    """Send the watchlist moves still waiting to each chat destination that chose the event and is set here.
+
+    The observation scheduler calls this after a pass records a move. It is a ``maybe_notify`` pass over the moves
+    alone, so it ends no occurrence. Desktop and email wait for the workstation or the tick, which deliver every alert
+    as before. So does a destination not set in this process's environment: a send this process cannot make would only
+    record a failure. Returns the deliveries, or None while another pass holds the store's lock.
+    """
+    from krellbot.application import alerts as kb_alerts
+
+    chosen = _load(home)["chat_events"]
+    here = frozenset(
+        name for name in chat_alerts.CHANNELS if WATCH_KIND in chosen[name] and chat_alerts.configured(name)
+    )
+    if not here:
+        return 0
+    moves = kb_alerts.collect_watch_activity(home, now=now)
+    return _notify_pass(home, moves, now=now, kinds=(WATCH_KIND,), only=here)

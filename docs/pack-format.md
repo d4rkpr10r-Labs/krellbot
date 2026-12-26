@@ -6,12 +6,93 @@ The client reads the file. It does not execute code from it. A pack is not an or
 
 Legacy packs (`id` + `public_label` only) still list but do not run.
 Spot packs use numeric schema version 1 or 1.1. Event contracts use their
-[own format](prediction-markets.md).
+[own format](prediction-markets.md). A [joint pack 3](btc-event-study.md#joint-pack-3)
+binds one BTC/USD spot input to one event contract and replays only in isolated
+paper. Nothing can arm it, and pack discovery skips it.
+
+## Using and sharing a saved pack
+
+Strategies offers a validated pack only what its kind supports. Spot packs and
+plans follow [where each behaviour runs](trading-modes.md#where-each-behaviour-runs).
+An event contract pack 2 or a joint pack 3 never opens in Run and is never
+backtested. Export an event pack, open its contract in **Prediction markets**,
+choose **Paper trade this market**, then **Strategy setup** → **Import a
+strategy pack**, and choose the file. Inspect a joint pack under **Joint BTC
+paper experiment** in Prediction markets. Until a revision is validated, none
+of these is offered, and the Prediction markets hint shows only while the
+editor holds the validated revision unchanged.
+
+Give each field one value in each object. Strategies refuses to save JSON that
+names a field twice in one object, such as two `max_account_pct` values or an
+escaped spelling of the same name, and keeps the text as typed. It does not
+open a pack file that does so, and **Import a strategy pack** in Prediction
+markets refuses one before any preview. Separate objects, such as two markets,
+may use the same names. See [ADR 0720](adr/0720-unambiguous-pack-input.md).
+
+**Export pack** in Strategies downloads the saved revision on screen as its
+exact stored bytes, through a read-only route that needs the workstation
+session. The browser checks that their SHA-256 is the revision id before it
+saves `pack.json`. While the editor has unsaved edits, it downloads the text as
+typed instead, and that text is not checked. A saved file that is too large or
+cannot be read, one that no longer hashes to its id, and one that holds a local
+path, a credential or a private note are refused and not sent. To share such a
+revision, remove the text in the editor, save, and export again.
+
+**Export** in the library writes a whole strategy as one strategy file. It is
+refused when the strategy is too large for one file, and when any revision
+saved under that id, its saved date or a research result holds a local path, a
+credential or a private note. The refusal names the newest revision that does,
+and the field, when it is one of the pack's own, such as `label` or `origin`.
+To share the strategy, copy its newest spot revision as new, remove any path,
+credential or note from the copy, save it and export the copy. Importing a
+strategy file creates drafts of its spot revisions only, leaves event and joint
+revisions out, and changes nothing already on this computer.
+
+This check looks for known shapes; it is not a guarantee. Read a file before
+you share it. It refuses:
+
+- local paths: `C:\…` or `C:/…`, `\\server\…`, `//server/share`, `smb://…`,
+  `/home/you/…`, `~/…`, `$HOME/…`, `%USERPROFILE%\…` and `file:/…`;
+- credentials: a password in an address (`https://user:password@…`), Slack,
+  Discord and Telegram webhook addresses, a label named for a credential such
+  as `client_secret=`, `api key:`, `Password:` or `seed phrase:`, and a long
+  key-like value after `Bearer`, a name ending in `token` or `key`, or a name
+  holding `secret` or `credential`;
+- private notes: a label such as `private notes:`.
+
+An ordinary word after `token`, `secret` or `Bearer` ("Token = SOL", "My
+secret: patience"), a slash between words or numbers ("SMA 10 / 30") and a
+Reddit name such as `/r/algotrading/` still export. It still lets through, for
+example, an ordinary-looking password after a bare label (`secret: hunter2`), a
+relative path (`../data/x.csv`), a key far from its label and a label of more
+than two words (`API key (read only): …`), and it refuses by mistake, for
+example, "Password: none needed" and words between slashes ("Plan B: /buy/
+dips"). [ADR 1010](adr/1010-pack-export-and-routing.md) gives the full rule and
+more examples of both; neither list is complete.
+
+A saved revision is used only as the bytes it was saved with: its id is their
+SHA-256. If its file in the Krellbot home is later replaced or damaged,
+opening, validating, researching, exporting and starting it are refused with
+`revision_changed`, and an import does not count it as already here.
+Krellbot never saves over that file. Move `<id>.json` out of the drafts
+folder (keep it if you want to look at it), then save the revision again:
+it is stored as a new draft. Any other rules save as a new revision, even
+from the changed one. The library still lists such a revision until it is
+used. Krell may still show its confirmation card for one, but confirming it
+starts nothing. A paper start runs a copy of the checked bytes, so a later
+change to the draft file does not reach that run. Apply revision instead
+moves a run to the revision's draft file, which the run then reads on each
+check. A paper run reads at most 1 MiB of its strategy, so a larger
+revision can be opened, validated and researched but not run on paper. A
+change to the details file beside a revision alone (`<id>.meta.json`) is
+not checked. See [ADR 0719](adr/0719-draft-identity-on-use.md).
 
 ## Spot execution plans (1.1)
 
 In **Strategies → Technical JSON**, start with a v1 document, change
-`schema_version` to `1.1` and add this top-level `execution` object.
+`schema_version` to `1.1` and add this top-level `execution` object. Or open a
+complete plan from **Strategies → Plan examples**
+([trading modes](trading-modes.md#start-from-a-plan-example)).
 
 ```json
 {
@@ -32,43 +113,63 @@ This example splits 12.50 quote units across successive six-bar slots up to 100 
 The entry rule gates the installment. The plan allocates 60% to an immediate
 market order and 40% to a limit order expiring after four bars. Its targets
 sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
-1.2% from the high since entry. The existing risk limits still apply.
+1.2% from the high since entry. The existing risk limits still apply. The
+total is per arm. A new arm, such as after an applied revision or a stop and
+a start, begins its budget only from a flat position: it buys nothing while
+the run holds a position bought before it.
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
-- For [isolated short or perpetual positions](margin-replay.md), choose
-  `execution.margin` with a single IOC market order. Recorded contract
-  economics, mark candles and carrying rates are required.
-- For [basket rebalancing](basket-replay.md), add `execution.basket` to a
-  rebalance pack and choose the market that drives its signals.
-- For [grid orders](grid-replay.md), pair two or more GTC limit entries with
+- For [isolated margin replay](margin-replay.md), add `execution.margin`
+  to a single-market pack without a mode, with one immediate-or-cancel
+  market entry. Choose `linear_perpetual`, long or short, or
+  `spot_margin_short`, an integer leverage from 1 to 100,
+  `"collateral": "isolated"` and `"model": "isolated_mark"`. Its only risk
+  rules are the account cap and a percentage stop. It cannot combine with
+  a schedule, the limit model, time exits, take profits, a trailing stop, a
+  grid or a basket. Strategies runs it in its own replay, on recorded
+  contract terms, marks and funding or borrow rates, and in a
+  [forward paper account](forward-paper.md) on bars you send. It cannot be
+  armed in Run or backtested.
+- For [basket replay](basket-replay.md), add `execution.basket` to a
+  rebalance pack with one immediate-or-cancel market entry, choose the
+  market that drives its signals and set `model` to `basket_next_open`.
+  Its targets total exactly 100. Its only risk rules are the account cap
+  and a percentage stop: no ATR stop and no protections. A basket cannot
+  combine with a schedule, the limit model, time exits, take profits, a
+  trailing stop or a grid. Strategies runs it in its own replay and in a
+  [forward paper account](forward-paper.md) on bars you send. It cannot be
+  armed in Run or backtested.
+- For [grid replay](grid-replay.md), pair two or more GTC limit entries with
   `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
   cannot combine with a schedule or independent profit and trailing rules.
+  **Strategies** can replay it on a recording and run it in a
+  [forward paper account](forward-paper.md) on bars you send. It cannot be
+  armed in Run or backtested.
 - Only limit orders specify a `limit_price`. Both order types can use
   immediate-or-cancel (`ioc`) or fill-or-kill (`fok`). Limit orders also
   accept good-till-cancelled (`gtc`) and good-till-date (`gtd`). Only
   `gtd` requires and permits `timeout_bars`.
 - For [scheduled limits and time exits](trading-modes.md#limits-and-time-exits),
-  choose `"limit_model": "close_confirmed_v1"` for a plan containing a limit
-  order. Optional `time_exit_bars` takes an integer from 1 to 1,000,000
-  counted from the first buy.
+  set `"limit_model": "close_confirmed_v1"` to run limit entries in a
+  scheduled paper plan. Optional `time_exit_bars`, an integer from 1 to
+  1,000,000, sells the position that many bars after its first buy. Both need
+  a `budget_schedule` and neither combines with a grid. The limit model needs
+  at least one limit entry.
 - Optional take-profit gains must be strictly increasing from 1 to 1,000,000
   basis points. The optional trailing distance is 1–9,999 basis points.
 - A schedule is optional. Bar counts are integers from 1 to 1,000,000.
   Prices and amounts are positive fixed-point strings with at most 12 digits
   on each side of the decimal point. One installment must fit within the cap.
+- Weights, gains, the trailing distance and bar counts are written without a
+  decimal point: `4000.0` is refused.
 
-**Validate** checks the signals and order instructions. For a grid, basket or
-margin plan in Strategies, choose [Forward paper account](forward-paper.md)
-to keep balances across observations or use replay for a standalone recording.
-The draft field `runnable` describes scheduled eligibility. These three plans
-use their own isolated accounts and do not arm a scheduled spot wallet.
-
-The paper engine
+**Validate** checks the signals and order instructions. The paper engine
 accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11),
 including [weighted entries, profit sales and trailing protection](trading-modes.md#weighted-entries-and-profit-sales).
-For a scheduled limit, explicitly choose the limit model. The illustration
-above omits that choice and stays inspection-only. The v1 backtester refuses execution plans.
+A plan with any unsupported instruction, including the combined illustration
+above, stays inspection-only. A scheduled limit entry runs once the plan names
+its limit model, which the illustration does not. The v1 backtester refuses execution plans.
 Saving or importing a bundle creates drafts only. A changed instruction changes the pack digest and
 invalidates the previous evidence binding. The original v1 document and its
 digest stay unchanged. See the [execution schema](../src/krellbot/pack/schema-execution-v1.1.json).
@@ -250,8 +351,22 @@ entry that needs an event waits for a new crossing.
   signal counts, and a stop on the bar still forming can be followed by a
   buy during that bar.
 
-**Entry protections.** The default behavior above applies when the pack
-omits `risk.protections`. Add one or more rules in Technical JSON, save and
+For a pack without `risk.protections`, the backtest and paper differ here:
+paper can buy on the stop bar's own entry signal, and the backtest only
+from the next bar's (`docs/milestones/PARKING.md` records the difference).
+A protected pack waits through the stop bar in both (below).
+
+**Without protections, no cooldown.** When the pack omits
+`risk.protections`, nothing makes a strategy wait after an exit or a stop:
+neither the backtest nor the paper tick counts bars since the last exit. A
+strategy whose entry still holds can buy again on the first bar the rules
+above allow. On paper, controls outside the pack can still hold that buy,
+the same-tick buy after a stop included: Pause new buys, a daily loss
+limit, Close position (which pauses new buys until you resume them), the
+kill switch, and a lapsed license for a pack that needs one. They hold a
+protected pack's buys too.
+
+**Entry protections.** Add one or more rules in Technical JSON, save and
 validate the pack. A block inside `risk` can look like this.
 
 ```json
@@ -285,12 +400,49 @@ protective stops continue.
 
 Windows hold 1 to 100 trades. Both money thresholds are in basis points of
 starting capital after accounting for fees. A drawdown of 500 means 5%.
-Paper uses the attributed history of this pack ID, venue, pair and mode.
-Missing fill evidence holds new entries and shows an unknown status.
-Research starts with its own simulated history. Different fill timing and
-prices can change the start of a lock. The paper journal and Research trace
-record each active lock and its earliest eligible bar in milliseconds.
-Select a Research bar to see why a signal stayed flat.
+
+Paper uses the attributed history of this pack ID, venue, pair and mode. A
+trade closes at the journal record after which the tick recorded the run
+owning none of the pair, an amount the tick bounds by what the paper wallet
+holds. So a journal record that was lost, cut off or written twice cannot
+hide a close or invent one. A close counts as a clean trade only when the
+trade sold what it bought, and every journal record of it can be read, is
+priced from its fills and is in date order. Any other close is unverified:
+each configured rule holds new entries for its own `lock_bars` from that
+close, with the reason `closed_trade_unverified`, and then lets go. An
+unverified close never joins a rule's window of trades, so later clean
+trades count as usual. A close that no journal record dates, because the
+record of the tick that sold was lost or cut off, is dated by the first
+later tick whose own record survives. Until that record exists, the tick
+being decided dates it.
+
+When the run cannot read this evidence at all, new entries wait, with an
+unknown status and the reason `protection_state_unreadable`, until it can:
+the daily-loss ledger `run/daily-loss-<venue>.json` in the Krellbot home,
+or a file under `journal/`. Krellbot never rewrites or deletes either. To
+recover from a damaged ledger, rename it, for example to
+`daily-loss-<venue>.json.damaged`. The next tick prices the journal again
+from the paper wallet's fills and writes a new ledger. The daily loss limit
+then measures the day from the equity at that tick, so a loss earlier that
+day no longer counts toward it. A journal file that cannot be read holds
+new entries until it can be read again, for example once its permissions
+are restored. Exits and protective stops never wait for any of this.
+
+A recurring 1.1 plan skips each installment that falls due while
+protections hold new entries, and never buys it later. Its stop and exits
+keep working.
+Only paper rebuilds this history, so a live run of a protected pack holds
+every new entry.
+
+Research starts with its own simulated history, and its fill model decides
+when a trade closes. With the default next-open fills, an exit fills at the
+open of the bar after its signal, so its lock starts one bar later than on
+paper, where the tick sells on the signal's own bar. With bar-close fills,
+Research and paper lock the same bars. A stop locks from its stop bar in
+both. Different fill prices can also change whether a money threshold is
+met. The paper journal and Research trace record each active lock and its
+earliest eligible bar in milliseconds. Select a Research bar to see why a
+signal stayed flat.
 
 **Exit precedence.** On one closed bar the evaluator decides in this order:
 
@@ -320,7 +472,8 @@ everything the strategy owns; it does not place a new stop on that bar.
 it may try. It is metadata: backtests and paper ticks read only the numbers
 written in `indicators` and `risk`, so a pack runs exactly as it would without
 the list. A research sweep (`research.sweep`, in Research under Advanced)
-runs every variant it declares; see `docs/metrics.md`.
+runs every variant it declares, or a budget of them with Bayesian search; see
+`docs/metrics.md`.
 
 Each entry has three keys, all required:
 
@@ -551,47 +704,31 @@ Inspect the complete selected JSON Schema by calling
 previous schema and its generated tool contract. This stage adds syntax
 and accounting. See the capability registry for scheduled availability.
 
-In **Strategies**, enable **Additional public paper markets** for a
-single-market strategy. Choosing Hyperliquid or HollaEx inserts its
-verified pair and registry version. Choose an original venue to leave
-that registry. Coinbase also offers SOL-USD and LINK-USD suggestions
-when expanded. Its drafts retain the default pack format.
-Save and validate before selecting the revision in Run. Check the
-quote currency, budget and fee assumption before starting. Expand a
-fill in Paper runs to see its native fee amount and coin.
+In **Strategies**, tick **Additional public paper markets** to see what
+registry v2 adds before choosing anything: Hyperliquid UBTC-USDC and
+HollaEx BTC-USDT, each only as a strategy's one market, with the paper
+fee and slippage from the capability registry, and Coinbase's SOL-USD
+and LINK-USD suggestions. Hyperliquid and HollaEx run in paper trading
+with public prices and simulated fills, and need no keys or account:
+neither venue has a live path. Paper fees are estimates, not an
+account's terms. Until the box is ticked, the venue list and pair
+suggestions stay the original ones.
 
-### Public market orders and recurring plans
+Choosing Hyperliquid or HollaEx fills in its one pair, read-only, and
+writes `"venue_registry_version": 2`, and the form says so. Choose an
+original venue to return the draft to the default document. Coinbase SOL-USD and
+LINK-USD drafts keep the default document. A saved registry v2 draft
+opens with its market whether or not the box is ticked.
 
-The extra Hyperliquid and HollaEx contracts accept single-entry v1
-strategies. They use exact venue increments and fee assets. A recurring
-1.1 plan on either stays a draft. The paper wallet also rejects a direct
-installment buy or scaled sale on these two markets before changing any
-cash, protected quantity or recorded fills. A v1 entry still keeps its
-protective stop. The original markets retain recurring buys, scaled sales
-and timed exits where supported.
+Save and validate before selecting the revision in Run. Guided and
+Advanced Run offer Hyperliquid or HollaEx only beside a revision whose
+market is on it, and arm that venue on paper. Check the quote currency,
+budget and fee basis in the start contract. The run reads HollaEx's
+tier-one rate from its public terms, so the contract names its basis and
+says no figure is known in advance. Paper runs shows each fill's fee in
+the coin it was paid in. The strategy explainer, like the engine, refuses
+a registry number written with a fraction or exponent, such as `2.0`.
 
 In Guided Run, the additional Coinbase pairs keep the optional manual price
 history load alongside scheduled prices. Changing markets stops following
 that request. Return to the original market to check the same pending job.
-
-### Choosing the right workflow and sharing a revision
-
-| Validated document | Where to use it |
-| --- | --- |
-| Spot v1 | Run or spot research |
-| Scheduled spot 1.1 | Run when all instructions are supported |
-| Grid, basket or margin 1.1 | Strategies → Forward paper account or replay a recording |
-| Event v2 | Markets |
-| Joint v3 | Isolated paper replay in Markets with a recording and matching spot data |
-
-**Export pack** keeps public v1 draft text intact. For a versioned plan, event or
-joint pack, save and validate first. The download is the exact saved revision.
-A private field, local path, credential, changed digest or new edit can block
-the download. Review the file yourself before sharing any free text.
-
-A strategy bundle checks every revision separately. Use an ID of up to 32
-lowercase letters, digits or hyphens beginning with a letter or digit. The
-recipient reviews the bundle before importing new revisions as drafts. The
-recipient's existing validation is preserved for identical bytes. Imported
-receipts stay separate from local evidence. Validate and reproduce with local
-inputs before using any result. See [ADR 1010](adr/1010-pack-export-and-routing.md).
