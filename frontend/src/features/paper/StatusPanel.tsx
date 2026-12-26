@@ -124,7 +124,7 @@ export type StatusPanelProps = {
 
 type EntriesSentence = "Entries active" | "Entries paused";
 
-type CommandName = "pause" | "resume" | "disarm" | "raise_stop" | "close";
+type CommandName = "pause" | "resume" | "disarm" | "raise_stop" | "close" | "stop_live";
 
 /** Arm venues offered by the paper surface (paper mode only). */
 const ARM_VENUES: readonly string[] = ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom", "binanceus", "phemex", "bingx", "coinex", "bitmart", "weex"];
@@ -230,6 +230,7 @@ type PanelAction =
   | { type: "status"; status: PaperStatus }
   | { type: "unavailable" }
   | { type: "command-start"; command: CommandName }
+  | { type: "live-stop-superseded" }
   | { type: "command-refused"; message: string }
   | { type: "unknown-outcome"; message: string }
   | { type: "position"; position: PaperPosition }
@@ -288,6 +289,7 @@ function commandLabel(command: CommandName | "arm"): string {
   if (command === "arm") return "Start paper run";
   if (command === "raise_stop") return "Raise stop";
   if (command === "close") return "Close position";
+  if (command === "stop_live") return "Stop live run";
   return "Stop paper run";
 }
 
@@ -555,12 +557,15 @@ function publishClose(market: string, state: CloseState) {
   closeListeners.forEach((notify) => notify());
 }
 
-function LiveClosePanel({ venue, pair, pack, paused, onChanged }: {
+function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopInFlight, renderStop }: {
   venue: string;
   pair: string;
   pack: string;
   paused: boolean;
   onChanged: () => void;
+  stopping: boolean;
+  stopInFlight: () => boolean;
+  renderStop: (venue: string, closing: boolean) => JSX.Element;
 }) {
   const disclosure = useId();
   const [typed, setTyped] = useState("");
@@ -575,7 +580,7 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged }: {
   }, []);
 
   async function close() {
-    if (liveCloses.get(market)?.pending || typed !== pair) return;
+    if (stopInFlight() || liveCloses.get(market)?.pending || typed !== pair) return;
     publishClose(market, { pending: true });
     let result: PaperCommandResult | null;
     try {
@@ -603,41 +608,113 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged }: {
   }
 
   return (
-    <section className="kbot-paper-status" aria-label="Live controls">
-      <header className="kbot-paper-status__head">
-        <h2 className="kbot-paper-status__title">Live status</h2>
-        <p className="kbot-paper-status__next">Next: close the position, or engage the kill switch in Operations</p>
-      </header>
-      <div className="kbot-paper-status__body">
-        <p className="kbot-paper-status__identity">{pack} · {venue} · {pair}</p>
-        {paused && <p>New buys on this run are off.</p>}
-        <p>Krellbot cannot pause, resume or stop a live run yet. The kill switch in Operations stops new buys on every live run.</p>
-        <div className="kbot-paper-status__close">
-          <label>
-            Type {pair} to close the position
-            <input
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              disabled={pending}
-              value={typed}
-              onChange={(event) => setTyped(event.target.value)}
-            />
-          </label>
-          <button
-            type="button"
-            className="kbot-paper-status__action kbot-paper-status__action--caution"
-            disabled={pending || typed !== pair}
-            aria-describedby={disclosure}
-            onClick={() => void close()}
-          >
-            {pending ? "Closing…" : "Close position"}
-          </button>
-          <p id={disclosure}>{LIVE_CLOSE_POSITION_DISCLOSURE}</p>
+    <>
+      <section className="kbot-paper-status" aria-label="Live controls">
+        <header className="kbot-paper-status__head">
+          <h2 className="kbot-paper-status__title">Live status</h2>
+          <p className="kbot-paper-status__next">Next: close the position, or engage the kill switch in Operations</p>
+        </header>
+        <div className="kbot-paper-status__body">
+          <p className="kbot-paper-status__identity">{pack} · {venue} · {pair}</p>
+          {paused && <p>New buys on this run are off.</p>}
+          <p>Krellbot cannot pause or resume a live run yet. The kill switch in Operations stops new buys on every live run.</p>
+          <div className="kbot-paper-status__close">
+            <label>
+              Type {pair} to close the position
+              <input
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={pending || stopping}
+                value={typed}
+                onChange={(event) => setTyped(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="kbot-paper-status__action kbot-paper-status__action--caution"
+              disabled={pending || stopping || typed !== pair}
+              aria-describedby={disclosure}
+              onClick={() => void close()}
+            >
+              {pending ? "Closing…" : "Close position"}
+            </button>
+            <p id={disclosure}>{LIVE_CLOSE_POSITION_DISCLOSURE}</p>
+          </div>
+          {answer && <p role={answer.ok ? "status" : "alert"}>{answer.text}</p>}
         </div>
-        {answer && <p role={answer.ok ? "status" : "alert"}>{answer.text}</p>}
-      </div>
-    </section>
+      </section>
+      {renderStop(venue, pending)}
+    </>
+  );
+}
+
+/**
+ * POST ``live.disarm``, Run's Stop on a live arm, the same way as
+ * ``postClosePosition`` (not a PaperClient method). The engine reads the
+ * stored record, so only a live run is stopped; refusals arrive as HTTP 200
+ * ``ok: false`` bodies. A non-2xx response is a transport failure and maps to
+ * the unknown-outcome path. Never retried.
+ */
+async function postLiveDisarm(venue: string, pair: string): Promise<PaperCommandResult> {
+  const response = await fetch("/api/v1/commands", {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+    body: JSON.stringify({
+      schema_version: "1",
+      command: "live.disarm",
+      payload: { venue, pair },
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(`live.disarm failed: ${response.status}`);
+  }
+  return (await response.json()) as PaperCommandResult;
+}
+
+/*
+ * What Stop live run does, said beside the control, and what a live stop
+ * left, said after it.
+ *
+ * Engine evidence: ``live.disarm`` is ``application.paper.stop_live_run``. It
+ * removes the stored live record through ``run.remove_armed``, as
+ * ``run.disarm_pack`` does, and sends nothing to the exchange: no order is
+ * sent, cancelled or placed. ``run.tick`` evaluates armed records only, so
+ * afterwards Krellbot no longer manages the position: nothing raises or
+ * re-places a stop for it or acts on an exit signal for it, and Close
+ * position has no arm to close. A stop resting at the exchange still sells
+ * if the price reaches it. Neither this panel nor the engine reads whether
+ * one rests (a Close cancels the stop before it sells, so a Close the
+ * exchange refused or that was held leaves none, and a stop may have
+ * executed or been cancelled by hand), so the words say "any stop".
+ */
+
+/** "trend-follow on Kraken · SUI/USD", or as much of it as the status names. */
+function liveRunLabel(row: Pick<PaperStatus, "pack_id" | "venue" | "pair"> | null | undefined): string {
+  const market = row?.venue && row.pair ? formatMarket({ venue: row.venue, pair: row.pair }) : "";
+  return [row?.pack_id ?? "the live run", market].filter((part) => part !== "").join(" on ");
+}
+
+function liveStopDisclosure(venue: string): string {
+  const where = formatVenueName(venue);
+  return (
+    `Stop live run removes the arm only and sends nothing to ${where}. Any position this run holds on ${where} ` +
+    "stays open, and any stop resting there for it stays and can still sell. After the stop, Krellbot no longer " +
+    "manages that position: it raises or re-places no stop for it and acts on no exit signal. To end it, close " +
+    `the position and cancel any stop left for it on ${where}.`
+  );
+}
+
+function liveStoppedNote(stopped: PaperStatus | null): string {
+  const where = stopped?.venue ? formatVenueName(stopped.venue) : "the exchange";
+  return (
+    `Stopped ${liveRunLabel(stopped)}. Nothing was sent to ${where}: any position the run held there stays ` +
+    "open, and any stop resting there for it stays and can still sell. Krellbot no longer manages that position " +
+    `or re-places a stop for it. To end it, close the position and cancel any stop left for it on ${where}.`
   );
 }
 
@@ -1090,6 +1167,10 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
         sentence: next.armed ? sentenceFor(next.entries_paused) : state.sentence,
         position: keepPosition ? state.position : null,
         positionError: keepError ? state.positionError : null,
+        errorMessage:
+          state.status?.mode === "live" && marketIdentity(state.status) !== marketIdentity(next)
+            ? null
+            : state.errorMessage,
         restingStop: keptRestingStop(next, state.restingStop),
       };
     }
@@ -1114,6 +1195,8 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       }
       return { ...state, restingStop: action.read };
     }
+    case "live-stop-superseded":
+      return state.pending === "stop_live" ? { ...state, pending: null } : state;
     case "command-start": {
       return {
         ...state,
@@ -2551,6 +2634,8 @@ function ClientStatusPanel({
     epoch: number,
     focusFrom: StopFocus | null,
   ): Promise<"followed" | "none" | "stale"> => {
+    // A live run left nothing in a paper wallet: its note says what stays at the exchange instead.
+    const live = stopped?.mode === "live";
     const [next, left] = await Promise.all([
       (async (): Promise<PaperStatus | null> => {
         try {
@@ -2560,12 +2645,16 @@ function ClientStatusPanel({
           return null;
         }
       })(),
-      leftInPlaceNote(client, stopped),
+      live ? Promise.resolve(null) : leftInPlaceNote(client, stopped),
     ]);
     if (epoch !== epochRef.current) {
       return "stale";
     }
-    const note = left === null ? `Stopped ${marketLabel(stopped)}.` : `Stopped ${marketLabel(stopped)}. ${left.text}`;
+    const note = live
+      ? liveStoppedNote(stopped)
+      : left === null
+        ? `Stopped ${marketLabel(stopped)}.`
+        : `Stopped ${marketLabel(stopped)}. ${left.text}`;
     const exactNote = left?.exact !== undefined ? `Stopped ${marketLabel(stopped)}. ${left.exact}` : undefined;
     if (
       !next ||
@@ -2679,6 +2768,7 @@ function ClientStatusPanel({
     void refreshStatus("auto");
   }, [refreshKey]);
 
+  const liveStopInFlight = useRef(false);
   const runCommand = async (
     command: CommandName,
     action: () => Promise<PaperCommandResult>,
@@ -2753,7 +2843,7 @@ function ClientStatusPanel({
             : undefined,
       });
       onStatusMutated?.();
-      if (command !== "disarm") {
+      if (command !== "disarm" && command !== "stop_live") {
         // Reconcile the sentence with the server after a confirmed command:
         // a single follow-up read, not polling.
         try {
@@ -2776,6 +2866,9 @@ function ClientStatusPanel({
       }
     } finally {
       inFlightRef.current = false;
+      if (command === "stop_live" && epoch !== epochRef.current) {
+        dispatch({ type: "live-stop-superseded" });
+      }
     }
   };
 
@@ -2823,6 +2916,40 @@ function ClientStatusPanel({
       focusFrom.release();
     }
   };
+
+  // Stop live run: the same flow as Stop paper run, through ``live.disarm``.
+  const handleStopLive = async (): Promise<void> => {
+    const current = state.status;
+    if (
+      !current?.armed || current.mode !== "live" || !current.venue || !current.pair ||
+      (statusSelect && (current.venue !== statusSelect.venue || current.pair !== statusSelect.pair)) ||
+      liveCloses.get(JSON.stringify([current.venue, current.pair]))?.pending
+    ) return;
+    if (inFlightRef.current || liveStopInFlight.current) return;
+    const focusFrom = watchStopFocus(document);
+    liveStopInFlight.current = true;
+    try {
+      let confirmed = false;
+      await runCommand(
+        "stop_live",
+        () => postLiveDisarm(current?.venue ?? "", current?.pair ?? ""),
+        () => {
+          confirmed = true;
+          // The backend confirmed the stop of this live run.
+          return { status: { schema_version: "1", armed: false } };
+        },
+      );
+      if (!confirmed) {
+        return;
+      }
+      await followAfterStop(current, ++epochRef.current, focusFrom);
+    } finally {
+      liveStopInFlight.current = false;
+      focusFrom.release();
+    }
+  };
+  const liveStopTitleId = useId();
+  const liveStopDisclosureId = useId();
 
   const [raiseStopValue, setRaiseStopValue] = useState("");
   // M41: the field's validation shows only once the person has typed in it.
@@ -2886,29 +3013,19 @@ function ClientStatusPanel({
 
   const release = useReleasePolicy();
   const live = state.status;
-  const liveControls = (
-    live?.armed && live.mode === "live" && live.venue && live.pair && live.pack_id &&
-    (!statusSelect || (live.venue === statusSelect.venue && live.pair === statusSelect.pair)) &&
-    liveSectionPosture(null, release) === "live_allowed"
-  ) ? (
-      <LiveClosePanel
-        key={JSON.stringify([release.session, live.venue, live.pair, live.pack_id])}
-        venue={live.venue}
-        pair={live.pair}
-        pack={live.pack_id}
-        paused={live.entries_paused === true}
-        onChanged={() => {
-          onStatusMutated?.();
-          void refreshStatus("auto");
-        }}
-      />
-  ) : null;
+
 
   const paperControls =
     state.status?.armed === true &&
     state.status.venue &&
     state.status.pair &&
     state.status.mode === "paper";
+  // Close depends on release posture. Stop always checks the stored run.
+  const liveStopMarket =
+    live?.armed === true && live.mode === "live" && live.venue && live.pair &&
+    (!statusSelect || (live.venue === statusSelect.venue && live.pair === statusSelect.pair))
+      ? { venue: live.venue, pair: live.pair }
+      : null;
   // The strategy this status shows, so its charts are its own.
   const chartMarket =
     state.status?.venue && state.status.pair
@@ -2926,6 +3043,79 @@ function ClientStatusPanel({
         {state.unknownOutcome}
       </p>
     ) : null;
+
+  const liveStopControl = (venue: string, closing: boolean) => (
+    <div
+      className="kbot-paper-status__control"
+      role="group"
+      aria-labelledby={liveStopTitleId}
+      data-testid="live-run-controls"
+    >
+      <h3 id={liveStopTitleId} className="kbot-paper-status__control-title">
+        Control the run
+      </h3>
+      <div className="kbot-paper-status__control-buttons">
+        <button
+          type="button"
+          className="kbot-paper-status__action kbot-paper-status__action--danger"
+          disabled={busy || closing}
+          aria-describedby={liveStopDisclosureId}
+          onClick={() => {
+            void handleStopLive();
+          }}
+        >
+          {state.pending === "stop_live" ? "Stopping…" : "Stop live run"}
+        </button>
+      </div>
+      <p
+        className="kbot-paper-status__empty"
+        id={liveStopDisclosureId}
+        data-testid="live-stop-run-disclosure"
+      >
+        {liveStopDisclosure(venue)}
+      </p>
+    </div>
+  );
+  const liveStopError = state.errorMessage !== null ? (
+    <div>
+      <p className="kbot-paper-status__error" role="alert" data-testid="paper-status-error">
+        {state.errorMessage}
+      </p>
+      <DiagnosticReport />
+    </div>
+  ) : null;
+
+  const liveControls = (
+    live?.armed && live.mode === "live" && live.venue && live.pair && live.pack_id &&
+    (!statusSelect || (live.venue === statusSelect.venue && live.pair === statusSelect.pair)) &&
+    liveSectionPosture(null, release) === "live_allowed"
+  ) ? (
+      <LiveClosePanel
+        key={JSON.stringify([release.session, live.venue, live.pair, live.pack_id])}
+        venue={live.venue}
+        pair={live.pair}
+        pack={live.pack_id}
+        paused={live.entries_paused === true}
+        stopping={busy}
+        stopInFlight={() => liveStopInFlight.current}
+        renderStop={(venue, closing) => (
+          <>
+            {liveStopControl(venue, closing)}
+            {unknownAlert}
+            {state.unknownOutcome !== null && (
+              <button type="button" disabled={busy} onClick={() => void refreshStatus()}>
+                Refresh status
+              </button>
+            )}
+            {liveStopError}
+          </>
+        )}
+        onChanged={() => {
+          onStatusMutated?.();
+          void refreshStatus("auto");
+        }}
+      />
+  ) : null;
 
   const nextActionLabel = paperControls
     ? "Next: pause new buys, resume, or stop"
@@ -3407,6 +3597,34 @@ function ClientStatusPanel({
                 onReplaceNotStarted={handleReplaceNotStarted}
               />
             </DisclosureSection>
+          </>
+        ) : liveStopMarket !== null ? (
+          <>
+            <p className="kbot-paper-status__pack" data-testid="live-run-market">
+              Live run: {liveRunLabel(state.status)}
+            </p>
+            <p className="kbot-paper-status__empty" data-testid="paper-status-empty">
+              Controls unavailable for a live run, except Stop live run.
+            </p>
+            {/* Stop live run removes the arm only; what stays at the exchange
+                is said beside it, before it is pressed. */}
+            <div className="kbot-paper-status__actions kbot-paper-status__run-actions">
+              {liveStopControl(liveStopMarket.venue, false)}
+              <div className="kbot-paper-status__tools">
+                <button
+                  type="button"
+                  className="kbot-paper-status__action"
+                  disabled={busy}
+                  onClick={() => {
+                    void refreshStatus();
+                  }}
+                >
+                  Refresh status
+                </button>
+              </div>
+            </div>
+            {unknownAlert}
+            {liveStopError}
           </>
         ) : state.status?.armed ? (
           <p className="kbot-paper-status__empty" data-testid="paper-status-empty">
