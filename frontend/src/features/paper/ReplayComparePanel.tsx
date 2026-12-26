@@ -18,7 +18,8 @@ type Link = { index: number; stamp: number; fingerprint: string };
 type Request = { start: "first" | number; link?: Link; identity?: string; focus?: boolean };
 type Tag = { index: number; bar_ts: number };
 type Fill = { kind: string; qty: string | null; price: string | null; bar_ts?: number };
-type Side = { signal: string; action: string | null; position: string | null; fill: Fill | null };
+// Two ticks on one bar, or one whose quantities cannot be read, send no signal, position or action.
+type Side = { signal: string | null; action: string | null; position: string | null; fill: Fill | null };
 type Bar = {
   markers?: DecisionMarker[];
   backtest?: BacktestBar | null;
@@ -103,8 +104,8 @@ function Evidence({ bar, anchor, rules }: { bar: Bar; anchor: string; rules: Ans
     <section id={anchor + "Journal"} tabIndex={-1}>
       <h5>Journal</h5>
       {paper ? <>
-        <p>Paper tick · {when(paper.journal_ms)} · Signal {paper.signal} · Position {paper.position ?? "unknown"}
-          {" "}· Action {paper.action ?? "unknown"}</p>
+        <p>Paper tick · {when(paper.journal_ms)} · Signal {paper.signal ?? "unknown"}
+          {" "}· Position {paper.position ?? "unknown"} · Action {paper.action ?? "unknown"}</p>
         <p>Reconciliation hold · {paper.reconcile_blocked == null ? "unknown" : paper.reconcile_blocked ? "yes" : "no"}</p>
       </> : <p>Journal tick unavailable.</p>}
       {holds.length ? holds.map((held, i) => <p key={i}>
@@ -131,7 +132,8 @@ function Evidence({ bar, anchor, rules }: { bar: Bar; anchor: string; rules: Ans
     <section id={anchor + "Fill"} tabIndex={-1}>
       <h5>Fill</h5>
       <p>Paper reference · {paper?.modeled_px ?? "unknown"}</p>
-      <p>Paper · {paper ? fillText(paper.fill) : "unknown"}</p>
+      {/* Only a tick whose action is known can show that it recorded no market order fill. */}
+      <p>Paper · {paper?.action != null ? fillText(paper.fill) : "unknown"}</p>
       {paper?.stops.map((stop, i) => <p key={i}>Paper · {fillText(stop)}</p>)}
       <p>Replay · {replay ? fillText(replay.fill) : "unknown"}</p>
       {replay?.stop && <p>Replay · {fillText(replay.stop)}</p>}

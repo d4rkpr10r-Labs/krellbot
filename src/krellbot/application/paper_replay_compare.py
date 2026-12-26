@@ -1173,7 +1173,8 @@ def _research_link(linked: list[dict], digest: str | None) -> dict | None:
 
 def _paper_view(bar: _PaperBar) -> dict:
     return {
-        "signal": bar.signal,
+        # A tick that cannot be read as one evaluation decided nothing this read can name, so not its first signal.
+        "signal": None if bar.unreadable is not None else bar.signal,
         "position": bar.position,
         "action": bar.action,
         "stops": copy.deepcopy(bar.stops),

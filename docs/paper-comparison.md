@@ -32,8 +32,10 @@ stop and indicators, and nothing else from the pack. Each listed bar
 adds `input`, the replay's candle for that bar, and `paper.journal_ms`,
 the time the paper tick was journaled. `input` is null when the dataset
 has no candle at that time. `journal_ms` is null when more than one
-paper tick names the bar. The newest-1,000 view without paging
-parameters is unchanged.
+paper tick names the bar. In either view, `paper.signal`, `position`
+and `action` are null when the bar's tick cannot be read as one
+evaluation (`duplicate_ticks` or `tick_unreadable`). The newest-1,000
+view without paging parameters is otherwise unchanged.
 
 If the status is unavailable, read the reason in `unavailable`. There
 is no comparison window in that case.
@@ -126,6 +128,17 @@ decision. After a page change, focus moves to the bar it opens.
 - **Rule** reads the entry, exit and stop from the verified pack.
 - **Trigger** shows the replay candle and any recorded paper stop trigger.
 - **Fill** keeps the paper reference, wallet price and replay fill apart.
+
+If two ticks cover the same bar or a tick's quantities cannot be read,
+the paper signal, position, action and fill read **unknown**. That tick
+adds no paper marker or blocked entry, and its lane reads **unknown on
+this bar**. The replay, the reason and the journal time stay visible.
+The time reads unknown when two ticks name the bar.
+
+**No recorded market order fill** on the paper side means the tick was
+readable and recorded no such fill. A stop can still appear separately.
+If the tick recorded a fill without its price, the quantity stays visible
+beside **unknown price**.
 
 These links open local evidence. Reopening a link checks the bar timestamp,
 pack and dataset digests. A changed comparison asks you to reopen it.
