@@ -34,8 +34,9 @@ as a draft ([plan examples](trading-modes.md#start-from-a-plan-example)).
 }
 ```
 
-Validate accepts the plan. The paper engine cannot arm or backtest it, so
-it stays inspection-only. A basket needs a rebalance mode, one
+Validate accepts the plan. The paper engine cannot arm or backtest it, and
+Run cannot open it. Strategies replays it and runs it in a
+[forward paper account](forward-paper.md). A basket needs a rebalance mode, one
 immediate-or-cancel market entry with all 10,000 basis points, a signal
 pair that is one of its markets and one venue for every market. Each
 symbol appears once, and the weights total exactly 100. The ±0.01 that

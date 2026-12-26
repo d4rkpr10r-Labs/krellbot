@@ -127,22 +127,25 @@ the run holds a position bought before it.
   `"collateral": "isolated"` and `"model": "isolated_mark"`. Its only risk
   rules are the account cap and a percentage stop. It cannot combine with
   a schedule, the limit model, time exits, take profits, a trailing stop, a
-  grid or a basket. Only its own replay runs it, from Strategies, on
-  recorded contract terms, marks and funding or borrow rates. It cannot be
-  armed or backtested, so it stays inspection-only.
+  grid or a basket. Strategies runs it in its own replay, on recorded
+  contract terms, marks and funding or borrow rates, and in a
+  [forward paper account](forward-paper.md) on bars you send. It cannot be
+  armed in Run or backtested.
 - For [basket replay](basket-replay.md), add `execution.basket` to a
   rebalance pack with one immediate-or-cancel market entry, choose the
   market that drives its signals and set `model` to `basket_next_open`.
   Its targets total exactly 100. Its only risk rules are the account cap
   and a percentage stop: no ATR stop and no protections. A basket cannot
   combine with a schedule, the limit model, time exits, take profits, a
-  trailing stop or a grid. Only its own replay runs it, from Strategies. It
-  cannot be armed or backtested, so it stays inspection-only.
+  trailing stop or a grid. Strategies runs it in its own replay and in a
+  [forward paper account](forward-paper.md) on bars you send. It cannot be
+  armed in Run or backtested.
 - For [grid replay](grid-replay.md), pair two or more GTC limit entries with
   `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
   cannot combine with a schedule or independent profit and trailing rules.
-  **Strategies** can replay it on a recording. It cannot be armed or
-  backtested, so it stays inspection-only.
+  **Strategies** can replay it on a recording and run it in a
+  [forward paper account](forward-paper.md) on bars you send. It cannot be
+  armed in Run or backtested.
 - Only limit orders specify a `limit_price`. Both order types can use
   immediate-or-cancel (`ioc`) or fill-or-kill (`fok`). Limit orders also
   accept good-till-cancelled (`gtc`) and good-till-date (`gtd`). Only

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type JSX } from "react";
 import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
+import { ForwardAccount } from "./ForwardAccount";
 import { GridReplay } from "./GridReplay";
 import { parsePackJson, REPEATED_FIELD, REPEATED_FIELD_IN_FILE, repeatsAField } from "./packJson";
 import { EditorCsvExport } from "./EditorCsvExport";
@@ -1180,6 +1181,10 @@ export function Editor({
               {replayKind && lastSummary && (
                 <GridReplay key={replayKind + lastSummary.revision_id} revision={lastSummary.revision_id}
                   kind={replayKind} plan={lastSummary.pack} />
+              )}
+              {replayKind && lastSummary && (
+                <ForwardAccount key={"forward" + replayKind + lastSummary.revision_id}
+                  revision={lastSummary.revision_id} kind={replayKind} plan={lastSummary.pack} />
               )}
               <div className="kbot-strategy-editor__actions">
                 <button

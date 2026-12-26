@@ -16,12 +16,14 @@ See also: [Pack format](pack-format.md).
 | Recurring buys | A 1.1 plan with `execution.budget_schedule` and market `entries` | Scheduled paper in Run |
 | Weighted entries, profit sales or a trailing stop | The same plan with several `entries`, `take_profits` or `trailing_stop_bps` | Scheduled paper in Run |
 | Limit buys or a time exit | The same plan with limit entries and `limit_model`, or `time_exit_bars` | Scheduled paper in Run |
-| Grid ladder | A 1.1 plan with `execution.grid` | [Grid replay](grid-replay.md) in Strategies |
-| Basket rebalance | A 1.1 plan with `execution.basket` | [Basket replay](basket-replay.md) only |
-| Isolated short or perpetual | A 1.1 plan with `execution.margin` | [Margin replay](margin-replay.md) only |
+| Grid ladder | A 1.1 plan with `execution.grid` | [Grid replay](grid-replay.md) or a [forward paper account](forward-paper.md) in Strategies |
+| Basket rebalance | A 1.1 plan with `execution.basket` | [Basket replay](basket-replay.md) or a [forward paper account](forward-paper.md) in Strategies |
+| Isolated short or perpetual | A 1.1 plan with `execution.margin` | [Margin replay](margin-replay.md) or a [forward paper account](forward-paper.md) in Strategies |
 
 Run cannot open a grid, basket or margin plan, and Research backtests no 1.1 plan. A
-replay starts from the recording's cash and places no paper orders. A 1.1 plan
+replay starts from the recording's cash and places no paper orders. A forward
+paper account keeps its own simulated cash and moves only when you send it the
+next closed bar. A 1.1 plan
 that validates but fits no row, such as a scheduled limit without
 `limit_model`, is inspection only: Strategies says so after validation, and Run
 cannot open it. Before Run, Strategies lists a scheduled plan's cadence,
@@ -40,8 +42,9 @@ spending cap and where it runs now. **Open … as a draft** puts a copy in the
 editor as a new, unsaved draft, the way a starter does. It makes no request
 and saves, validates and arms nothing. Over unsaved work it asks first. Save
 creates a new revision, and the revision that was open stays in the Library.
-Validate it, then open it in Run (the three scheduled plans) or replay it
-under **Run this strategy** on a recording you supply (the other six).
+Validate it, then open it in Run (the three scheduled plans), or under
+**Run this strategy** replay it on a recording you supply or start a forward
+paper account (the other six).
 
 These are not the three starter examples, which stay as they are. In every
 plan example the entry rule holds once two closes exist and the exit rule
@@ -49,7 +52,8 @@ never does, so each one trades whenever its plan allows. They show how the
 orders work. They are not signals or advice, and their prices are
 illustrative. A [test](../tests/test_plan_examples_run_where_they_say.py)
 runs each where this table says: the scheduled plans through the offline
-paper tick and the others through their replay route, on made-up data.
+paper tick and the others through their replay route, not as forward paper
+accounts, on made-up data.
 Under each one, **Compare two example runs** shows two saved simulations
 that differ in one setting ([offline examples](offline-examples.md#plan-example-runs)).
 
@@ -297,8 +301,9 @@ qualified; `levels` does not invent resting ladder orders on the venue.
 ### Rebalance (`kind: "rebalance"`)
 
 A 1.1 plan can describe a target-weight basket that shares one cash balance
-across its markets. See [Basket replay](basket-replay.md). Only that replay
-runs it, from Strategies, and its targets must total exactly 100.
+across its markets. See [Basket replay](basket-replay.md). Strategies runs it
+in that replay or in a [forward paper account](forward-paper.md), and its
+targets must total exactly 100.
 
 Requires:
 

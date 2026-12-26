@@ -148,6 +148,9 @@ function Committed({ generation }: { generation: number }) {
           <p>These hold something now or hold cash back for a resting buy. A freeze stops their new buys, so a
             resting buy cannot fill while it lasts. It does not close what they hold: their sales, stops and exits
             continue on each bar you send, and a close still sells their holdings from the next bar.</p>
+          {/* A margin account's row is a position, such as "0.5 BTC short": a short's exits are buys. */}
+          {report.forward.some(row => row.kind === "margin") && <p>A margin account opens no new short or long
+            during a freeze, and its stop, exit or close buys a short back or sells a long.</p>}
           <ul aria-labelledby={accounts}>{report.forward.map((row, index) =>
             <li key={index}>{describe(row)}</li>)}</ul>
         </>}

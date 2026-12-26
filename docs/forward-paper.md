@@ -9,13 +9,42 @@ when you send the next bar. See [ADR 1011](adr/1011-forward-paper.md) for the de
 
 ## Review the plan first
 
-Open the saved revision in **Strategies** and read **Before this paper run**. For a grid it
-lists each level's buy, target and share of the grid's cash (its `max_account_pct` of the
-starting cash), how a level fills and its stop.
+Open the saved revision in **Strategies**. Below the editor, **What this revision trades** opens
+with **Before this paper run**. For a grid it lists each level's buy, target and share of the
+grid's cash (its `max_account_pct` of the starting cash), how a level fills and its stop.
 For a basket it lists the targets, the drift band and the stops. Both say when an account bar
-may buy and what can be lost. A plan it cannot state exactly shows **Unknown**. The review
-starts nothing: the account still checks the revision and every bar. See
-[ADR 1116](adr/1116-forward-plan-review.md).
+may buy and what can be lost. A margin plan, which it does not read, shows **Unknown**, as does
+any plan it cannot state exactly. The review starts nothing: the account still checks the
+revision and every bar. See [ADR 1116](adr/1116-forward-plan-review.md).
+
+## In the workstation
+
+The account panel is on the same page, in the editor. Once a grid, basket or margin revision
+is validated and has no edits since it was saved, **Run this strategy** shows its replay and,
+below it, **Forward paper account**, which reads nothing until you choose **Read
+account**. With no account yet, it offers the start: paste or choose a file holding the
+recording the replay takes, without `frozen_ms`, that ends with the bar that closed most
+recently. Then it shows when the next bar opens and closes. Send that one bar once it has
+closed; **What to send for each bar** lists its fields. The panel cannot say whether a margin
+account's next bar needs a carry rate: work it out from the contract terms you started it with.
+Nothing advances by itself. To close, type `CLOSE`: the account makes no new entry and, from the first
+bar that opens after the request, sells every holding or closes any open margin position. A
+depth-limited grid sells only into recorded bids, so its sale waits while there are none. Keep
+sending bars until it reads closed.
+
+With a paper loss limit in the account's currency and the default price age of 300 seconds, an
+account that holds anything goes stale 5 minutes after each bar closes, so for most of every hour
+on 1-hour bars. The next loss check then freezes every new entry in this home until you send the
+next bar and release the freeze. A longer price age avoids this (see
+[With a paper loss limit](#with-a-paper-loss-limit)).
+
+Each step carries the receipt of the account as you last read it. If no answer arrives, or the
+panel cannot check the one that does, it says it cannot tell whether the step counted and offers
+only a read: it never sends the step again for you. A refusal that means the account changed,
+for example after a step from another window, hides the old account until you read it again. So
+do `forward_replay_changed` and `forward_account_unreadable`, which every later step would get
+too. Paper risk names each account by its kind, its plan's id while it holds something, and the
+start of its revision.
 
 ## Commands
 
@@ -105,10 +134,12 @@ it recorded.
 ## During an entry freeze
 
 A freeze stops an account's new buys: starting an account is refused, and a bar sent while
-entries are frozen buys nothing, so a grid's resting buy cannot fill. It closes nothing. On
+entries are frozen opens nothing new, so a grid's resting buy cannot fill. It closes nothing. On
 each bar you send, a grid's target sales, stops and signal exits still fill, and so do a
-basket's rebalancing sales, stops and signal exits. A close request is still accepted and sells
-the holdings from the next bar, as described under [Commands](#commands).
+basket's rebalancing sales, stops and signal exits. A margin account's frozen bar opens no new
+short or long, but carry, liquidation, its stop and its exit signal still act. A close request
+is still accepted: from the next bar it sells the holdings, or closes a margin position by buying
+a short back or selling a long, as described under [Commands](#commands).
 
 The banner's **What continues?** lists each account that holds something or holds cash back
 for a resting buy, under **Forward paper accounts**: its kind, venue, markets, status
@@ -119,6 +150,11 @@ nothing, takes no lock and writes nothing. A file that fails the checks those co
 even one that holds nothing, or a folder that cannot be listed makes the whole summary
 unavailable instead of shortening the list. On Windows, a step or close that saves while the
 list is reading that file answers `forward_busy`; retry it.
+
+A margin account's row shows the size and side of its position, such as `holds 0.5 BTC short`,
+and no cash held back, since it never holds any. While one is listed, a line adds that a margin
+account opens no new short or long during a freeze and that its stop, exit or close buys a short
+back or sells a long.
 
 ## In paper risk
 
@@ -140,12 +176,12 @@ at the last mark you sent: what a close there would return before fees. The pape
 therefore the account's equity less its starting cash.
 
 A liquidation, or a stop or close filled at a price past the collateral, can leave a loss
-beyond it. That loss shows only in the account's result, as `uncovered`, and never in paper risk: the account never pays it, so it is not in cash,
-the open value or the paper result, as in the one-shot replay. The account has then lost the
-margin the position posted and its opening fee. A loss limit in that currency counts this loss
-less any earlier gain of the same account. A gain elsewhere in that currency, such as a paper
-wallet's, also offsets it, though another forward account's gain never does, so the limit trips
-only if what remains reaches it.
+beyond it. That loss shows only in the account's result, as `uncovered`, and never in paper
+risk: the account never pays it, so it is not in cash, the open value or the paper result, as
+in the one-shot replay. The account has then lost the margin the position posted and its
+opening fee. A loss limit in that currency counts this loss less any earlier gain of the same
+account. A gain elsewhere in that currency, such as a paper wallet's, also offsets it, though
+another forward account's gain never does, so the limit trips only if what remains reaches it.
 
 Paper risk reads only an account's first line, its head, and checks it against the file's
 size. If a head cannot be read, paper risk says forward paper accounts are unavailable and
@@ -211,9 +247,15 @@ Every refusal leaves the account as it was and carries a fixed code:
 | 500 | `forward_account_unreadable` | The account file fails its checks |
 | 500 | `forward_account_unwritable` | The account could not be saved |
 
-Within 1% of the history limits an account closes itself: the bar that reaches the margin buys
-nothing and the next bar sells. Each step replays every bar since the start, so it takes
-longer as the account grows (see the ADR).
+An account that comes within 1% of a history limit closes itself: that bar makes no new entry,
+and from the next bar it sells its holdings or closes its margin position, as after a close
+request. A bar that would take the account past these limits, or its file past 128 MiB or its
+head past 64 KiB, is refused and changes nothing. Bars go in order, so if the next bar cannot fit,
+nothing the account still holds, such as a depth-limited sale still waiting for bids, can sell or
+close, and the holding goes stale. With a paper loss limit in its currency that
+freezes new entries: retire the account as described in
+[Retiring an account by hand](#retiring-an-account-by-hand). Each step replays every bar since
+the start, so it takes longer as the account grows (see the ADR).
 
 On Windows a step can save the bar without its buys even when they were allowed: if a reader
 holds the file open when the step's buying version replaces the one that only sells, the

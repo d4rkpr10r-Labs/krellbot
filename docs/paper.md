@@ -493,7 +493,9 @@ Below the counts, **Forward paper accounts** lists each
 [forward paper account](forward-paper.md#during-an-entry-freeze) that holds
 something now or holds cash back for a resting buy: its kind, venue, markets
 and status, the exact amount of each asset it holds and the cash held back. It
-shows no price, cost or result. A freeze stops these accounts' new buys but
+shows no price, cost or result. A margin account shows its position's size and
+side instead, such as `0.5 BTC short`, and never holds cash back. A freeze
+stops these accounts' new buys, and a margin account's new short or long, but
 closes nothing they hold. An account file that cannot be read makes the whole
 summary unavailable, as a damaged arm or wallet does. Without such an account
 the list and the `forward` field of
@@ -519,8 +521,11 @@ cash and the cost of open holdings. Refresh pools after a check or settlement.
 A spot venue shares one wallet across runs. USD and USDT on that wallet have
 separate rows. Each prediction run has a separate allocation. Kalshi uses USD
 and Polymarket uses pUSD. Even two USD allocations remain separate. Each
-[forward paper account](forward-paper.md) is a separate pool too, valued at the
-close of the last bar sent to it.
+[forward paper account](forward-paper.md) is a separate pool too, named by its
+kind, its plan's id while it holds something, and the start of its revision.
+What it holds is valued only from the bars sent to it: a grid or basket holding
+at the close of the last bar, a margin position at its collateral on the last
+mark.
 
 Open cost is the original cost of the remaining quantity before fees. A closed
 position contributes no open cost. An event order can reserve cash before a

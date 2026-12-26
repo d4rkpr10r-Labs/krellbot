@@ -31,7 +31,8 @@ also opens a borrowed short and a long and a short perpetual as drafts
 ```
 
 Validate accepts the plan. The paper engine cannot arm or backtest it, and
-Run cannot open it, so it stays inspection-only. `product` is
+Run cannot open it. Strategies replays it and runs it in a
+[forward paper account](forward-paper.md). `product` is
 `linear_perpetual`, with `side` `long` or `short`, or `spot_margin_short`,
 whose side is `short`. `leverage` is an integer from 1 to 100, and
 `collateral` is `isolated`. The plan trades exactly one market with one

@@ -3,8 +3,8 @@
 ## Context
 
 A forward paper account runs a validated grid or basket revision on bars
-the owner sends ([ADR 1011](1011-forward-paper.md)). Main starts these
-accounts through the API only, so the owner reads the plan in
+the owner sends ([ADR 1011](1011-forward-paper.md)). Main then started
+these accounts through the API only, so the owner read the plan in
 **Strategies** first. There, every grid and basket plan showed **Unknown**
 in **Before this paper run**. The detail panel described them as single
 orders: a percentage "per entry", a stop from "the signal bar's close"
@@ -63,8 +63,9 @@ edit to a claim must be checked against the test that proves its id.
 
 The review never starts, validates or arms anything. The server still
 refuses a market, recording or bar it cannot use. Margin plans keep
-showing **Unknown**: main has no forward margin account, so no sentence
-about one would be true. When forward margin or maker accounts merge,
-each adds one reader to `forwardSummary`, its examples to the fixture and
-its claims to the engine test. The account screen that arrives with them
-can show the same rows with `<SpotSummary bytes=... />`.
+showing **Unknown**, although forward margin accounts now run on main:
+this review has no reader for margin plans, so it states nothing about
+them. Reading them, like maker plans, takes one more reader in
+`forwardSummary`, its examples in the fixture and its claims in the
+engine test. The forward account screen sits in the editor, on the same
+page as this review, so it does not repeat the review's rows.
