@@ -7,6 +7,8 @@ library function `krellbot.execution.grid.replay_grid(plan, recording)`.
 
 Start from a copy of a spot pack. Change `schema_version` to `1.1`. Keep
 your entry, exit, market and risk rules. Add the following top-level field.
+**Strategies → Plan examples** also opens this grid as a draft, on candles
+or on an order book ([plan examples](trading-modes.md#start-from-a-plan-example)).
 
 ```json
 "execution": {
