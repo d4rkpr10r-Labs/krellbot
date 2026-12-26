@@ -96,6 +96,9 @@ The local application shell is **compact, horizontal and product-led**
    shortcut, status context (mode + truthful availability), Jobs, Ask Krell
    and the command palette. The market shortcut stays visible on phones
    while the primary tabs scroll. More also lists Markets for existing users.
+   A faded edge means more tabs are available on that side. Opening a view
+   reveals its tab. Once you scroll the strip, loading fonts keeps the last
+   tab in view at the end or preserves your position in the middle.
 2. Workspace home (`AppHome`) is one hero panel, plus the starter chooser
    when it is open. Crypto strategies and Prediction markets share the
    hero, divided by a hairline in a centred column (`--page-column-max`) that Settings

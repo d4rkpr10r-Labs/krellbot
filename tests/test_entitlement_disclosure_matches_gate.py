@@ -125,6 +125,8 @@ def _candles(n: int) -> list:
 class _Venue:
     """Paper-shaped fake: an entry fills at once and rests its protective stop."""
 
+    mode = "paper"
+
     def __init__(self) -> None:
         self.balances: dict[str, Decimal] = {"USD": Decimal(1000)}
         self.orders: list[dict] = []

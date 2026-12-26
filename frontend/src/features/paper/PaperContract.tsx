@@ -35,19 +35,20 @@ function when(ms: number | undefined): string {
 export function SpotContract({ venue, pair, timeframe, wizard }: Spot) {
   const spec = paperCoverage(venue, pair, timeframe);
   if (!spec) return <p>Paper coverage unverified. Costs and checks are unknown for this selection.</p>;
-  if (spec.fee_bps === null) return <p data-testid="spot-contract">
-    {venue} · {pair} · {timeframe} · {spec.source}. Public candles, hourly checks if enabled.{" "}
-    Simulated fee rate unknown until the public tier is read ({spec.fee_basis}).
-    {" "}{spec.slippage_bps} bps slippage per fill. A bar cannot verify available size.
-  </p>;
+  // A rate read from the venue's public terms during the run (HollaEx's hosted
+  // tier one) has no figure here: it is named by its basis, never as a number.
   if (wizard && !spec.file_only) return <p data-testid="spot-contract">
-    Public prices from {spec.source}. Simulated cost per buy or sale · {spec.fee_bps / 100}% fee
+    Public prices from {spec.source}. Simulated cost per buy or sale ·{" "}
+    {spec.fee_bps === null ? `fee: ${spec.fee_basis}, from the venue's public terms (no figure known in advance),` : `${spec.fee_bps / 100}% fee`}
     {" "}and {spec.slippage_bps / 100}% price adjustment. Candle data cannot show how much was available.
   </p>;
   return <p data-testid="spot-contract">
     {venue} · {pair} · {timeframe} · {spec.source}.{" "}
     {spec.file_only ? "No automatic checks. Supply a candle file." : "Public candles, hourly checks if enabled."}{" "}
-    Simulated taker fee {spec.fee_bps} bps per side, {spec.slippage_bps} bps slippage per fill.
+    {spec.fee_bps === null
+      ? `Simulated fee: ${spec.fee_basis}, at the rate the venue's public terms give during the run (no figure known in advance);`
+      : `Simulated taker fee ${spec.fee_bps} bps per side,`}
+    {" "}{spec.slippage_bps} bps slippage per fill.
     {" "}100 bps = 1%. A bar cannot verify available size.
   </p>;
 }
@@ -95,9 +96,11 @@ function EventTiming({ provider, market, closeTime }: EventInput) {
   useEffect(() => {
     // One local read at the next slot. Never contact a venue, poll or retry a stale response.
     if (!next || !Number.isSafeInteger(next) || next <= Date.now() || schedule?.prediction_offline) return;
+    // A slot is at most one period away. Two or more means a wrong clock, and a very long timer fires at once.
+    if (next - Date.now() > 2 * (schedule?.tick_interval_ms ?? 0)) return;
     const timeout = setTimeout(() => setRevision(current => current + 1), next - Date.now());
     return () => clearTimeout(timeout);
-  }, [next, schedule?.prediction_offline]);
+  }, [next, schedule?.prediction_offline, schedule?.tick_interval_ms]);
   const estimate = schedule?.enabled === true && schedule.prediction_offline === false
     && typeof next === "number" && Number.isSafeInteger(next) && next > Date.now()
     && Number.isSafeInteger(schedule.max_prediction_runs) && schedule.max_prediction_runs > 0;

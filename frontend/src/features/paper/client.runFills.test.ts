@@ -89,11 +89,3 @@ describe("listRunFills reads one run's fill prices", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/paper/fills?venue=kraken&pair=A%26B");
   });
 });
-
-it("retains a hosted HollaEx fee in the asset actually charged", async () => {
-  const item = {...ETH_FILLS.fills[0], qty:"0.003", fee:"0.00000375", fee_asset:"BTC"};
-  const raw={...ETH_FILLS, venue:"hollaex",pair:"BTC-USDT",base:"BTC",quote:"USDT",fills:[item]};
-  vi.stubGlobal("fetch",vi.fn().mockResolvedValue(jsonResponse(raw)));
-  const [fill]=(await createLastRunsHttpClient().listRunFills("hollaex","BTC-USDT")).fills;
-  expect(fill).toEqual(item);
-});

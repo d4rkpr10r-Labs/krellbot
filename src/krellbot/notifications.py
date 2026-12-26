@@ -818,13 +818,6 @@ def _notify_locked(
                 chat = channel in subscriptions
                 if chat and kind not in _load(home)["chat_events"][channel]:
                     continue  # Consent can change while another destination is being contacted.
-                if kind == "watchlist_unusual_activity":
-                    from krellbot.application.watch_activity import deliverable
-
-                    venue = alert.get("venue") if isinstance(alert, dict) else getattr(alert, "venue", None)
-                    pair = alert.get("pair") if isinstance(alert, dict) else getattr(alert, "pair", None)
-                    if (venue or pair) and not deliverable(home, venue, pair, alert_id):
-                        continue
                 active.notify(
                     channel=channel,
                     title=chat_alerts.EVENTS[kind] if chat else _alert_title(alert),

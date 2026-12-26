@@ -48,6 +48,7 @@ export function TradingViewAlertPreview(): JSX.Element {
 
   return (
     <form onSubmit={preview} className="kbot-paper-status__field">
+      <p>Preview only · Pasted alerts cannot place orders or start runs.</p>
       <label htmlFor={inputId} className="kbot-paper-status__field-label">TradingView alert JSON</label>
       <textarea
         id={inputId}
@@ -71,15 +72,6 @@ export function TradingViewAlertPreview(): JSX.Element {
         <p role="status">Paper preview · {result.ticker} · {result.signal} · {result.occurredAt}. No order sent.</p>
       )}
       {result?.kind === "error" && <p role="alert">{result.message}</p>}
-      <details>
-        <summary className="kbot-paper-status__action">Use a signed local sender</summary>
-        <p>Previewing never starts a run. A signed entry can arm one validated strategy on paper.</p>
-        <p>Set the same rule, revision, paper balance and private signing key for both processes.
-          See docs/tradingview-alerts.md. Keep the key out of alerts and strategy packs.</p>
-        <p>Start <code>krellbot tradingview-send</code> in a terminal. In Settings choose Show reconnect code
-          and paste the private reconnect URL only into the sender’s hidden prompt.</p>
-        <p>After pairing, send fresh alert JSON one line at a time. Discard buffered alerts and pair again after a freeze.</p>
-      </details>
     </form>
   );
 }

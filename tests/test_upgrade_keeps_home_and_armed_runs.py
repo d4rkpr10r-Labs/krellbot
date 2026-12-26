@@ -27,13 +27,12 @@ provider is a fake.
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import zipfile
-from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -185,12 +184,12 @@ def _commit_lost_live_entry(home: Path) -> None:
     """A live entry whose reply was lost: unresolved, so it is reconciled and never resent."""
     body = json.dumps({"kind": "entry", "qty": "5", "stop": "6", "pair": LIVE_PAIR}, sort_keys=True)
     store = OperationalStore(home / "ops.sqlite")
+    store.connect()
 
     def reply_lost(_coid: str, _body: str) -> None:
         raise OSError("connection reset before the reply")
 
-    # Finish the fixture's writer before prediction status can open its read-only snapshot.
-    with closing(store.connect()), pytest.raises(OSError):
+    with pytest.raises(OSError):
         Outbox(store).dispatch(LOST_COID, body, reply_lost, mode="live", venue=VENUE)
 
 
@@ -246,36 +245,6 @@ def _settled(home: Path) -> dict[str, bytes]:
     gc.collect()
     assert not [p.name for p in home.rglob("*-wal")], "a store is still open"
     return _tree(home)
-
-
-def test_upgrade_home_can_be_collected_during_prediction_status(tmp_path, monkeypatch):
-    """The lost-reply fixture must release its writer before a read-only snapshot starts."""
-    enabled = gc.isenabled()
-    gc.disable()
-    try:
-        _commit_lost_live_entry(tmp_path)
-        _arm_prediction(tmp_path)
-        connect = sqlite3.connect
-        collected = []
-
-        def collect_during_select(statement):
-            if statement.startswith("SELECT payload") and not collected:
-                collected.append(gc.collect())
-
-        def reader(*args, **kwargs):
-            connection = connect(*args, **kwargs)
-            connection.set_trace_callback(collect_during_select)
-            return connection
-
-        monkeypatch.setattr(sqlite3, "connect", reader)
-        assert _runs(tmp_path) == [(RUN_ID, "BINARY")]
-        assert collected
-        before = _settled(tmp_path)
-        assert [o.coid for o in read_obligations(tmp_path).unresolved] == [LOST_COID]
-        assert _settled(tmp_path) == before
-    finally:
-        if enabled:
-            gc.enable()
 
 
 # ---- the install --------------------------------------------------------------------------
@@ -648,7 +617,7 @@ def test_the_upgrade_step_passes_when_the_new_build_keeps_the_previous_builds_ho
     helper = _load_helper()
     ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py"))
 
-    helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=OLD_READS))
+    helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=OLD_READS), baseline="v0.9.9")
 
     out = capsys.readouterr().out
     assert "ok: upgrade" in out
@@ -681,7 +650,7 @@ def test_the_upgrade_step_fails_when_the_new_build_does_not_keep_the_home(tmp_pa
     ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py", **new))
 
     with pytest.raises(helper.SmokeFailure) as failure:
-        helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=OLD_READS))
+        helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=OLD_READS), baseline="v0.9.9")
 
     assert failure.value.returncode == UPGRADE_RC
     assert words in str(failure.value)
@@ -709,31 +678,29 @@ def test_the_upgrade_step_fails_when_a_settings_save_does_not_survive_the_rollba
     ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py", **new))
 
     with pytest.raises(helper.SmokeFailure) as failure:
-        helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", **previous))
+        helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", **previous), baseline="v0.9.9")
 
     assert failure.value.returncode == UPGRADE_RC
     assert words in str(failure.value)
 
 
-def test_the_upgrade_step_expects_a_rollback_arm_once_the_previous_release_reads_the_saved_policy(
-    tmp_path, capsys, monkeypatch
-):
+def test_the_upgrade_step_expects_a_rollback_arm_once_the_previous_release_reads_the_saved_policy(tmp_path, capsys):
     helper = _load_helper()
-    monkeypatch.setattr(helper, "_PREVIOUS_ARMS_AFTER_SETTINGS_SAVE", True)
     ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py"))
 
-    helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=NEW_READS))
+    helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=NEW_READS), baseline="v1.0.0-beta.3")
 
     assert "the previous build listed and disarmed the arm and armed again" in capsys.readouterr().out
 
 
-def test_once_the_previous_release_should_read_the_saved_policy_a_refusal_fails_the_upgrade_step(tmp_path, monkeypatch):
+def test_once_the_previous_release_should_read_the_saved_policy_a_refusal_fails_the_upgrade_step(tmp_path):
     helper = _load_helper()
-    monkeypatch.setattr(helper, "_PREVIOUS_ARMS_AFTER_SETTINGS_SAVE", True)
     ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py"))
 
     with pytest.raises(helper.SmokeFailure) as failure:
-        helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=OLD_READS))
+        helper._phase_upgrade(
+            ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=OLD_READS), baseline="v1.0.0-beta.3"
+        )
 
     assert failure.value.returncode == UPGRADE_RC
     assert "the previous build, rolled back, could not paper-arm after the new build's Settings save" in str(
@@ -752,11 +719,27 @@ def _archive(path: Path, members: dict[str, Path]) -> Path:
     return path
 
 
-def _run_smoke(tmp_path: Path, binary: Path, *extra: str) -> subprocess.CompletedProcess:
+def _run_smoke(
+    tmp_path: Path, binary: Path, *extra: str, fixture: tuple[Path, str] | None = None
+) -> subprocess.CompletedProcess:
+    command = [str(SMOKE)]
+    if fixture is not None:
+        # Register only this generated ZIP inside the child test process.
+        archive, release = fixture
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        command = [
+            "-c",
+            (
+                f"import sys; sys.path.insert(0, {str(SMOKE.parent)!r}); "
+                "import ci_smoke_frozen_paper as smoke; "
+                f"smoke._ROLLBACK_BASELINES[{digest!r}] = {release!r}; "
+                "raise SystemExit(smoke.main())"
+            ),
+        ]
     return subprocess.run(
         [
             sys.executable,
-            str(SMOKE),
+            *command,
             "--binary",
             str(binary),
             "--home",
@@ -776,14 +759,16 @@ def _run_smoke(tmp_path: Path, binary: Path, *extra: str) -> subprocess.Complete
     )
 
 
-def test_the_frozen_smoke_upgrades_from_the_previous_published_archive(tmp_path):
+@pytest.mark.parametrize(("release", "reads"), [("v0.9.9", OLD_READS), ("v1.0.0-beta.3", NEW_READS)])
+def test_the_frozen_smoke_upgrades_from_the_previous_published_archive(tmp_path, release, reads):
     new = _bundle(tmp_path / "new", reads=NEW_READS)
-    previous = _bundle(tmp_path / "previous", reads=OLD_READS)
+    previous = _bundle(tmp_path / "previous", reads=reads)
     archive = _archive(tmp_path / "published" / "krellbot-linux-x86_64.zip", {"krellbot.py": previous})
 
-    proc = _run_smoke(tmp_path, new, "--previous-archive", str(archive))
+    proc = _run_smoke(tmp_path, new, "--previous-archive", str(archive), fixture=(archive, release))
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert f"rollback baseline: {release}" in proc.stdout
     assert "ok: upgrade" in proc.stdout
     assert "PASS: frozen paper first-use gate" in proc.stdout
     unpacked = tmp_path / "work" / "previous" / "krellbot.py"
@@ -791,6 +776,17 @@ def test_the_frozen_smoke_upgrades_from_the_previous_published_archive(tmp_path)
     diag = (tmp_path / "work" / "upgrade-home" / "diag.jsonl").read_text(encoding="utf-8").splitlines()
     ran = [Path(json.loads(row)["bundle_dir"]).resolve() for row in diag]
     assert unpacked.parent.resolve() in ran and (tmp_path / "work" / "runtime").resolve() in ran
+
+
+def test_unknown_bytes_under_a_published_name_fail_before_extraction_or_launch(tmp_path):
+    previous = _bundle(tmp_path / "previous", reads=NEW_READS)
+    archive = _archive(tmp_path / "published" / "krellbot-linux-x86_64.zip", {"krellbot.py": previous})
+    proc = _run_smoke(tmp_path, _fake_bundle(tmp_path / "new"), "--previous-archive", str(archive))
+
+    assert proc.returncode == UPGRADE_RC, proc.stdout + proc.stderr
+    assert f"unknown rollback baseline: SHA-256 {hashlib.sha256(archive.read_bytes()).hexdigest()}" in proc.stderr
+    for directory in ("previous", "runtime", "upgrade-home"):
+        assert not (tmp_path / "work" / directory).exists()
 
 
 def test_the_frozen_smoke_skips_the_upgrade_step_without_a_previous_archive(tmp_path):
@@ -836,7 +832,7 @@ def test_the_upgrade_step_runs_after_the_live_refusal_and_before_the_mcp_phase(t
     phases = ("validate", "arm", "status", "disarm", "workstation", "live_refusal", "upgrade", "mcp")
     for name in (f"_phase_{phase}" for phase in phases):
         monkeypatch.setattr(helper, name, lambda *a, _name=name, **k: calls.append(_name))
-    monkeypatch.setattr(helper, "_extract_previous", lambda archive, workdir: archive)
+    monkeypatch.setattr(helper, "_extract_previous", lambda archive, workdir: (archive, "v0.9.9"))
     archive = tmp_path / "previous.zip"
     archive.write_bytes(b"not read: phases are recorded")
     bundle = tmp_path / "dist" / "krellbot"

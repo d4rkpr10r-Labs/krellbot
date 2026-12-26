@@ -1,33 +1,11 @@
-# 1172. Validate recording identity before counting observation age
+# 1172 · Count a watched market's age only from a recording verifiably its own
 
-## Context and options
+**Context** The age report (ADR 0405) counted a watched market's latest row once its one observation passed the frame check for that market. It never checked the recording's format, source or fields, its gap, or whether the stored text was what capture writes, so a repeated key could hide a foreign source. A Polymarket market and book could agree on an invalid or foreign token pair. One latest observation that was not UTF-8 stopped the report for every market.
 
-A recent timestamp could count toward the D-05 coverage target when a
-recording lacked its source or format. Polymarket market and book fields
-could agree on the same invalid tokens. Checking only new captures would
-leave those archived records eligible for p95. Replacing a bad latest row
-with an older one would conceal the failed observation.
+**Options** Refuse such reads at capture, repair or drop bad rows, or check the latest row where age and coverage read it. Capture stores any read that passes the frame check, and replay and discovery refuse a bad one when they use it, as existing tests pin. Checking only at capture would also leave rows already archived counted. Repairing history would hide what happened.
 
-## Decision
+**Decision** Age and coverage count a latest row only when its gap is empty or a missed interval, and it holds, as text, exactly what `append` writes for what it parses to. That must be the five v1 fields, the v1 format, its venue's public-data label or Fixture, and one observation in a list that the frame check accepts for that market. On Polymarket, replay's token check must also accept its condition and two distinct outcome tokens, which the book repeats. Anything else, including a damaged observation or one over 2 MiB, reads unknown and counts toward the shortfall. An older row never stands in. Each market's newest row comes from one statement through the primary key, and its observation reaches Python only when it is text of at most 2 MiB. Coverage marks each latest row `verified`, and **Check local coverage** says when its recorded evidence could not be verified.
 
-Check the existing v1 recording fields, provider-specific source or fixture
-label, and watched market at capture and when reading age. Use replay’s
-canonical Polymarket checks for the condition, protocol version and
-distinct outcome IDs, including the book mapping when present. Capture
-requires one frame in an array. Replay requires at least two frames
-and retains its existing upper bound.
+**Consequences** A market whose latest row cannot be verified holds back p95 until a verified capture follows it. Older recordings keep their age: `append` has always written the same text, and the frame check still decides what an observation may lack. A Fixture row still counts, though a capture pass refuses offline fixture mode and so never writes one in a real home. Replay accepts the label, and the existing age tests capture or store Fixture samples through an injected reader or `append`. Unlike **Review range** and discovery, the check ignores the row's stored rule digest and close, because the existing age tests store rows without them. Only the stored observation is guarded: damaged text in a row's other fields still stops the report, as before. History is never changed, and spot rows are never read. For 10 markets a read costs about 6 ms on a 10-row or a 450 MB archive, and one 64 MB latest row raises it to about 60 ms.
 
-## Consequences
-
-An invalid capture spends one budgeted attempt and records a gap. An
-invalid latest row adds one unknown and one shortfall to the complete
-watchlist and withholds p95. A valid observation with no book remains
-available as history and has unknown book age. Legacy Kalshi fees and
-Polymarket v1 and v2 token mappings keep their existing readers. Historical
-data stays untouched. No execution, fee or measurement threshold changes.
-
-## Reversal
-
-Restore the previous single-frame reader and inline the shared identity
-check in replay. Retain existing gaps and archived evidence without
-migration.
+**Reversal** Restore the frame-only check in the age report and drop `verified`. Stored rows need no migration.

@@ -1,32 +1,53 @@
-.discovery-feed .discovery-item {
+/* Discovery feed in Markets · KRELL-SIGNAL-20261010. Rows are divided by hairlines, never boxed. */
+.discovery-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.discovery-item {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
+  min-width: 0;
   padding-block: var(--space-4);
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
-  min-width: 0;
-  grid-template-columns: minmax(0,1fr);
 }
 
-.discovery-item > button {
-  justify-self: start;
-}
+.discovery-item:last-child { border-bottom: 1px solid var(--line); }
+.discovery-item > :is(a, button) { justify-self: start; }
 
-.discovery-item a {
+.discovery-item > a {
   font-weight: var(--font-weight-title);
   color: var(--accent);
 }
 
-.discovery-feed button[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--surface);
-  color: var(--accent);
+/* A replay's ordered decisions are a list inside a row, not more rows. */
+.discovery-item ol {
+  margin: 0;
+  padding-inline-start: var(--space-5);
 }
 
-.discovery-item code {
-  white-space: normal;
+.discovery-item code { white-space: normal; }
+
+/* The feed's status region stays mounted so a change of its text is announced. Empty, it leaves the grid and adds no gap. */
+.discovery-live:empty { position: absolute; }
+.discovery-status {
+  display: grid;
+  gap: var(--space-4);
 }
 
-.discovery-scan > summary {
-  cursor: pointer;
+/* A busy trial keeps focus, so it looks turned off without the disabled attribute. */
+.discovery-item button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+  .discovery-item > a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--control-height);
+  }
 }
