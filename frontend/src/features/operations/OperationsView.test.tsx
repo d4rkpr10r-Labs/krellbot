@@ -194,7 +194,7 @@ describe("OperationsView deployments", () => {
     render(<OperationsView client={client} />);
     const row = await screen.findByTestId("ops-deployment-kraken-SUIUSD");
     expect(row.textContent).toContain("trend-follow");
-    expect(row.textContent).toContain("Paper");
+    expect(screen.getByTestId("ops-mode-header").textContent).toContain("Paper");
     expect(row.textContent).toMatch(/active/i);
     expect(screen.getByTestId("ops-promote-kraken-SUIUSD")).toBeDefined();
   });
@@ -332,9 +332,11 @@ describe("OperationsView refresh failure after prior success", () => {
     expect(row.textContent).toMatch(/active/i);
 
     // A later successful refresh clears the warning and keeps the view present.
-    fireEvent.click(screen.getByTestId("ops-resume-kraken-SUIUSD"));
+    // The retained view says new buys are active, so Resume is off: recover
+    // with Refresh now.
+    fireEvent.click(screen.getByTestId("ops-refresh"));
     await waitFor(() => {
-      expect(client.resumeEntries).toHaveBeenCalledWith("kraken", "SUIUSD");
+      expect(calls).toBeGreaterThanOrEqual(3);
     });
     await waitFor(() => {
       expect(screen.queryByTestId("ops-stale-warning")).toBeNull();
@@ -391,7 +393,10 @@ describe("OperationsView pause/resume command failure", () => {
   });
 
   it("a rejected resume shows a row-scoped unknown-outcome alert without refreshing", async () => {
-    const getOperations = vi.fn().mockResolvedValue(deploymentView());
+    // Resume is offered only while new buys are paused.
+    const getOperations = vi
+      .fn()
+      .mockResolvedValue(view({ deployments: [{ ...deployment, entries_paused: true }] }));
     const client = makeClient({
       getOperations,
       resumeEntries: vi.fn().mockRejectedValue(new Error("paper.resume_entries failed: network")),
@@ -445,8 +450,11 @@ describe("OperationsView pause/resume command failure", () => {
   });
 
   it("a new explicit resume request clears its superseded result before sending", async () => {
+    // Resume is offered only while new buys are paused.
     const client = makeClient({
-      getOperations: vi.fn().mockResolvedValue(deploymentView()),
+      getOperations: vi
+        .fn()
+        .mockResolvedValue(view({ deployments: [{ ...deployment, entries_paused: true }] })),
       resumeEntries: vi
         .fn()
         .mockResolvedValueOnce({
@@ -499,14 +507,20 @@ describe("OperationsView pause/resume command failure", () => {
       pauseEntries: vi.fn().mockImplementation(() => new Promise(() => undefined)),
       resumeEntries: vi.fn().mockImplementation(() => new Promise(() => undefined)),
     });
-    render(<OperationsView client={client} />);
+    const active = render(<OperationsView client={client} />);
     const pause = await screen.findByTestId("ops-pause-kraken-SUIUSD");
     fireEvent.click(pause);
     fireEvent.click(pause);
     fireEvent.click(pause);
     expect(client.pauseEntries).toHaveBeenCalledTimes(1);
 
-    const resume = screen.getByTestId("ops-resume-kraken-SUIUSD");
+    // Resume is offered only while new buys are paused: its half reads a paused run.
+    active.unmount();
+    vi.mocked(client.getOperations).mockResolvedValue(
+      view({ deployments: [{ ...deployment, entries_paused: true }] }),
+    );
+    render(<OperationsView client={client} />);
+    const resume = await screen.findByTestId("ops-resume-kraken-SUIUSD");
     fireEvent.click(resume);
     fireEvent.click(resume);
     expect(client.resumeEntries).toHaveBeenCalledTimes(1);
@@ -703,7 +717,7 @@ describe("OperationsView periodic freshness", () => {
     expect(age.textContent).toContain("Last successful read from this dashboard server:");
     expect(age.textContent).toMatch(/ago/);
     expect(age.textContent).toContain(
-      "local server read age only — not exchange-candle freshness and not proof the bot is trading",
+      "local server read age only — not exchange-candle freshness",
     );
     expect(age.textContent ?? "").not.toMatch(/heartbeat|exchange (is )?(connected|healthy)/i);
   });

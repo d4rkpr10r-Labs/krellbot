@@ -8,11 +8,12 @@ import {
 import type {
   CatalogueDocument,
   CataloguePack,
-  CheckoutResult,
   PackInstallResult,
   PacksClient,
 } from "./client";
+import { SubscriptionCheckout } from "./SubscriptionCheckout";
 import { PackLibraryHttpError } from "./client";
+import { plainTime, type PlainTime, type TimeOptions } from "../../components/format/timeFormat";
 import {
   isLaunchPackFamilySku,
   LAUNCH_PACK_FAMILY_HONESTY,
@@ -26,8 +27,6 @@ export type PackCatalogueProps = {
   client: PacksClient;
   /** Fired after a successful install so the library can refresh. */
   onInstalled?: (result: PackInstallResult) => void;
-  /** Fired after paid checkout so entitlements / library can refresh. */
-  onCheckoutPaid?: (result: CheckoutResult) => void;
 };
 
 /**
@@ -54,17 +53,48 @@ function catalogueFailure(err: unknown): CatalogueFailure {
   return { detail: "Catalogue failed (no HTTP response)" };
 }
 
-function checkoutFailureMessage(err: unknown): string {
-  if (err instanceof PackLibraryHttpError) {
-    return `Checkout failed (HTTP ${err.status})`;
-  }
-  return "Checkout failed";
+/*
+ * When the latest list can't be used (the store can't be reached, or what it
+ * sent is refused), the engine serves the list Krellbot saved the last time
+ * it verified one (`stale`). Packs says so above that list, in plain words,
+ * with the time in the person's own zone. The note names no cause, so it is
+ * true whatever happened. A list from the store has no note.
+ */
+const SAVED_LIST_LEAD =
+  "The latest list of Krellbot packs is unavailable right now, so this is the list Krellbot saved";
+const INSTALLED_PACKS_KEEP_WORKING = "Your installed packs keep working.";
+
+/**
+ * When the saved list was verified, if the engine sent a time that reads as a
+ * date and is not later than now. A later one (a clock that was set ahead) is
+ * not shown as a date: the note says "earlier" instead.
+ */
+function savedListTime(
+  verifiedAt: string | null | undefined,
+  options: TimeOptions = {},
+): PlainTime | null {
+  if (typeof verifiedAt !== "string") return null;
+  const ms = Date.parse(verifiedAt);
+  const now =
+    typeof options.now === "number" && Number.isFinite(options.now) ? options.now : Date.now();
+  if (!(ms <= now)) return null; // not a date, or later than now
+  const time = plainTime(ms, options);
+  return time.iso === null ? null : time;
+}
+
+/** The saved-list note as a person reads it. */
+export function savedListSentence(
+  verifiedAt: string | null | undefined,
+  options: TimeOptions = {},
+): string {
+  const time = savedListTime(verifiedAt, options);
+  const when = time === null ? "earlier" : `on ${time.text}`;
+  return `${SAVED_LIST_LEAD} ${when}. ${INSTALLED_PACKS_KEEP_WORKING}`;
 }
 
 export function PackCatalogue({
   client,
   onInstalled,
-  onCheckoutPaid,
 }: PackCatalogueProps): JSX.Element {
   const [document, setDocument] = useState<CatalogueDocument | null>(null);
   const [error, setError] = useState<CatalogueFailure | null>(null);
@@ -148,59 +178,10 @@ export function PackCatalogue({
     [client, onInstalled],
   );
 
-  const handleCheckout = useCallback(
-    (pack: CataloguePack): void => {
-      const seq = (actionSeq.current += 1);
-      setBusyId(pack.id);
-      setRowFeedback((prev) => {
-        const next = { ...prev };
-        delete next[pack.id];
-        return next;
-      });
-      client
-        .startCheckout(pack.id)
-        .then((result) => {
-          if (seq !== actionSeq.current) return;
-          if (result.status === "paid") {
-            setRowFeedback((prev) => ({
-              ...prev,
-              [pack.id]: "Entitled · entitlements refreshed",
-            }));
-            onCheckoutPaid?.(result);
-            return;
-          }
-          const detail =
-            result.status === "failed"
-              ? "Checkout refused. Trading and export stay available."
-              : result.status === "refused"
-                ? result.message === "sku not paid"
-                  ? "Checkout is only for paid Krellbot packs."
-                  : "Checkout refused."
-                : "Checkout unreachable. Trading and export stay available.";
-          setRowFeedback((prev) => ({
-            ...prev,
-            [pack.id]: detail,
-          }));
-        })
-        .catch((err: unknown) => {
-          if (seq !== actionSeq.current) return;
-          setRowFeedback((prev) => ({
-            ...prev,
-            [pack.id]: checkoutFailureMessage(err),
-          }));
-        })
-        .finally(() => {
-          if (seq === actionSeq.current) {
-            setBusyId(null);
-          }
-        });
-    },
-    [client, onCheckoutPaid],
-  );
-
   const packs = document?.packs ?? [];
   const hasLaunchFamily = packs.some((pack) => isLaunchPackFamilySku(pack.id));
-  const hasPaidRow = packs.some((pack) => pack.tier === "paid");
+  const isSavedList = document?.stale === true;
+  const savedAt = isSavedList ? savedListTime(document.verified_at) : null;
 
   return (
     <section
@@ -238,22 +219,7 @@ export function PackCatalogue({
         Free packs cost nothing. Paid packs come with the Krellbot packs
         subscription: {SUBSCRIPTION_PRICE}.
       </p>
-      {hasPaidRow ? (
-        // A row's Checkout starts a checkout for that one SKU and never
-        // writes the license (application/checkout.py, start_checkout), and
-        // rows look the same with or without a license. A paid catalogue
-        // pack opens new positions only while the license allows, however it
-        // was bought (catalog.requires_license_for, entitlements.EntryGate).
-        <p
-          className="kbot-pack-catalogue__helper"
-          data-testid="pack-catalogue-checkout-note"
-        >
-          Checkout on a paid row is not the subscription. It is a separate
-          checkout for that one pack, and it shows on every paid row,
-          subscribers included. A pack bought this way still needs the
-          subscription to open new positions.
-        </p>
-      ) : null}
+      <SubscriptionCheckout client={client} />
       {hasLaunchFamily ? (
         <p
           className="kbot-pack-catalogue__helper"
@@ -266,6 +232,26 @@ export function PackCatalogue({
         <p className="kbot-pack-catalogue__meta" data-testid="pack-catalogue-version">
           catalogue {document.catalogue_version}
           {document.updated ? ` · updated ${document.updated}` : ""}
+        </p>
+      ) : null}
+      {isSavedList ? (
+        <p
+          className="kbot-pack-catalogue__status"
+          role="status"
+          data-testid="pack-catalogue-saved-list-note"
+        >
+          {`${SAVED_LIST_LEAD} `}
+          {savedAt === null ? (
+            "earlier"
+          ) : (
+            <>
+              {"on "}
+              <time dateTime={savedAt.iso ?? undefined} title={savedAt.iso ?? undefined}>
+                {savedAt.text}
+              </time>
+            </>
+          )}
+          {`. ${INSTALLED_PACKS_KEEP_WORKING}`}
         </p>
       ) : null}
 
@@ -288,9 +274,7 @@ export function PackCatalogue({
               const busy = busyId === pack.id;
               const feedback = rowFeedback[pack.id];
               const isError =
-                feedback !== undefined &&
-                !feedback.startsWith("Installed") &&
-                !feedback.startsWith("Entitled");
+                feedback !== undefined && !feedback.startsWith("Installed");
               const isPaid = pack.tier === "paid";
               const isLaunchFamily = isLaunchPackFamilySku(pack.id);
               return (
@@ -343,20 +327,10 @@ export function PackCatalogue({
                     </div>
                   </dl>
                   <div className="kbot-pack-catalogue__actions">
-                    {isPaid ? (
-                      <button
-                        type="button"
-                        className="kbot-pack-catalogue__checkout"
-                        data-testid={`pack-catalogue-checkout-${pack.id}`}
-                        disabled={busy}
-                        aria-disabled={busy}
-                        aria-busy={busy}
-                        onClick={() => {
-                          handleCheckout(pack);
-                        }}
-                      >
-                        {busy ? "Checking out…" : "Checkout"}
-                      </button>
+                    {isLaunchFamily ? (
+                      <span>Unavailable</span>
+                    ) : isPaid ? (
+                      <span>Included with the subscription</span>
                     ) : (
                       <button
                         type="button"
@@ -372,7 +346,7 @@ export function PackCatalogue({
                         {busy ? "Installing…" : "Install"}
                       </button>
                     )}
-                    {feedback ? (
+                    {feedback && !isPaid && !isLaunchFamily ? (
                       <p
                         className={
                           isError
@@ -380,11 +354,7 @@ export function PackCatalogue({
                             : "kbot-pack-catalogue__status"
                         }
                         role={isError ? "alert" : "status"}
-                        data-testid={
-                          isPaid
-                            ? `pack-catalogue-checkout-status-${pack.id}`
-                            : `pack-catalogue-install-status-${pack.id}`
-                        }
+                        data-testid={`pack-catalogue-install-status-${pack.id}`}
                       >
                         {feedback}
                       </p>

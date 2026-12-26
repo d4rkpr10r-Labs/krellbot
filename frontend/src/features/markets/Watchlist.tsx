@@ -2,6 +2,8 @@ import { useState } from "react";
 import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
 import { PROVIDERS, type Market, type Provider } from "./client";
+import { ContinuousCapture } from "./ContinuousCapture";
+import { WatchCapture, WatchRecording } from "./WatchRecording";
 
 type Item = Pick<Market, "market_id" | "title" | "provider">;
 type List = { items: (Item & { saved_at_ms: number })[]; coverage: Record<Provider, number> };
@@ -52,7 +54,7 @@ export function WatchAction({ watch, market }: { watch: Watch; market: Item }) {
 
 export function Watchlist({ watch, url }: { watch: Watch; url: (item: Item) => string }) {
   const { list, busy, open, close, update } = watch;
-  return <section className="market-panel" aria-label="Watchlist" aria-busy={busy}>
+  return <section className="market-panel" aria-label="Watchlist" data-market-tool="watch" aria-busy={busy}>
     <div className="market-controls">
       <button type="button" aria-expanded={open} disabled={busy} onClick={open ? close : () => update()}>
         {open ? "Close watchlist" : "Open watchlist"}
@@ -64,6 +66,8 @@ export function Watchlist({ watch, url }: { watch: Watch; url: (item: Item) => s
       <p className="market-note">{list.items.length
         ? "Saved contracts across all pages. Open a contract to check current rules, prices and book coverage."
         : "Watch a contract to keep it here across pages and restarts."} Saving a contract does not arm a run.</p>
+      {list.items.length > 0 && <WatchCapture coverage={list.coverage} />}
+      {list.items.length > 0 && <ContinuousCapture />}
       <ul className="market-list">{list.items.map(item => (
         <li className="market-watch-row" key={item.provider + ":" + item.market_id}>
           <div>
@@ -72,6 +76,7 @@ export function Watchlist({ watch, url }: { watch: Watch; url: (item: Item) => s
           </div>
           <button type="button" disabled={busy} aria-label={"Remove " + item.title}
             onClick={() => update({ action: "remove", provider: item.provider, market_id: item.market_id })}>Remove</button>
+          <WatchRecording provider={item.provider} market_id={item.market_id} title={item.title} />
         </li>
       ))}</ul>
     </>}

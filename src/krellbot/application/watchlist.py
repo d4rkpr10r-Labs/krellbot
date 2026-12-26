@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from krellbot import paths
+from krellbot.application import watch_activity
 from krellbot.application.markets import _MARKET_IDS, PROVIDERS
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.run.lock import TickLock
@@ -86,12 +87,8 @@ def change_watchlist(home: Path, body: dict) -> dict:
             raise PredictionReadError(409, "watchlist_busy", "Watchlist busy.")
         rows = _read(home)
         if item is None:
-            from krellbot.application.watch_activity import discard_pending
-
-            try:
-                discard_pending(home, *key)
-            except OSError as exc:
-                raise PredictionReadError(409, "watchlist_busy", "Cannot cancel pending activity.") from exc
+            # Under this lock, so no capture records a move of the removed watch and no recorded move outlives it.
+            watch_activity.discard(home, *key)
             rows.pop(key, None)
         else:
             rows.setdefault(key, item)
