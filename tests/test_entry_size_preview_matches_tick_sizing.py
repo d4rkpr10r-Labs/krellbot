@@ -828,9 +828,12 @@ def test_a_live_arm_on_the_market_is_not_armed_and_nothing_of_it_is_read(home: P
 
 
 def test_a_live_arm_first_on_the_exchange_neither_seeds_the_wallet_nor_sizes_first(home: Path) -> None:
-    save_config(home, Config(armed=[_live_arm(home, "XXBTZUSD", starting_cash=Decimal(77))]))
     _sol_like_rules(home, "kraken", "SOLUSD")
     _arm(home, "kraken", "SOLUSD", balance="1000", cap="10")
+    # Recreate a legacy mixed home. New arms cannot introduce this combination.
+    config = load_config(home)
+    config.armed.insert(0, _live_arm(home, "XXBTZUSD", starting_cash=Decimal(77)))
+    save_config(home, config)
     _cache(home, "kraken", "SOLUSD", "149", "151.77")
     assert not (home / "run" / "paper-kraken.json").exists()
 

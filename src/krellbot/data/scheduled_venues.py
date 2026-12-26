@@ -22,6 +22,7 @@ from krellbot.data.coinbase_public import COINBASE_URL as _COINBASE_URL
 from krellbot.data.kraken_public import OHLC_URL as _KRAKEN_OHLC_URL
 from krellbot.data.mexc_public import KLINES_URL as _MEXC_KLINES_URL
 from krellbot.data.spot_public import SPOT_FEEDS
+from krellbot.pack.venue_registry import PUBLIC_MARKETS
 
 # Venues with their own public candle fetcher, in dispatch order.
 _OWN_FETCH_VENUES: tuple[str, ...] = ("kraken", "coinbase", "binance", "mexc")
@@ -78,8 +79,15 @@ def fetch_public_candles(venue: str, pair: str, tf: str, transport, *, include_f
         return fetch_mexc_candles(pair, tf, transport, include_forming=include_forming)
     from krellbot.data.spot_public import SPOT_FEEDS, fetch_spot_candles
 
-    if venue in SPOT_FEEDS and venue in kb_secrets.VENUES:
-        candles = fetch_spot_candles(venue, pair, tf, transport, include_forming=include_forming)
+    if (venue in PUBLIC_MARKETS and PUBLIC_MARKETS[venue] == pair) or (
+        venue in SPOT_FEEDS and venue in kb_secrets.VENUES
+    ):
+        if venue == "hyperliquid":
+            from krellbot.data.hyperliquid_public import fetch_ubtc_usdc
+
+            candles = fetch_ubtc_usdc(pair, tf, transport)
+        else:
+            candles = fetch_spot_candles(venue, pair, tf, transport, include_forming=include_forming)
         if include_forming:
             import time
 

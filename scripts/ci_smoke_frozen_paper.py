@@ -24,9 +24,9 @@ The gate has eight phases. All but ``upgrade`` are mandatory for a real bundle:
 7. ``upgrade`` — with ``--previous-archive`` (the previous published zip for
    this platform), the previous build paper-arms the pack in a fresh home of
    its own. The new build must then list that arm without deleting any file
-   the previous build wrote, and disarm it. Before the disarm the previous
-   build reads the same home again: a rollback over paper-only state. Without
-   the option the phase prints ``skip: upgrade``.
+   the previous build wrote. After a Settings save, v0.9.9 must refuse
+   schema 3 and beta.3 must re-arm and disarm. Unknown ZIPs fail before
+   launch. Without the option the phase prints ``skip: upgrade``.
 8. ``mcp`` — start ``krellbot mcp`` and talk to it over stdio as an MCP
    client does: ``initialize``, ``notifications/initialized``, then
    ``tools/list``. The server must answer as ``krellbot`` with a version,
@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import html
 import http.client
 import http.cookies
@@ -112,19 +113,18 @@ _RC_UPGRADE = 17
 MCP_PROTOCOL_VERSION = "2025-11-25"
 MCP_SERVER_NAME = "krellbot"
 MCP_CLIENT_NAME = "krellbot-frozen-smoke"
+# The MCP-only reads of the workstation's own evidence, then its drafts (read tools too, which change nothing),
+# which docs/mcp.md lists after the other read tools.
 MCP_WORKSTATION_TOOLS = (
     "watchlist",
     "forecasts",
     "experiment",
     "paper_risk",
     "why_different",
-    "event_why_different",
     "draft_watchlist",
     "draft_forecast",
     "draft_experiment",
     "draft_paper_risk",
-    "draft_why_different",
-    "workstation_draft",
 )
 # Every tool in the docs/mcp.md tools table, in its order.
 # tests/test_frozen_build_collects_mcp.py keeps the two in step.
@@ -139,10 +139,10 @@ MCP_DOCUMENTED_TOOLS = (
     "prediction_market",
     "prediction_paper_status",
     "prediction_pack_schema",
-    *MCP_WORKSTATION_TOOLS,
     "catalogue",
     "explain_bar",
     "tour_step",
+    *MCP_WORKSTATION_TOOLS,
     "draft",
     "validate",
     "backtest",
@@ -940,23 +940,6 @@ def mcp_handshake(
                 fh.write(f"[exit {proc.returncode}]\n")
 
 
-def _mcp_inventory(tools: tuple[str, ...]) -> str:
-    """Count distinct tools returned by the server, including any extensions."""
-    names = set(tools)
-    workstation = names.intersection(MCP_WORKSTATION_TOOLS)
-    base = names.intersection(MCP_DOCUMENTED_TOOLS) - workstation
-    other = names.difference(MCP_DOCUMENTED_TOOLS)
-
-    def count(size: int, prefix: str = "") -> str:
-        return f"{size} {prefix}tool" + ("" if size == 1 else "s")
-
-    extra = f", including {count(len(other), 'additional ')}" if other else ""
-    return (
-        f"{count(len(base))} in the base set and {count(len(workstation), 'workstation ')} "
-        f"({count(len(names), 'distinct ')} over stdio{extra})"
-    )
-
-
 def _phase_mcp(ctx: _Context) -> None:
     result = mcp_handshake(
         [*_binary_argv(ctx.binary), "mcp"],
@@ -964,9 +947,11 @@ def _phase_mcp(ctx: _Context) -> None:
         env=ctx.child_env(),
         log_path=ctx.log_path,
     )
+    reads = [tool for tool in result.tools if tool in MCP_WORKSTATION_TOOLS]
     print(
         f"ok: mcp -> {result.server_name} {result.server_version} answered initialize "
-        f"(protocol {result.protocol_version}) and listed {_mcp_inventory(result.tools)}"
+        f"(protocol {result.protocol_version}) and listed {len(result.tools) - len(reads)} tools and the "
+        f"{len(reads)} workstation reads over stdio"
     )
 
 
@@ -983,13 +968,16 @@ _PREVIOUS_LAUNCHERS = ("krellbot.exe", "krellbot", "Krellbot.app/Contents/MacOS/
 _UPGRADE_AGENT_LIMIT = 2
 _POLICY_FILE = "user-policy.json"
 _POLICY_INVALID_MESSAGE = "user policy file is invalid; fail closed"
-# Whether the previous build arms after the new build saved Settings. A
-# Settings save in this build writes policy schema "3", and a build from
-# before that format (v0.9.9 and earlier) fails closed on it until the
-# policy is saved again from that build, so the step expects the refusal.
-# Set this to True when --previous-archive moves to a release that reads
-# schema "3".
-_PREVIOUS_ARMS_AFTER_SETTINGS_SAVE = False
+# Pin the published ZIP bytes, not the filename, engine version, or observed
+# result of the arm attempt. A repack needs independent review.
+_ROLLBACK_BASELINES = {
+    "6ffae715aaa02b72ba6f70a65b7e492282162ac55252997c398897632e6685a3": "v0.9.9",  # linux-x86_64
+    "b004e2de24c7d9ec565548313e5fe026832f4fc4fa152bf7d132d5f0e11c6109": "v0.9.9",  # macos-arm64
+    "ca7f7d3d2939bdee77c3b8d9997ac5b8f5b093c04c0bcf55220cf83c3ee801fa": "v0.9.9",  # windows-x86_64
+    "1f50c3552a03eef457f1b98432f5e24740b1f5a7fa86dfd10edfe588f08089c9": "v1.0.0-beta.3",  # linux-x86_64
+    "2731cc12959dacbc39ad060e287730eeaf2ebdcade8586b4a73aae44009a989a": "v1.0.0-beta.3",  # macos-arm64
+    "8429264d65bc242d4895d342e98a68506875d9ba2e0e5a2d7e5bb23a7b7fc04d": "v1.0.0-beta.3",  # windows-x86_64
+}
 _BOOTSTRAP_META_RE = re.compile(r'<meta name="krellbot-bootstrap" content="([^"]*)">')
 _SESSION_COOKIE = "krellbot_session"
 _CSRF_HEADER = "X-Krellbot-CSRF"
@@ -999,8 +987,8 @@ def _upgrade_fail(message: str) -> SmokeFailure:
     return SmokeFailure(message, returncode=_RC_UPGRADE)
 
 
-def _extract_previous(archive: Path, workdir: Path) -> Path:
-    """Unpack the previous published zip under ``workdir`` and return its launcher.
+def _extract_previous(archive: Path, workdir: Path) -> tuple[Path, str]:
+    """Unpack the previous published zip under ``workdir`` and return its launcher and release.
 
     Every member must stay inside the destination. The signed macOS archive
     holds symlinks, which only ``ditto`` restores, so it is unpacked with
@@ -1008,7 +996,14 @@ def _extract_previous(archive: Path, workdir: Path) -> Path:
     """
     dest = workdir / "previous"
     try:
-        with zipfile.ZipFile(archive) as zf:
+        # Hash and extract the same private copy, including on the ditto path.
+        snapshot = workdir / "baseline.zip"
+        digest = hashlib.sha256()
+        with archive.open("rb") as source, snapshot.open("xb") as target:
+            while chunk := source.read(1024 * 1024):
+                digest.update(chunk)
+                target.write(chunk)
+        with zipfile.ZipFile(snapshot) as zf:
             members = zf.infolist()
             links = False
             for info in members:
@@ -1016,9 +1011,14 @@ def _extract_previous(archive: Path, workdir: Path) -> Path:
                 if name.is_absolute() or ".." in name.parts or "\\" in info.filename or ":" in info.filename:
                     raise _upgrade_fail(f"the previous archive holds an unsafe member: {info.filename!r}")
                 links = links or stat.S_ISLNK(info.external_attr >> 16)
+            if not any(name in zf.namelist() for name in _PREVIOUS_LAUNCHERS):
+                raise _upgrade_fail(f"the previous archive {archive} has no Krellbot launcher")
+            baseline = _ROLLBACK_BASELINES.get(digest.hexdigest())
+            if baseline is None:
+                raise _upgrade_fail(f"unknown rollback baseline: SHA-256 {digest.hexdigest()}")
             dest.mkdir()
             if sys.platform == "darwin" and shutil.which("ditto"):
-                subprocess.run(["ditto", "-x", "-k", str(archive), str(dest)], check=True, timeout=300)
+                subprocess.run(["ditto", "-x", "-k", str(snapshot), str(dest)], check=True, timeout=300)
             elif links:
                 raise _upgrade_fail("the previous archive holds symlinks, which only macOS ditto can unpack")
             else:
@@ -1032,7 +1032,7 @@ def _extract_previous(archive: Path, workdir: Path) -> Path:
     for relative in _PREVIOUS_LAUNCHERS:
         launcher = dest / relative
         if launcher.is_file():
-            return launcher
+            return launcher, baseline
     raise _upgrade_fail(f"the previous archive {archive} has no Krellbot launcher")
 
 
@@ -1144,17 +1144,12 @@ def _require_upgrade_ok(proc: subprocess.CompletedProcess[str], what: str, *, ne
         )
 
 
-def _phase_upgrade(ctx: _Context, previous: Path) -> None:
-    """Install over the previous build, save Settings in the new one, roll back, then roll forward.
-
-    The new build must keep the previous build's home and paper arm. After a
-    Settings save in the new build (the agent limit, through the workstation
-    API as the browser sends it), the previous build still lists and disarms
-    that arm. It then refuses to arm with ``user policy file is invalid``
-    while it predates the saved policy format
-    (``_PREVIOUS_ARMS_AFTER_SETTINGS_SAVE``), and leaves the saved file as it
-    is. Rolled forward, the new build arms again and still reads the limit.
-    """
+def _phase_upgrade(ctx: _Context, previous: Path, *, baseline: str) -> None:
+    """Require the pinned release's schema-3 behavior, then verify roll-forward."""
+    if baseline not in ("v0.9.9", "v1.0.0-beta.3"):
+        raise _upgrade_fail(f"unknown rollback baseline: {baseline}")
+    reads_schema_3 = baseline == "v1.0.0-beta.3"
+    print(f"rollback baseline: {baseline}")
     home = ctx.workdir / "upgrade-home"
     _prepare_fresh_dir(home, label="upgrade home")
     old = replace(ctx, binary=previous, home=home)
@@ -1183,10 +1178,11 @@ def _phase_upgrade(ctx: _Context, previous: Path) -> None:
         needs="disarmed",
     )
     proc = _paper_arm(old)
-    if _PREVIOUS_ARMS_AFTER_SETTINGS_SAVE:
+    if reads_schema_3:
         _require_upgrade_ok(
             proc, "the previous build, rolled back, could not paper-arm after the new build's Settings save"
         )
+        _require_paper_arm(old, who="the previous build, re-armed after the Settings save,")
         _require_upgrade_ok(
             old.run(["disarm", "--venue", _VENUE, "--pair", _PAIR], timeout=60),
             "the previous build, rolled back, could not disarm its paper arm",
@@ -1195,8 +1191,7 @@ def _phase_upgrade(ctx: _Context, previous: Path) -> None:
     elif proc.returncode == 0 or _POLICY_INVALID_MESSAGE not in (proc.stdout or "") + (proc.stderr or ""):
         raise _upgrade_fail(
             "the previous build, rolled back over a policy the new build saved, was expected to refuse "
-            f"to paper-arm with {_POLICY_INVALID_MESSAGE!r} (exit {proc.returncode}). If the pinned "
-            "previous release reads that policy now, set _PREVIOUS_ARMS_AFTER_SETTINGS_SAVE.\n"
+            f"to paper-arm with {_POLICY_INVALID_MESSAGE!r} (exit {proc.returncode}).\n"
             f"{_POLICY_FILE}: {saved.decode('utf-8', errors='replace')}\n"
             f"stdout:\n{proc.stdout or ''}\nstderr:\n{proc.stderr or ''}"
         )
@@ -1218,9 +1213,7 @@ def _phase_upgrade(ctx: _Context, previous: Path) -> None:
         needs="disarmed",
     )
     rollback = (
-        "armed again"
-        if _PREVIOUS_ARMS_AFTER_SETTINGS_SAVE
-        else f"refused to arm with {_POLICY_INVALID_MESSAGE!r} as expected"
+        "armed again and disarmed" if reads_schema_3 else f"refused to arm with {_POLICY_INVALID_MESSAGE!r} as expected"
     )
     print(
         f"ok: upgrade -> the new build kept the previous build's home and its {_PACK_ID} paper arm; after a "
@@ -1249,7 +1242,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--previous-archive",
         default=None,
-        help="the previous published zip for this platform; runs the upgrade phase from it",
+        help="published v0.9.9 or v1.0.0-beta.3 ZIP for this platform (verified by SHA-256)",
     )
     return parser.parse_args(argv)
 
@@ -1278,6 +1271,7 @@ def _run(args: argparse.Namespace) -> int:
     if log_path.exists():
         log_path.unlink()
 
+    rollback = _extract_previous(previous_archive, workdir) if previous_archive is not None else None
     staged_binary = _stage_runtime(binary, workdir)
     staged_pack = workdir / "pack.json"
     shutil.copyfile(pack, staged_pack)
@@ -1302,8 +1296,9 @@ def _run(args: argparse.Namespace) -> int:
     _phase_disarm(ctx)
     _phase_workstation(ctx)
     _phase_live_refusal(ctx)
-    if previous_archive is not None:
-        _phase_upgrade(ctx, _extract_previous(previous_archive, workdir))
+    if rollback is not None:
+        launcher, baseline = rollback
+        _phase_upgrade(ctx, launcher, baseline=baseline)
     else:
         print("skip: upgrade (no --previous-archive given)")
     if args.mcp or not _is_test_shim(staged_binary):

@@ -522,37 +522,3 @@ def test_smoke_fails_with_the_mcp_code_when_krellbot_mcp_prints_after_its_last_a
     assert "not JSON-RPC to stdout after answering tools/list" in result.stderr
     log = (tmp_path / "work" / "frozen-paper-smoke.log").read_text(encoding="utf-8")
     assert "< krellbot mcp: shutting down" in log
-
-
-def test_smoke_reports_base_and_workstation_inventory_from_the_handshake(tmp_path):
-    shim = _paper_and_mcp_shim(tmp_path, "ok")
-    result = _run_smoke(tmp_path, shim)
-    assert result.returncode == 0, result.stdout + result.stderr
-    total = len(_smoke().MCP_DOCUMENTED_TOOLS)
-    assert total >= 28
-    assert (
-        f"listed 22 tools in the base set and {total - 22} workstation tools ({total} distinct tools over stdio)"
-        in result.stdout
-    )
-
-
-def test_inventory_counts_only_distinct_names_returned_by_the_server():
-    module = _smoke()
-    assert module._mcp_inventory(("watchlist", "draft", "draft", "other", "read")) == (
-        "2 tools in the base set and 1 workstation tool (4 distinct tools over stdio, including 1 additional tool)"
-    )
-
-
-def test_workstation_inventory_includes_proposals_and_the_draft_reader():
-    module = _smoke()
-    assert {
-        "draft_watchlist",
-        "draft_forecast",
-        "draft_experiment",
-        "draft_paper_risk",
-        "draft_why_different",
-        "workstation_draft",
-    } <= set(module.MCP_WORKSTATION_TOOLS)
-    assert module._mcp_inventory(module.MCP_DOCUMENTED_TOOLS) == (
-        "22 tools in the base set and 12 workstation tools (34 distinct tools over stdio)"
-    )

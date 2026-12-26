@@ -12,17 +12,20 @@ from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
-from krellbot.application import global_loss, live_gate
+from krellbot.application import global_loss, live_gate, prediction_identity
 from krellbot.domain.event_contract import (
     LOCAL_PAPER,
     PRODUCTION,
     AccountRef,
     EventContractId,
     OrderProvenance,
+    settlement_evidence_error,
     strategy_owner,
     trading_eligibility,
 )
 from krellbot.domain.event_prices import EventContractBook
+from krellbot.domain.paper_actions import transition
+from krellbot.execution import family_risk
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
 from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
 from krellbot.predictions.comparison import observe_book, observe_market
@@ -81,6 +84,22 @@ def _read_runs(path, run_id=None):
     return read_sqlite_snapshot(path, select, missing=[])
 
 
+def _read_each_run(path):
+    """Restore each stored run on its own: the runs, and the error class of each row that failed."""
+
+    def select(db):
+        runs, failed = [], {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='prediction_runs'").fetchone():
+            for run_id, payload in db.execute("SELECT id, payload FROM prediction_runs ORDER BY id"):
+                try:
+                    runs.append(_restore_run(payload))
+                except Exception as exc:  # noqa: BLE001 - name the row and keep reading the others
+                    failed[run_id] = type(exc).__name__
+        return runs, failed
+
+    return read_sqlite_snapshot(path, select, missing=([], {}))
+
+
 def _book(provider, run, now, trace=None):
     if run["provider"] == "polymarket" and hasattr(provider, "get_recording_book"):
         raw, native_ids = provider.get_recording_book(run["market_id"])
@@ -114,14 +133,50 @@ def _record_bid(home, run, market, book, stamp, side, trace=None):
         coordinate = native.payout - price if run["provider"] == "kalshi" and side == "no" else price
         if not market.price_grid.check(coordinate).ok:
             price = None
-    _store_bid(home, run, side, price, stamp)
-
-
-def _store_bid(home, run, side, price, stamp):
+    # Without a loss limit the mark only values the display, which then reads stale or unknown.
     try:
         global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp)
     except OSError as exc:
-        raise ValueError("paper_mark_unavailable") from exc
+        if global_loss.enabled(home):
+            raise ValueError("paper_mark_unavailable") from exc
+    except ValueError:
+        if global_loss.enabled(home):
+            raise
+
+
+def _terms_error(market, *reads):
+    """Why a new paper buy cannot rest on this market record and these read times, or None (ADR 1168).
+
+    The contract must settle in its venue's own unit, and every read must be taken at or after this
+    record's opening. A read exactly at the opening counts.
+    """
+    if market.payoff.currency != family_risk.UNITS[market.id.provider]:
+        return "settlement_unit_mismatch"
+    if any(type(read) is not int or read < 0 for read in reads):
+        return "invalid_observation_time"
+    if min(reads) < market.open_ts_ms:
+        return "before_open_time"
+    return None
+
+
+def _retained_error(market, signal):
+    """Why a decision kept from an earlier check cannot fill under this market record, or None (ADR 1168).
+
+    It must meet the same terms from the reads it was made from. A decision saved without a readable choice is
+    invalid market data, as before.
+    """
+    choice = signal.get("choice")
+    if not isinstance(choice, dict):
+        return "invalid_market_data"
+    return _terms_error(market, choice.get("market_observed_ms"), choice.get("decision_book_ms"))
+
+
+def _lapsed(signal, fees, fee_key, now):
+    """Whether a kept decision lapsed: the fee model or schedule changed, or it is older than MAX_AGE_MS."""
+    choice = signal.get("choice")
+    if isinstance(fees, FeeSchedule) and isinstance(choice, dict) and choice.get("fee_model") != fees.model_version:
+        return True
+    return signal["fee_schedule"] != fee_key or now() - signal["created_ms"] > MAX_AGE_MS
 
 
 class _RunBusy(ValueError):
@@ -136,14 +191,35 @@ class PredictionRuns:
         self.providers = providers
         self.now = clock_ms or (lambda: time.time_ns() // 1_000_000)
 
+    def _command_store(self):
+        store = OperationalStore(self.path)
+        return store, closing(store.connect())
+
+    def _paper_ledger(self, store, run):
+        return _ledger(store, run)
+
     def _view(self, run, store):
-        return {**run, "account": _ledger(store, run).snapshot(strategy_owner(run["run_id"]))}
+        return {**run, "account": self._paper_ledger(store, run).snapshot(strategy_owner(run["run_id"]))}
 
     def status(self):
         if not (self.home / "run" / "prediction-runs.enabled").is_file():
             return {"runs": []}
         store = OperationalStore(self.path)
         return {"runs": [self._view(run, store) for run in _read_runs(self.path)]}
+
+    def status_each(self):
+        """Like status(), but a run that cannot be read or valued is named instead of hiding the others."""
+        if not (self.home / "run" / "prediction-runs.enabled").is_file():
+            return [], {}
+        store = OperationalStore(self.path)
+        rows, failed = _read_each_run(self.path)
+        views = []
+        for run in rows:
+            try:
+                views.append(self._view(run, store))
+            except Exception as exc:  # noqa: BLE001 - one run's account never hides another's
+                failed[run["run_id"]] = type(exc).__name__
+        return views, failed
 
     def detail(self, run_id):
         strategy_owner(run_id)
@@ -154,7 +230,9 @@ class PredictionRuns:
         if action not in ("arm", "tick", "pause", "resume", "stop") or not isinstance(body, dict):
             raise ValueError("Invalid prediction paper command.")
         freeze = live_gate.freeze_state(self.home)
-        if action in ("arm", "resume") and freeze.engaged:
+        if action in ("arm", "resume") and not transition(
+            "new" if action == "arm" else "paused", action, frozen=freeze.engaged
+        ):
             raise live_gate.EntryFrozen(live_gate.CODE_KILL_SWITCH)
         if action == "arm":
             config, pack = prepare_arm(body)
@@ -171,8 +249,8 @@ class PredictionRuns:
         with TickLock(self.home, "prediction-" + run_id) as acquired:
             if not acquired:
                 raise _RunBusy("Another prediction command is still running.")
-            store = OperationalStore(self.path)
-            with closing(store.connect()) as db:
+            store, connection = self._command_store()
+            with connection as db:
                 db.execute("CREATE TABLE IF NOT EXISTS prediction_runs (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 db.execute("""CREATE TABLE IF NOT EXISTS prediction_ticks
                     (run_id TEXT NOT NULL, request_id TEXT NOT NULL, decision TEXT, PRIMARY KEY(run_id, request_id))""")
@@ -181,7 +259,7 @@ class PredictionRuns:
                 if action == "arm" and run and run["pack_revision"] != revision:
                     raise ValueError("This run ID already has a different prediction pack.")
                 if run:
-                    self._recover(db, run, _ledger(store, run), owner)
+                    self._recover(db, run, self._paper_ledger(store, run), owner)
                 if action == "arm":
                     creating = run is None
                     if creating:
@@ -204,15 +282,18 @@ class PredictionRuns:
                             self._save(tx, run)
                             if creating:
                                 declare_arm(tx, run, declared_ms)
-                        _ledger(store, run).fund(owner, Decimal(run["capital"]))
+                        self._paper_ledger(store, run).fund(owner, Decimal(run["capital"]))
                 elif run is None:
                     raise ValueError("Unknown prediction run.")
                 elif action == "tick":
                     return self._tick(store, db, run, request_id, freeze)
                 else:
-                    if run["state"] == "stopped" and action != "stop":
-                        raise ValueError("A stopped run cannot resume.")
-                    run["state"] = {"pause": "paused", "resume": "armed", "stop": "stopped"}[action]
+                    next_state = transition(run["state"], action, frozen=freeze.engaged)
+                    if next_state is None:
+                        if run["state"] == "stopped":
+                            raise ValueError("A stopped run cannot resume.")
+                        raise ValueError("This run's saved state is not recognized, so it cannot resume.")
+                    run["state"] = next_state
                     run.pop("signal", None)
                     with live_gate.entry_commit(self.home, freeze.generation) if action == "resume" else nullcontext():
                         self._save(db, run)
@@ -253,7 +334,7 @@ class PredictionRuns:
 
     def _tick(self, store, db, run, request_id, freeze):
         owner = strategy_owner(run["run_id"])
-        ledger = _ledger(store, run)
+        ledger = self._paper_ledger(store, run)
         ledger.fund(owner, Decimal(run["capital"]))
         params = (run["run_id"], request_id)
         existing = db.execute(
@@ -290,13 +371,15 @@ class PredictionRuns:
         live_gate.check_paper_loss(self.home)
         return self._view(run, store)
 
-    def _execution_book(self, book, intent, elapsed_ms, grid):
-        """The workstation always passes the unmodified post-intent book to the ledger."""
-        return book
+    def _arrived(self, signal, market, book, when, fees):
+        """The workstation's order meets the first post-intent book. Only an isolated replay assumes a delay."""
+        return True
 
-    def _decide(self, run, ledger, owner, request_id, freeze, trace=None):
-        if trace is None:
-            trace = {}
+    def _matched(self, signal, market, book, when, now, fees, available):
+        """The market, book, times and fees the ledger checks. Only an isolated replay assumes competition."""
+        return market, book, when, now, fees
+
+    def _decide(self, run, ledger, owner, request_id, freeze, trace):
         client = self.providers[run["provider"]]
         if run["provider"] == "polymarket" and hasattr(client, "get_recording_market"):
             market, native_ids = client.get_recording_market(run["market_id"])
@@ -307,36 +390,73 @@ class PredictionRuns:
         if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
             raise ValueError("stale_market")
         observe_market(trace, market, native_ids)
+        # A check acts only on a listing of the pair its run keeps (ADR 0619). A client that reads no token pair keeps
+        # none, and a run that keeps a pair needs one on every read.
+        if run["provider"] == "polymarket" and (native_ids is not None or "native_sha256" in run):
+            refused = prediction_identity.check(ledger, run, native_ids, self._save)
+            if refused:
+                # Its waiting decision goes, and each side it holds reads unknown, as under another outcome token.
+                run.pop("signal", None)
+                for held in ledger.snapshot(owner)["positions"]:
+                    if Decimal(held["quantity"]):
+                        prediction_identity.withdraw(self.home, run["market_id"], held["leg"], self.now())
+                return refused
+        from krellbot.application.forecasts import note_market
+
+        # Best effort. Evidence that the event was undecided never changes this tick.
+        note_market(ledger.store, market, self.now())
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]
             if status == "open":
+                # A valuation read serves current value and the workstation limit, not this strategy.
+                # Its private trace checks the outcome token mapping and never enters the comparison.
+                check = {}
+                observe_market(check, market, native_ids)
                 try:
-                    current, stamp = _book(client, run, self.now, trace)
+                    current, stamp = _book(client, run, self.now, check)
                 except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
-                    # Missing depth is a valuation gap. The position is still open.
-                    _store_bid(self.home, run, position["leg"], None, self.now())
+                    # A failed, stale or malformed read observed nothing. The last bid stays and ages out.
+                    pass
                 else:
-                    _record_bid(self.home, run, market, current, stamp, position["leg"], trace)
+                    # A holding whose buying recorded no pair keeps the first one a valuation read confirms.
+                    prediction_identity.keep(ledger.store, run, check.get("native_sha256"), self._save)
+                    # A book that was read without a usable bid records an unknown price.
+                    _record_bid(self.home, run, market, current, stamp, position["leg"], check)
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",
                 "position": position,
             }
-        if run["state"] != "armed":
+        if not transition(run["state"], "buy"):
             return {"status": "no_trade", "reason": "entries_" + run["state"]}
         # Reconciliation and final payouts above remain available. A retained
         # decision may span a freeze/release or restart between observations.
         if (
-            freeze.engaged
+            not transition(run["state"], "buy", frozen=freeze.engaged)
             or freeze != live_gate.freeze_state(self.home)
             or (run.get("signal") and run["signal"].get("freeze_generation") != freeze.generation)
         ):
             run.pop("signal", None)
             return {"status": "refused", "reason": live_gate.CODE_KILL_SWITCH}
         eligible = trading_eligibility(market, now_ms=self.now())
+        problem = settlement_evidence_error(market)
+        if problem:
+            # This run's retained decision never fills after this run reads a contradiction. Another
+            # run's retained decision on the market is not dropped here: the ledger refuses it against
+            # any read observed at or before this one, so it fills only on a strictly newer coherent
+            # open read, as after any other run's non-open read.
+            run.pop("signal", None)
+        retained = run.get("signal")
+        # A retained decision never fills once a record settles in another unit or opens after its reads. It is
+        # dropped now, so the first refusal that applies covers it, and refused below only if it had not lapsed.
+        dropped = _retained_error(market, retained) if retained else None
+        if dropped:
+            run.pop("signal")
         if not eligible.eligible:
             return {"status": "refused", "reason": eligible.reasons[0]}
+        if problem:
+            return {"status": "refused", "reason": problem}
         if not run["as_of_ms"] <= self.now() < run["expires_at_ms"]:
             return {"status": "refused", "reason": "forecast_expired"}
         fees = client.get_paper_fees(run["market_id"])
@@ -348,16 +468,23 @@ class PredictionRuns:
         signal = run.get("signal")
         terms = fees.terms() if isinstance(fees, FeeSchedule) else asdict(fees)
         fee_key = {k: str(v) for k, v in terms.items()}
-        if isinstance(fees, FeeSchedule) and signal and signal["choice"].get("fee_model") != fees.model_version:
+        if signal and _lapsed(signal, fees, fee_key, self.now):
             run.pop("signal")
             signal = None
-        if signal and (signal["fee_schedule"] != fee_key or self.now() - signal["created_ms"] > MAX_AGE_MS):
-            run.pop("signal")
-            signal = None
+        if dropped and _lapsed(retained, fees, fee_key, self.now):
+            # A lapsed decision is dropped without a refusal, and this check decides again.
+            dropped = None
         book, stamp = _book(client, run, self.now, trace)
+        # The pair this read confirmed is kept before any decision or order it supports.
+        prediction_identity.keep(ledger.store, run, trace.get("native_sha256"), self._save)
         account = ledger.snapshot(owner)
         if account["orders"] and any(o["status"] in ("reserved", "needs_reconcile") for o in account["orders"]):
             return {"status": "refused", "reason": "previous_order_needs_reconciliation"}
+        # A new decision rests on this record and this book, and a retained one fills only from them. Neither may
+        # be read before the opening. A retained decision whose own reads count waits for later ones.
+        unusable = dropped or _terms_error(market, market.observed_at_ms, stamp)
+        if unusable:
+            return {"status": "refused", "reason": unusable}
         if signal is None:
             choice = decide(
                 run["pack"],
@@ -393,8 +520,7 @@ class PredictionRuns:
             return {"status": "refused", "reason": live_gate.CODE_KILL_SWITCH}
         if when <= created:
             return {**choice, "status": "waiting", "reason": "awaiting_post_intent_book"}
-        fresh = self._execution_book(fresh, choice["intent"], when - created, market.price_grid)
-        if fresh is None:
+        if not self._arrived(signal, market, fresh, when, fees):
             return {**choice, "status": "waiting", "reason": "awaiting_simulated_latency"}
         provenance = OrderProvenance(owner, run["run_id"], run["pack_revision"], signal["decision_id"], request_id)
         run.pop("signal", None)
@@ -402,18 +528,21 @@ class PredictionRuns:
         if now >= run["expires_at_ms"]:
             return {"status": "refused", "reason": "forecast_expired"}
         _record_bid(self.home, run, market, fresh, when, choice["intent"].removeprefix("buy_"), trace)
+        checked, book, observed, at, charges = self._matched(
+            signal, market, fresh, when, now, fees, Decimal(account["available"])
+        )
         order = ledger.execute(
-            market=market,
-            book=fresh,
-            book_observed_ms=when,
+            market=checked,
+            book=book,
+            book_observed_ms=observed,
             created_ms=created,
-            now_ms=now,
+            now_ms=at,
             max_age_ms=MAX_AGE_MS,
             provenance=provenance,
             intent=choice["intent"],
             quantity=Decimal(choice["quantity"]),
             limit_price=Decimal(choice["limit_price"]),
-            fees=fees,
+            fees=charges,
             freeze_generation=freeze.generation,
         )
         return {
@@ -434,7 +563,7 @@ def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
     try:
         runs = []
         for run in _read_runs(store.path):
-            if run["state"] != "armed":
+            if not transition(run["state"], "buy"):
                 snapshot = _ledger(store, run).snapshot(strategy_owner(run["run_id"]))
                 if not snapshot["positions"] and not Decimal(snapshot["reserved"]):
                     continue

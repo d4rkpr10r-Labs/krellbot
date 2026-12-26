@@ -105,15 +105,6 @@ function loadPricesFor(params: Params, none: string): string {
   return `Load prices for ${pair}${venue ? ` from ${venue}` : ""}`;
 }
 
-function workstationPhrase(action: string, doing: string, completed: string, subject: string): Phrase {
-  return {
-    doing: doing + " " + subject,
-    done: () => completed + " " + subject,
-    refused: "Couldn't " + action.toLowerCase() + " " + subject,
-    ask: always(action + " " + subject),
-  };
-}
-
 const PHRASES = new Map<string, Phrase>([
   [
     "set_profile",
@@ -270,18 +261,6 @@ const PHRASES = new Map<string, Phrase>([
       refused: "Couldn't read prediction paper runs",
     },
   ],
-  ["watchlist", workstationPhrase("Read", "reading", "Read", "the watchlist")],
-  ["forecasts", workstationPhrase("Read", "reading", "Read", "local forecasts")],
-  ["experiment", workstationPhrase("Inspect", "inspecting", "Inspected", "the experiment record")],
-  ["paper_risk", workstationPhrase("Read", "reading", "Read", "paper risk controls")],
-  ["why_different", workstationPhrase("Compare", "comparing", "Compared", "spot replay and paper results")],
-  ["event_why_different", workstationPhrase("Compare", "comparing", "Compared", "event replay and paper results")],
-  ["draft_watchlist", workstationPhrase("Draft", "drafting", "Drafted", "a watchlist change")],
-  ["draft_forecast", workstationPhrase("Draft", "drafting", "Drafted", "a forecast or skip")],
-  ["draft_experiment", workstationPhrase("Save", "saving", "Saved", "a draft experiment")],
-  ["draft_paper_risk", workstationPhrase("Draft", "drafting", "Drafted", "a paper risk change")],
-  ["draft_why_different", workstationPhrase("Save", "saving", "Saved", "a comparison for review")],
-  ["workstation_draft", workstationPhrase("Inspect", "inspecting", "Inspected", "a saved proposal")],
   [
     "prediction_pack_schema",
     {
@@ -394,6 +373,87 @@ const PHRASES = new Map<string, Phrase>([
       refused: "Couldn't open that tour step",
     },
   ],
+  [
+    "watchlist",
+    {
+      doing: "reading the watchlist",
+      ask: always("Read your watchlist"),
+      done: () => "Read your watchlist",
+      refused: "Couldn't read the watchlist",
+    },
+  ],
+  [
+    "forecasts",
+    {
+      doing: "reading your forecasts",
+      ask: always("Read your forecasts"),
+      done: () => "Read your forecasts",
+      refused: "Couldn't read your forecasts",
+    },
+  ],
+  [
+    "experiment",
+    {
+      doing: "checking an experiment draft",
+      ask: always("Check an experiment draft"),
+      done: () => "Checked an experiment draft",
+      refused: "Couldn't check that experiment draft",
+    },
+  ],
+  [
+    "paper_risk",
+    {
+      doing: "reading paper risk",
+      ask: always("Read your paper risk"),
+      done: () => "Read your paper risk",
+      refused: "Couldn't read paper risk",
+    },
+  ],
+  [
+    "why_different",
+    {
+      doing: "comparing a paper run with its replay",
+      ask: always("Compare a paper run with its replay"),
+      done: () => "Compared a paper run with its replay",
+      refused: "Couldn't compare that paper run",
+    },
+  ],
+  [
+    "draft_watchlist",
+    {
+      doing: "checking watchlist changes",
+      ask: always("Check watchlist changes"),
+      done: () => "Checked watchlist changes",
+      refused: "Couldn't check those watchlist changes",
+    },
+  ],
+  [
+    "draft_forecast",
+    {
+      doing: "working out a forecast to review",
+      ask: always("Work out a forecast to review"),
+      done: () => "Worked out a forecast to review",
+      refused: "Couldn't work out that forecast",
+    },
+  ],
+  [
+    "draft_experiment",
+    {
+      doing: "drafting an experiment",
+      ask: always("Draft an experiment"),
+      done: () => "Drafted an experiment",
+      refused: "Couldn't draft that experiment",
+    },
+  ],
+  [
+    "draft_paper_risk",
+    {
+      doing: "checking a paper risk change",
+      ask: always("Check a paper risk change"),
+      done: () => "Checked a paper risk change",
+      refused: "Couldn't check that paper risk change",
+    },
+  ],
 ]);
 
 /**
@@ -406,6 +466,7 @@ const PARAM_LABELS = new Map<string, string>([
   ["revision_ids", "Strategies"],
   ["pack_path", "Strategy file"],
   ["pack", "Strategy pack"],
+  ["english", "Strategy request in English"],
   ["limit", "Page size"],
   ["cursor", "Next page"],
   ["market_id", "Market ID"],
@@ -435,25 +496,22 @@ const PARAM_LABELS = new Map<string, string>([
   ["job_id", "Backtest job"],
   ["bar_ts", "Bar time (ms)"],
   ["step_id", "Tour step"],
-  ["manifest", "Experiment record"],
-  ["data", "Original inputs"],
-  ["index", "Bar number starting at zero"],
-  ["recording", "Market recording"],
-  ["strategy", "Event strategy"],
-  ["execution", "Execution model"],
-  ["recording_sha256", "Recording fingerprint"],
-  ["scenario_sha256", "Scenario fingerprint"],
-  ["comparison", "Comparison settings"],
-  ["action", "Proposed change"],
-  ["title", "Market title"],
-  ["declaration", "Forecast or skip"],
-  ["costs", "Trading costs"],
+  ["document", "Experiment draft"],
+  ["data", "Data file"],
+  ["index", "Bar number"],
+  ["entries", "Watchlist changes"],
+  ["action", "Save or remove"],
+  ["cases", "Comparable cases"],
+  ["yes", "Cases that resolved YES"],
+  ["source", "Source"],
+  ["as_of_ms", "Counts taken at (ms)"],
+  ["expires_at_ms", "Expires at (ms)"],
   ["starting_cash", "Starting cash"],
-  ["section", "Risk category"],
-  ["policy", "Proposed limits"],
-  ["tool_name", "Comparison tool"],
-  ["request", "Comparison inputs"],
-  ["draft_id", "Draft fingerprint"],
+  ["loss", "Loss limit change"],
+  ["families", "Event family limit change"],
+  ["revision", "Revision"],
+  ["limits", "Limits"],
+  ["max_age_seconds", "Oldest price (seconds)"],
 ]);
 
 /** The heading over a paper-arm card's strategy risk (M39.26). */
