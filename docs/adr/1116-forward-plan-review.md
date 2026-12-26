@@ -65,7 +65,9 @@ The review never starts, validates or arms anything. The server still
 refuses a market, recording or bar it cannot use. Margin plans keep
 showing **Unknown**, although forward margin accounts now run on main:
 this review has no reader for margin plans, so it states nothing about
-them. Reading them, like maker plans, takes one more reader in
+them. Reading them takes one more reader in
 `forwardSummary`, its examples in the fixture and its claims in the
-engine test. The forward account screen sits in the editor, on the same
+engine test. A maker account ([ADR 1012](1012-forward-maker.md)) starts
+from a market and its settings, not a saved revision, so this review
+never shows one. The forward account screen sits in the editor, on the same
 page as this review, so it does not repeat the review's rows.

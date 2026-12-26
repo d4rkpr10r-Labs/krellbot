@@ -13,6 +13,9 @@ A step replays in a worker thread with no lock held and writes its candidate fil
 does it take the entry-freeze lock, check that the account still holds the receipt and rename the candidate in which
 the new bar only sells into place. The candidate in which it may also buy replaces that one, under the same lock,
 only if entries are allowed with those sales counted. Nothing here places an order or touches a paper wallet.
+
+A maker account (``application.forward_maker``) is one more kind of account in the same folder, with the same head,
+receipt, snapshots and commit. Its body holds a quoter's state instead of a recording.
 """
 
 from __future__ import annotations
@@ -52,7 +55,9 @@ _AMOUNT = re.compile(r"-?(?:0|[1-9][0-9]{0,127})(?:\.[0-9]{1,128})?")
 _OBSERVATION = {"venue", "pair", "timeframe", "frames"}
 _BASKET_OBSERVATION = {"venue", "timeframe", "series"}
 _MARGIN_OBSERVATION = {*_OBSERVATION, "marks", "rates"}
-_POSITIONS = {"grid": 1, "basket": 4, "margin": 1}  # A basket plan names at most four markets, each its own asset.
+# A basket plan names at most four markets, each its own asset. A maker account (``application.forward_maker``)
+# quotes one market.
+_POSITIONS = {"grid": 1, "basket": 4, "margin": 1, "maker": 1}
 _MAX_FILLS = {"grid": grid.MAX_FILLS, "basket": basket.MAX_FILLS, "margin": margin_replay.MAX_FILLS}
 
 
@@ -127,7 +132,7 @@ def _check_head(revision_id, line: bytes, size: int) -> dict:
     if (
         head["receipt"] != digest({key: value for key, value in head.items() if key != "receipt"})
         or head["version"] != 1
-        or head["kind"] not in ("grid", "basket", "margin")
+        or head["kind"] not in _POSITIONS
         or head["revision_id"] != revision_id
         or set(body) != {"bytes", "sha256"}
         or type(body["bytes"]) is not int
@@ -174,7 +179,11 @@ def pools(home) -> list:
 
 
 def valuation(pool, now_ms, age):
-    """``global_loss``'s observed-price rule for an account: its own last closed bar, never the shared marks."""
+    """``global_loss``'s observed-price rule for an account: its own last closed bar, never the shared marks.
+
+    A maker account's mark is the best bid of the last book it read.
+    """
+    source = "held_bid" if pool["pool_id"].startswith("forward:maker:") else "closed_candle"
     state = "fresh" if age is not None else "unknown"
     total = Decimal(0)
     for position in pool["positions"]:
@@ -184,7 +193,7 @@ def valuation(pool, now_ms, age):
         )
         price = Decimal(position["mark"]["price"]) if mark == "fresh" else None
         position["valuation"] = {
-            "source": "closed_candle",
+            "source": source,
             "state": mark,
             "observed_ms": None if mark == "unknown" else stamp,
             "price": None if price is None else _text(price),
@@ -203,18 +212,25 @@ def valuation(pool, now_ms, age):
     return {"state": state, "open_value": _text(total), "net_after_fees": _text(net)}
 
 
+def _verified(home, name):
+    """An account file's head and parsed body, checked against each other. Anything else raises."""
+    path = _path(home, name)
+    _stat(path)
+    data = path.read_bytes()
+    cut = data.index(b"\n") + 1
+    head = _check_head(name, data[:cut], len(data))
+    raw = data[cut:-1]
+    if not data.endswith(b"\n") or hashlib.sha256(raw).hexdigest() != head["body"]["sha256"]:
+        raise ValueError("body changed")
+    return head, json.loads(raw)
+
+
 def _load(home, revision_id):
     """The verified head and body. Never repair or reset: a file that fails any check is unreadable."""
-    path = _path(home, revision_id)
     try:
-        _stat(path)
-        data = path.read_bytes()
-        cut = data.index(b"\n") + 1
-        head = _check_head(revision_id, data[:cut], len(data))
-        raw = data[cut:-1]
-        if not data.endswith(b"\n") or hashlib.sha256(raw).hexdigest() != head["body"]["sha256"]:
-            raise ValueError("body changed")
-        body = json.loads(raw)
+        head, body = _verified(home, revision_id)
+        if head["kind"] == "maker":
+            raise FileNotFoundError  # A market's maker account, never a revision's.
         frozen = body["frozen_ms"]
         if (
             set(body) != _BODY
@@ -438,12 +454,12 @@ def _pool(revision_id, pack, tape, result) -> dict:
         }
 
 
-def _encode(revision_id, body, pool):
+def _encode(revision_id, body, pool, kind=None):
     """The file's bytes and its head. A file past the bounds is refused before anything is written."""
     raw = _line(body)
     head = {
         "version": 1,
-        "kind": _kind(body["pack"]),
+        "kind": kind or _kind(body["pack"]),
         "revision_id": revision_id,
         "body": {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()},
         "pool": pool,

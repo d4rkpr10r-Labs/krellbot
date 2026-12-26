@@ -521,11 +521,14 @@ cash and the cost of open holdings. Refresh pools after a check or settlement.
 A spot venue shares one wallet across runs. USD and USDT on that wallet have
 separate rows. Each prediction run has a separate allocation. Kalshi uses USD
 and Polymarket uses pUSD. Even two USD allocations remain separate. Each
-[forward paper account](forward-paper.md) is a separate pool too, named by its
-kind, its plan's id while it holds something, and the start of its revision.
-What it holds is valued only from the bars sent to it: a grid or basket holding
-at the close of the last bar, a margin position at its collateral on the last
-mark.
+[forward paper account](forward-paper.md) is a separate pool too. A grid,
+basket or margin account is named by its kind, its plan's id while it holds
+something, and the start of its revision, and what it holds is valued only from
+the bars sent to it: a grid or basket holding at the close of the last bar, a
+margin position at its collateral on the last mark. A
+[maker account](forward-paper.md#maker-accounts) is named by its kind and the
+start of its account id, and valued at the best bid of the last recorded book a
+step read.
 
 Open cost is the original cost of the remaining quantity before fees. A closed
 position contributes no open cost. An event order can reserve cash before a

@@ -151,6 +151,10 @@ function Committed({ generation }: { generation: number }) {
           {/* A margin account's row is a position, such as "0.5 BTC short": a short's exits are buys. */}
           {report.forward.some(row => row.kind === "margin") && <p>A margin account opens no new short or long
             during a freeze, and its stop, exit or close buys a short back or sells a long.</p>}
+          {/* A maker account's held-back cash is its resting bid's, and it reads recorded books, not bars sent. */}
+          {report.forward.some(row => row.kind === "maker") && <p>A maker account moves only when you step it, on
+            recorded books rather than bars. During a freeze each step cancels its bid before reading the book while
+            its offer still sells, and a close cancels both quotes, then sells into the bids later books show.</p>}
           <ul aria-labelledby={accounts}>{report.forward.map((row, index) =>
             <li key={index}>{describe(row)}</li>)}</ul>
         </>}

@@ -12,9 +12,23 @@ from krellbot.config import load_config
 from krellbot.domain.event_prices import intent_is_buy
 from krellbot.pack.venue_registry import paper_venues
 
-from . import forward, live_gate, paper
+from . import forward, forward_maker, live_gate, paper
 from .exposure import event_allocations
 from .strategy import _read_regular_file
+
+
+def _load(home: Path, name: str):
+    """An account file's head and body, read with every check its own commands make.
+
+    A revision's commands never read a market's maker account: for one, ``forward._load`` answers not found, and the
+    maker commands' own read decides.
+    """
+    try:
+        return forward._load(home, name)
+    except forward.Refusal as exc:
+        if exc.code != "forward_account_not_found":
+            raise
+    return forward_maker._load(home, name)
 
 
 def _forward_accounts(home: Path) -> list[dict]:
@@ -34,17 +48,19 @@ def _forward_accounts(home: Path) -> list[dict]:
         if not forward._NAME.fullmatch(name):
             continue  # A step's candidate and other files beside the accounts are no accounts.
         try:
-            head, body = forward._load(home, name[: -len(".json")])
+            head, body = _load(home, name[: -len(".json")])
         except forward.Refusal as exc:
             raise ValueError("unreadable_forward_account") from exc
         pool = head["pool"]
         if not pool["positions"] and not Decimal(pool["reserved"]):
             continue
+        maker = head["kind"] == "maker"
         rows.append(
             {
                 "kind": head["kind"],
                 "venue": pool["venue"],
-                "markets": sorted(forward._markets(body["tape"])),
+                # A maker account quotes the one pair it started with. Its held-back cash is its resting bid's.
+                "markets": [body["market"]["pair"]] if maker else sorted(forward._markets(body["tape"])),
                 "status": forward._status(body, pool),
                 "holdings": [
                     {"market": row["market"], "asset": row["side"], "quantity": row["quantity"]}

@@ -5,7 +5,8 @@ Kraken books and follows them through the books after. It starts from the
 cash and units you enter. It never reads or changes a paper wallet, run or
 order, and it fetches nothing. It estimates from recorded books what could
 have filled. It is not a record of real fills and not a measure of market
-performance.
+performance. To keep the same quotes from one recorded book to the next, open
+a [forward maker account](forward-paper.md#maker-accounts).
 
 Choose 2 to 64 consecutive observations from the pair's latest 64. An
 authenticated local session sends this JSON to
