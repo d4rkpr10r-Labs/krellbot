@@ -14,8 +14,8 @@ answers what a person reviews on that screen before making the change there. Non
 - ``draft_experiment``: Research's export fields, recorded by the export its route calls
   (:func:`krellbot.application.experiment_export.export`), answered as ``{document, sha256, draft}`` like the route.
   A document too large for one result, or one the result filter would change, is left out (``document_omitted``):
-  the sha256 still names the draft Research's Export makes from the same files. Only a spot pack meets the home's
-  holdout lock, and only under the locked pack's id.
+  the sha256 still names the draft Research's Export makes from the same files. A spot pack meets the home's
+  holdout lock, only under the locked pack's id, and an event pack the sealed forecast holdout (ADR 0829).
 - ``draft_paper_risk``: a loss limit change ``{revision, limits, max_age_seconds}`` or an event family limit change
   ``{revision, limits}``, checked by the write route's own validator, beside the current values and revision, and
   ``stale`` when the revision has moved. Reviewed in Portfolio, Risk controls.

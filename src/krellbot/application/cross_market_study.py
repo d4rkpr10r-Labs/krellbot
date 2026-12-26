@@ -81,7 +81,7 @@ def study(home, cases):
             home = Path(home)
             withheld, locks = _withheld(home), _locks(home)
             seen = set()
-            rows = [_case(home, item, withheld, locks, seen) for item in cases]
+            rows = [_case(item, withheld, locks, seen) for item in cases]
             result = {
                 "format": STUDY,
                 "engine": {k: v for k, v in manifest.engine_identity().items() if k != "python"},
@@ -119,14 +119,6 @@ def _withheld(home):
         watch_recording.Refused,
     ):
         raise ExperimentRefused(REGISTRY_UNAVAILABLE, _REGISTRY_MESSAGE) from None
-
-
-def _withholds(withheld, key, events):
-    """The sealed holdout withholds this contract, or one of ``events`` its readings name joins a withheld family."""
-    if withheld is None:
-        return False
-    held, groups, root = withheld
-    return key in held or any(root(f"{key[0]}:{event}") in groups for event in events)
 
 
 def _locks(home):
@@ -243,7 +235,7 @@ def _closed(row, effect, reason):
     return {**row, "executions": executions, "effect": effect, "reason": reason}
 
 
-def _case(home, item, withheld, locks, seen):
+def _case(item, withheld, locks, seen):
     if not isinstance(item, dict) or set(item) != _CASE:
         raise ValueError("Specify one complete BTC study case.")
     decision, as_of = _integer(item["decision_ms"]), _integer(item["as_of_ms"])
@@ -272,7 +264,7 @@ def _case(home, item, withheld, locks, seen):
     # Every reading counts, whenever it was captured, so a contract that left a withheld event or joined one stays
     # withheld, as in watch export.
     events = {market.event_ticker for _, _, market in early} | {frame.market.event_ticker for _, frame in late}
-    if _withholds(withheld, key, events):
+    if watch_recording.withholds(withheld, key, events):
         return _closed(row, "blocked", "forecast_withheld")
     if _holdout_overlap(locks, pack, mapping, candles, decision):
         return _closed(row, "blocked", "holdout_overlap")
@@ -337,7 +329,7 @@ def _case(home, item, withheld, locks, seen):
         elif block:
             executions[mode] = {"status": "blocked", "reason": block, **_IDLE}
         else:
-            executions[mode] = _replay(home, pack, recording, replayed, probabilities[mode], deadline)
+            executions[mode] = _replay(pack, recording, replayed, probabilities[mode], deadline)
     if known:
         effect, reason = "too_late", "outcome_known"
     else:
@@ -426,10 +418,12 @@ def _outcome(readings, earliest):
     return "void" if result in _VOID else "unresolved", None, finals[0]
 
 
-def _replay(home, pack, recording, rows, probability, deadline):
+def _replay(pack, recording, rows, probability, deadline):
     used = manifest.amount(Decimal(probability).quantize(_PLACES))
     forecast = {**pack["forecast"], "probability_yes": used, "expires_at_ms": deadline}
-    run = record(home, {**pack, "forecast": forecast}, {**recording, "observations": rows})
+    # No home: the study read the sealed holdout once and blocked every withheld decision before this replay, so
+    # the replay reads nothing more (ADRs 0820 and 0829).
+    run = record(None, {**pack, "forecast": forecast}, {**recording, "observations": rows})
     kept = ("pack_sha256", "costs", "sequence", "sequence_sha256", "ledger_sha256")
     return {
         "status": "ran",

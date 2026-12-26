@@ -8,9 +8,9 @@ of JSON (ADR 0716). One command runs at a time, in a worker thread, and keeps it
 whatever happens to its request. Answers use fixed words, never exception text or anything that was sent, and are
 never cached. Files are read and refusals worded by `experiment_answers`, which the MCP `experiment` read also uses.
 
-Nothing is written to the home. Export records as `record` does: only a spot pack meets the home's holdout lock, and
-only under the locked pack's id. A copy under another id and every event pack are not checked. Inspect runs nothing.
-Verify reruns the experiment in memory, and only when asked.
+Nothing is written to the home. Export records as `record` does: a spot pack meets the home's holdout lock, and only
+under the locked pack's id, so a copy under another id is not checked. An event pack meets the home's sealed forecast
+holdout (ADR 0829). Inspect runs nothing. Verify reruns the experiment in memory, and only when asked.
 """
 
 from __future__ import annotations

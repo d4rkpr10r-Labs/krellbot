@@ -115,7 +115,9 @@ An authenticated client can post the recording and
 `/api/v1/prediction-replay` with the workstation CSRF token. The handler
 recomputes the canonical revision and checks the instrument before simulation.
 Each event identifies its pack revision. A matching digest checks consistency
-only. It does not authenticate the sender.
+only. It does not authenticate the sender. While a forecast split is locked,
+a market it withholds is not replayed. See
+[Freeze a forecast evaluation](#freeze-a-forecast-evaluation).
 
 ## Share a strategy or replay observations
 
@@ -370,7 +372,9 @@ While the split is locked, GET `/api/v1/prediction-forecasts` shows each record 
 
 Keep the digest. Submitting `{"reveal":"<digest>"}` to this route opens that exact test set permanently. This ends fitting against the locked study. Reopening a reveal returns the same snapshot. New declarations, readings and policy edits cannot change the locked set. The reveal returns the outcomes sealed at the lock, even if a later reading disputes one in the registry, so compare the two before scoring. A damaged holdout record refuses the split with `holdout_unavailable`. If another write holds the local store, the route answers `holdout_busy` and changes nothing. Try again shortly.
 
-The lock hides results only in the forecast list and the forecast scores:
+While the split is locked, a withheld market is not replayed. A market is withheld when the forecast list withholds its forecast, or when an event that any observation in the recording names joins a withheld forecast's group, through the same events and family links as for watch export. This covers the replay route, the streamed import, a comparison with a saved paper run and its `rerun_index`, and making or verifying a prediction experiment draft. Discovery offers no trial of such a market. The replay routes answer 409 `forecast_withheld`, or 503 `forecasts_unavailable` while the forecast records, the holdout or a family link cannot be read, in the same words as watch export. The refusal comes before the replay runs, so it is the same whatever the result. A recording and its digest saved before the lock cannot bypass it. A paper run on that market still ticks, settles and shows its decisions. With no locked split, or once it is revealed, a replay gives the same answer as before, byte for byte. See [ADR 0829](adr/0829-replay-withheld-markets.md).
+
+Apart from those refusals, watch export and the frozen study, the lock hides results only in the forecast list and the forecast scores:
 
 - A market page and the `prediction_market` read in Krell or MCP still show the provider's status, such as finalized. The page's book and trade history can show the result. A paper run shows the settlement it pays.
 - A `registered: false` reply to a new horizon can show that its contract has a recorded outcome. Whether a record appears in training can show that a related later forecast has one. Neither shows which outcome. A refused split can show that no later forecast was scorable.
@@ -818,7 +822,7 @@ body with an `error` object instead. It holds `code`, `message` and
 `status`, the status the request would have had. Read the body to the end
 and check for `error`, not only the status line. Refusals of the file
 itself come before the first byte of the response and keep their own
-status.
+status. So does a refusal by a locked forecast split.
 
 Each replay starts a fresh, temporary account and checks every observation
 in order, with the engine a paper run uses. Within one replay, that engine

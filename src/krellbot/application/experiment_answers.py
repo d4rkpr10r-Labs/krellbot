@@ -56,6 +56,9 @@ REFUSALS = {
     "holdout_lock_changed": "This workstation locked this strategy's holdout to other dates",
     "holdout_locks_unreadable": "Krellbot cannot read this workstation's holdout locks",
     "numeric_out_of_range": "The run went past the supported number range",
+    # The sealed forecast holdout, in watch export's words (ADR 0829).
+    "forecast_withheld": "The frozen forecast evaluation withholds this market until it is revealed",
+    "forecasts_unavailable": "The local forecast records could not be read",
 }
 REFUSED = "This workstation refused the run"
 # What the libraries raise for input they refuse. They promise ValueError; the rest is defence.

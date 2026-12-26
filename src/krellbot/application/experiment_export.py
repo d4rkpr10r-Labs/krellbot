@@ -4,8 +4,9 @@ Research's export route (:mod:`krellbot.api.experiments`) and the MCP ``draft_ex
 (:mod:`krellbot.agent.tools_drafts`) both call :func:`export`, so the two give the same draft and the same refusals.
 Each checks the fields' shape and sizes first, against :data:`EXPORTS` and :data:`LIMITS`, before anything is parsed.
 
-Nothing is written to the home. Export records as `record` does: only a spot pack meets the home's holdout lock, and
-only under the locked pack's id. A copy under another id and every event pack are not checked.
+Nothing is written to the home. Export records as `record` does: a spot pack meets the home's holdout lock, and only
+under the locked pack's id, so a copy under another id is not checked. An event pack meets the home's sealed forecast
+holdout (ADR 0829).
 """
 
 from __future__ import annotations

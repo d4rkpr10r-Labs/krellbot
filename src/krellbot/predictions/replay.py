@@ -502,6 +502,13 @@ def replay(
         recording, recording_sha256, minimum=2
     )
     provider = identity.provider
+    if home is not None:
+        # Before any ledger: the home's sealed holdout withholds this market, or an event its readings name, as it
+        # does from watch export (ADR 0829). Watch export imports this module, so its rule is imported here.
+        from krellbot.application import watch_recording
+
+        events = {frame.market.event_ticker for frame in frames}
+        watch_recording.refuse_withheld(home, (provider, identity.market_ticker), events)
     config, revision, changes = _strategy(strategy, identity)
     model = {"fill_model": "prediction-paper-ioc-v1", **fee_identity}
     if execution is not None:
