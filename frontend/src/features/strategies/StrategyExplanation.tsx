@@ -12,6 +12,7 @@ import {
   type OperatorFiringNote,
 } from "./explainPack";
 import { forwardKind } from "../paper/forwardSummary";
+import { NUMBER_TOO_LARGE, REPEATED_FIELD } from "./packJson";
 import { SpotSummary, spotSummary } from "../paper/RunSummary";
 import { StrategyExplanationCsvExport } from "./StrategyExplanationCsvExport";
 import "./StrategyExplanation.signal.css";
@@ -169,8 +170,8 @@ export function StrategyExplanation({
   // A forward grid or basket plan: its size and stop are the review's, never one order's.
   const plan = useMemo(() => {
     if (!explanation.parsed) return null;
-    return forwardKind(JSON.parse(bytes)) ? spotSummary(bytes) : null;
-  }, [bytes, explanation.parsed]);
+    return forwardKind(JSON.parse(bytes)) ? spotSummary(bytes, undefined, undefined, explanation) : null;
+  }, [bytes, explanation]);
 
   const savedLabel =
     explanation.savedStatus === "saved"
@@ -202,14 +203,17 @@ export function StrategyExplanation({
         </div>
       </header>
 
-      {explanation.parsed && <SpotSummary bytes={bytes} />}
+      {explanation.parsed && <SpotSummary bytes={bytes} rules={explanation} />}
       {!explanation.parsed ? (
         <p
           role="status"
           className="kbot-feature__strategy-explanation-unparsed"
           data-testid="strategy-explanation-unparsed"
         >
-          {explanation.savedStatus === "saved" ? (
+          {explanation.unstated ? (
+            // Save refuses a repeat, so after Save only a number too large can be left in the text (ADR 1117).
+            explanation.unstated === "repeated field" ? REPEATED_FIELD : NUMBER_TOO_LARGE
+          ) : explanation.savedStatus === "saved" ? (
             <>
               The saved content is not readable JSON, so its rules cannot be explained
               here. Nothing about it is assumed or invented.

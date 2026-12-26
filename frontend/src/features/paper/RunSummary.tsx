@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { formatMarket } from "../../components/format/marketName";
 import { PROVIDERS, type Provider } from "../markets/client";
 import type { PredictionPack } from "../markets/PredictionPack";
-import { conditionSentence, explainPack } from "../strategies/explainPack";
+import { conditionSentence, explainPack, type ExplainResult } from "../strategies/explainPack";
 import type { OwnedRevisionBytes } from "../strategies/libraryClient";
 import { paperCoverage } from "./marketAvailability";
 import { forwardSummary } from "./forwardSummary";
@@ -35,9 +35,10 @@ function SummaryRows({ summary }: { summary: Summary }) {
 /**
  * Read only declared rules. Titles and catalogue IDs cannot supply missing values.
  * `balance` is the paper balance typed for this start; a scheduled plan's cap reads it.
+ * `rules` is `explainPack(bytes)` when the caller has already built it.
  */
-export function spotSummary(bytes: string, market?: Market, balance?: string): Summary {
-  const rules = explainPack(bytes, null);
+export function spotSummary(bytes: string, market?: Market, balance?: string,
+  rules: ExplainResult = explainPack(bytes, null)): Summary {
   if (!rules.parsed) return unavailable;
   const pack = JSON.parse(bytes);
   if (pack.schema_version !== 1 && pack.schema_version !== 1.1) return unavailable;
@@ -86,8 +87,10 @@ export function spotSummary(bytes: string, market?: Market, balance?: string): S
   };
 }
 
-export function SpotSummary({ bytes, market, balance }: { bytes?: string; market?: Market; balance?: string }) {
-  return <SummaryRows summary={bytes ? spotSummary(bytes, market, balance) : unavailable} />;
+export function SpotSummary({ bytes, market, balance, rules }: {
+  bytes?: string; market?: Market; balance?: string; rules?: ExplainResult;
+}) {
+  return <SummaryRows summary={bytes ? spotSummary(bytes, market, balance, rules) : unavailable} />;
 }
 
 type ReadRevision = (id: string) => Promise<OwnedRevisionBytes>;

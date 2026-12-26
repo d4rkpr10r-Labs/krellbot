@@ -60,8 +60,7 @@ that names each field once opens as before. The browser check takes about
 
 Files in the packs folder, community installs, signed creator packs, the CLI,
 the MCP and agent draft tools, and the paper arm and tick still keep the last
-value. So does the explanation beside the Editor, even after Save refuses the
-text.
+value. The explanation beside the Editor did too, until [ADR 1117](1117-ambiguous-review.md).
 
 ## Reversal
 
