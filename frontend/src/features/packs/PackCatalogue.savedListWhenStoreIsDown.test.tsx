@@ -1,7 +1,7 @@
 // The viewer's zone and "now" are pinned, so the saved time below never depends on the host.
 process.env.TZ = "America/New_York";
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PackCatalogue, savedListSentence } from "./PackCatalogue";
 import type { CatalogueDocument, CheckoutResult, PackInstallResult, PacksClient } from "./client";
@@ -142,7 +142,10 @@ describe("Packs says when the list it shows is the one Krellbot saved", () => {
   });
 
   it("keeps the rest of the panel as it is: the catalogue line, the rows and their actions", async () => {
-    render(<PackCatalogue client={makeClient(vi.fn(async () => SAVED_LIST))} />);
+    const client = makeClient(vi.fn(async () => SAVED_LIST));
+    client.subscriptionAvailable = async () => true;
+    client.startSubscription = vi.fn<NonNullable<PacksClient["startSubscription"]>>();
+    render(<PackCatalogue client={client} />);
     await screen.findByTestId("pack-catalogue-saved-list-note");
 
     expect(screen.getByTestId("pack-catalogue-version").textContent).toBe(
@@ -151,9 +154,15 @@ describe("Packs says when the list it shows is the one Krellbot saved", () => {
     expect(screen.getByTestId("pack-catalogue-label-free-dual-ma").textContent).toBe("Free Dual MA");
     expect(screen.getByTestId("pack-catalogue-version-paid-triple-stack").textContent).toBe("2.1.0");
     expect((screen.getByTestId("pack-catalogue-install-free-dual-ma") as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByTestId("pack-catalogue-checkout-paid-triple-stack") as HTMLButtonElement).disabled).toBe(
-      false,
-    );
+    const buy = await screen.findByRole("button", { name: "Buy subscription (test only)" });
+    expect((buy as HTMLButtonElement).disabled).toBe(false);
+    const paid = within(screen.getByTestId("pack-catalogue-row-paid-triple-stack"));
+    expect(paid.getByText("Included with the subscription")).toBeDefined();
+    expect(paid.queryByRole("button")).toBeNull();
+    expect(paid.queryByRole("link")).toBeNull();
+    expect(screen.queryByTestId("pack-catalogue-checkout-paid-triple-stack")).toBeNull();
+    expect(client.startSubscription).not.toHaveBeenCalled();
+    expect(client.startCheckout).not.toHaveBeenCalled();
     expect((screen.getByTestId("pack-catalogue-refresh") as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByTestId("pack-catalogue-error")).toBeNull();
     expect(screen.getByTestId("pack-catalogue-panel").textContent).not.toMatch(JARGON);

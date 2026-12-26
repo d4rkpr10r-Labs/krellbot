@@ -30,6 +30,46 @@ to, so it gets no square. The status beside the button counts fills not
 drawn, and says a run has no simulated fills only when it has none. A row
 without a time is never matched to a fill or receipt row by its position.
 
+### Inspect one bar
+
+In **Jobs**, open a saved Research backtest and select a time under
+**Trace**. The selected bar names its decision. An entry or exit schedules
+an order for the next bar's open, and the line under it lists what the run
+recorded on the next bar: each fill, or that none is recorded. A stop can
+sell before a scheduled exit, and a balance too small for the smallest
+quantity buys nothing, so the decision alone does not show what filled.
+The line says when the fills are still being read or are unavailable, and
+when the next row has no time or shares one, rather than report no fill.
+[ADR 1175](adr/1175-signal-fill-evidence.md) records the choice.
+
+Then press Enter on, or tap, **Inspect bar and fills**. The panel
+shows the bar's start in UTC, its open and close as the trace recorded
+them, the stop the decision names when there is one, and each simulated
+fill's side, quantity, price and fee, with every digit the run recorded,
+including the digits the summary above rounds. Quantities are in the pair's
+base currency; prices, stops and fees in its quote. A pair written without
+a separator that reads more than one way, such as ETHTUSD (ETHT in USD, or
+ETH in TUSD), shows its units as unknown. So does a value that is not a
+number.
+
+A fill is listed on the bar the run recorded it on, so any buy after an
+entry signal appears on a later bar. The record does not link a fill to a
+rule. The panel says when this run's fills are still being read, when they
+are unavailable, when no fill is recorded on the bar, and when a row has no
+time, or another row has the same time, so fills cannot be matched to it.
+Each newly
+selected bar starts with the panel closed. The panel makes no request of
+its own, and nothing in it is drawn until you open it.
+[ADR 1129](adr/1129-inspect-spot-bars.md) records the choices.
+
+### Batch over fixed dates
+
+Choosing another market in Research fills the batch's venue and pair from
+it at once; an unsupported venue stays blank for you to pick. You can then
+edit both, and windows already added keep their own values.
+[ADR 1178](adr/1178-research-render-work.md) records this and how Research
+avoids redrawing what has not changed.
+
 ## CLI
 
 ```
@@ -63,6 +103,9 @@ return_to_dd, per_year, trade_count, exposure_pct, buy_and_hold`. The
   is skipped.
 * A fresh long is protected on its entry bar: if that bar's low reaches the
   stop, the position is stopped on the same bar it was bought.
+* A buy whose quantity rounds down to zero (the budget bought less than
+  0.00000001) buys nothing and records no fill: a
+  [missed entry](metrics.md#open-position-and-missed-entries).
 * A flat-price, zero-cost round trip changes equity by exactly 0.
 * `cash` stays `>= 0` on every bar; `equity == cash + qty * close`.
 
@@ -294,6 +337,31 @@ study of separately funded pools lists one such row per pool, in order, at
 that pool's run ID and interval; the screen shows each with its pool.
 Missing or inconsistent local model evidence returns `fill_models: null`.
 Legacy receipt downloads retain their exact contents.
+
+### Export an exact window
+
+A receipt's `from` and `to` are UTC dates, so a run over part of a day
+cannot be repeated from its receipt alone. In **Research**, **Export exact
+window** saves the loaded result's receipt with three keys added:
+`export_schema` (`krellbot.research-window.v1`), and `from_ms` and `to_ms`,
+the opening times of the first and last bars the run scored, in UTC
+milliseconds. The screen shows both times in UTC first. Without the three
+keys, the file is the canonical receipt, with the digest its run recorded.
+The authenticated route is `GET /api/v1/jobs/{job_id}/result/window/download`.
+
+To score the same bars again with the same pack and data, enter the first
+time in **From (UTC)** and the last in **To (UTC)**, or the file's `from_ms`
+and `to_ms` in the **From** and **To** millisecond fields. The end is the
+last bar's opening time, not its close: a window keeps both of its ends.
+Windows before 1970 export like any other.
+
+The times come only from the job's saved records, and only when they agree;
+otherwise the route refuses with `export_window_unavailable`. A result saved
+before the v0.9.9 release (3 December 2026) kept no run record to confirm its window
+(`export_window_unrecorded`): run the backtest again to export it. A run that
+scored bars of a holdout, such as a confirmation run, is refused with
+`export_window_holdout`. **Export result** still saves the exact stored
+receipt. [ADR 0718](adr/0718-exact-research-window.md) lists the checks.
 
 ### Entry locks under different costs
 

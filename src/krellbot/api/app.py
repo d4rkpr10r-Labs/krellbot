@@ -83,7 +83,7 @@ from krellbot.api.security import (
 )
 from krellbot.api.tailnet import REMOTE_SCOPES, TailnetAccess, read_remote_scope, write_remote_scope
 from krellbot.application import alerts as alerts_app
-from krellbot.application import live_gate, live_guardrails
+from krellbot.application import live_gate, live_guardrails, research_window
 from krellbot.application import operations as operations_view_app
 from krellbot.application import packs as app_packs
 from krellbot.application import user_policy as user_policy_app
@@ -1706,6 +1706,10 @@ def create_app(
             dist_dir=_resolve_dist_dir(dist_dir),
             home=state.home,
         )
+    else:
+        from krellbot.api import tradingview
+
+        tradingview.register(app)
 
     @app.post("/api/v1/session/bootstrap")
     async def bootstrap(request: Request) -> Response:
@@ -3077,6 +3081,76 @@ def create_app(
             raise
         work.add_done_callback(end_turn)
         # Shielded: a request cancelled while its read runs keeps the turn until the worker is done.
+        return await asyncio.shield(work)
+
+    # One revision comparison at a time (V-09, ADR 0809), in a worker thread.
+    # Another comparison asked for while one runs is refused at once and takes
+    # no worker, so no comparison ever waits. The turn ends when the worker is
+    # done, also for a request cancelled meanwhile. Comparisons read no per-bar
+    # file and never take ``equity_turn``.
+    comparison_turn = asyncio.Semaphore(1)
+
+    @app.get("/api/v1/jobs/{job_id}/revision-comparison")
+    async def get_revision_comparison(request: Request, job_id: str) -> Response:
+        """Put the saved revisions of a result's strategy side by side on its conditions (V-09).
+
+        Same session gate as the result route (``_gate_get``); read-only, and
+        it starts no run. ``krellbot.api.revision_comparison`` decides the
+        columns and the reasons the other revisions are left out. A result
+        that cannot be compared is 409 ``comparison_unavailable`` with its
+        ``reason``; a second comparison while one runs is 429
+        ``comparison_busy``. These are backtest figures, not market
+        performance, and nothing is ranked.
+        """
+
+        from krellbot.api.revision_comparison import compare
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        no_store = {"Cache-Control": "no-store"}
+        if s.jobs.get(job_id) is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"}, status_code=404, headers=no_store
+            )
+        if comparison_turn.locked():
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "comparison_busy",
+                    "message": "Another comparison is still being worked out. Try again when it finishes.",
+                },
+                status_code=429,
+                headers=no_store,
+            )
+
+        def compare_and_render() -> Response:
+            body, reason = compare(s.home, s.jobs, job_id)
+            if body is None:
+                refusal = {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "comparison_unavailable",
+                    "reason": reason,
+                    "message": "This result cannot be compared with other saved revisions.",
+                }
+                return JSONResponse(refusal, status_code=409, headers=no_store)
+            return JSONResponse(body, headers=no_store)
+
+        def end_turn(done: asyncio.Future) -> None:
+            comparison_turn.release()
+            if not done.cancelled():
+                done.exception()
+
+        # Never waits: it was free just above, on this loop, with nothing awaited since.
+        await comparison_turn.acquire()
+        try:
+            work = asyncio.ensure_future(asyncio.to_thread(compare_and_render))
+        except BaseException:
+            comparison_turn.release()
+            raise
+        work.add_done_callback(end_turn)
+        # Shielded: a request cancelled while it compares keeps the turn until the worker is done.
         return await asyncio.shield(work)
 
     @app.get("/api/v1/jobs/{job_id}/analytics")
@@ -5952,7 +6026,15 @@ def create_app(
         Decimal strings and the declared model differences. A venue other
         than Kraken or Coinbase, no covering dataset and changed pack bytes
         are typed reasons in the body. A paged read adds the linked research
-        run's stored backtest on the listed bars (``comparison.backtest``).
+        run's stored backtest on the listed bars (``comparison.backtest``),
+        and one page of the decisions either side held across the interval
+        (``comparison.refusals``), filtered by ``refusal_source``,
+        ``refusal_signal`` and ``refusal_code`` from ``refusal_start``; a bad
+        or repeated field, or one on an unpaged read, is a 400
+        (``invalid_refusal_filter``) before any evidence is read. A
+        recurring-buy plan is not replayed (``scheduled_plan``): its paged read
+        lists the arm's own schedule receipts by bar (``scheduled``), filtered
+        by ``refusal_code`` alone, from ``start``.
         Labelled paper evidence and backtest:
         never live results or market performance. Read-only: never
         constructs a venue, writes, or reaches the network; the read runs in
@@ -5960,6 +6042,7 @@ def create_app(
         message, never its text.
         """
 
+        from krellbot.application.comparison_refusals import refusal_query
         from krellbot.application.paper_replay_compare import comparison_page, project_replay_compare
         from krellbot.pack.venue_registry import paper_venues
 
@@ -5985,6 +6068,19 @@ def create_app(
             page = comparison_page(request.query_params.getlist("start"), request.query_params.getlist("limit"))
         except ValueError:
             return refused(400, "invalid_comparison_page", "Use first or a zero-based start and a limit of 1 to 1000.")
+        try:
+            refusal_filter = refusal_query(
+                *(request.query_params.getlist("refusal_" + key) for key in ("source", "signal", "code", "start"))
+            )
+            if refusal_filter is not None and page is None:
+                raise ValueError("A refusal filter needs a paged read")
+        except ValueError:
+            return refused(
+                400,
+                "invalid_refusal_filter",
+                "On a paged read, use refusal_source paper or replay, refusal_signal entry or exit, a refusal_code of "
+                "1 to 64 lowercase letters, digits and underscores, and a zero-based refusal_start, each at most once.",
+            )
         jobs = getattr(s, "jobs", None)
         read_runs = jobs.run_evidence if jobs is not None else None
         read_history = jobs.stored_backtest if jobs is not None else None
@@ -5998,6 +6094,7 @@ def create_app(
                 page=page,
                 read_runs=read_runs,
                 read_history=read_history,
+                refusal_query=refusal_filter,
             )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             return refused(500, "replay_compare_unavailable", "Krellbot could not compare this paper run.")
@@ -7851,14 +7948,29 @@ def create_app(
 
     # ---- strategy drafts (NS08a) --------------------------------------
 
-    def _resolve_pack_field(payload: dict) -> tuple[dict | None, Response | None]:
-        """Return ``(pack, None)`` or ``(None, bad_request)``."""
+    def _resolve_pack_field(payload: dict, body: bytes) -> tuple[dict | None, Response | None]:
+        """Return ``(pack, None)`` or ``(None, bad_request)``.
+
+        ``payload`` was read from ``body``, keeping only the last value of a field
+        that one object names twice. The same bytes are read again with the
+        repeated-key check of the forecast pack routes, which refuses that
+        (ADR 0720). The check needs a level or two more than the first read, so
+        text nested just short of that read's limit is refused unchecked.
+        """
 
         if not isinstance(payload, dict):
             return None, JSONResponse({"detail": "invalid body"}, status_code=400)
         raw = payload.get("pack")
         if not isinstance(raw, dict):
             return None, JSONResponse({"detail": "invalid body"}, status_code=400)
+        try:
+            json.loads(body, object_pairs_hook=_predictions._unique_keys)
+        except ValueError:
+            refusal = "The same field appears twice. Keep one value for each field, then save."
+            return None, JSONResponse({"detail": refusal}, status_code=400)
+        except RecursionError:
+            refusal = "This text is nested too deeply to check. Use fewer nested levels, then save."
+            return None, JSONResponse({"detail": refusal}, status_code=400)
         return raw, None
 
     @app.post("/api/v1/strategies/drafts")
@@ -7872,7 +7984,7 @@ def create_app(
             payload = await request.json()
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
             return JSONResponse({"detail": "invalid body"}, status_code=400)
-        pack, err = _resolve_pack_field(payload)
+        pack, err = _resolve_pack_field(payload, await request.body())
         if err is not None:
             return err
 
@@ -7893,7 +8005,7 @@ def create_app(
             payload = await request.json()
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
             return JSONResponse({"detail": "invalid body"}, status_code=400)
-        pack, err = _resolve_pack_field(payload)
+        pack, err = _resolve_pack_field(payload, await request.body())
         if err is not None:
             return err
 
@@ -8328,6 +8440,50 @@ def create_app(
                 "Content-Disposition": 'attachment; filename="research-result.json"',
                 "Cache-Control": "no-store",
             },
+        )
+
+    @app.get("/api/v1/jobs/{job_id}/result/window/download")
+    async def download_job_window(request: Request, job_id: str) -> Response:
+        """Return a saved backtest's receipt with its exact scored window as a download (ADR 0718).
+
+        The canonical download's session gate (``_gate_get``); read-only, and
+        it takes no query. The body is the stored receipt with
+        ``export_schema``, ``from_ms`` and ``to_ms`` added, from the job's own
+        records only when they agree (``research_window.exact_window``, in a
+        worker thread). A job with no backtest result is
+        ``result_unavailable``, as the canonical download answers it. Every
+        refusal has fixed words; every answer past the gate is ``no-store``.
+        Nothing is written.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        no_store = {"Cache-Control": "no-store"}
+
+        def refused(code: str) -> JSONResponse:
+            status, message = research_window.REFUSALS[code]
+            return JSONResponse({"code": code, "message": message}, status_code=status, headers=no_store)
+
+        if request.url.query:
+            return refused(research_window.CODE_INVALID_REQUEST)
+        if s.jobs.get(job_id) is None:
+            return refused(JOB_ERROR_NOT_FOUND)
+
+        def checked() -> tuple[bytes | None, str | None]:
+            evidence = s.jobs.window_evidence(job_id)
+            if evidence is None:
+                return None, JOB_ERROR_RESULT_UNAVAILABLE
+            return research_window.exact_window(s.home, *evidence)
+
+        body, code = await asyncio.to_thread(checked)
+        if body is None:
+            return refused(code or JOB_ERROR_RESULT_UNAVAILABLE)
+        return Response(
+            content=body,
+            media_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="research-window.json"', **no_store},
         )
 
     # ---- community packs list / index / install (M17.2) -----------------

@@ -436,8 +436,12 @@ def _still_held(home: Path, record: ArmedPack) -> bool:
     return held.ambiguous or held.attributable_qty > 0
 
 
-def _pin_pack(home: Path, record: ArmedPack) -> Path | None:
-    """Keep the exact declarative exit rules available if the operator removes the original."""
+def _pin_pack(home: Path, record: ArmedPack, data: bytes | None = None) -> Path | None:
+    """Keep the exact declarative exit rules available if the operator removes the original.
+
+    ``data`` is the bytes the arm checked, when the caller holds them
+    (``run.arm_pack``); otherwise the armed file is read.
+    """
     import hashlib
 
     digest = record.pack_sha256
@@ -446,10 +450,11 @@ def _pin_pack(home: Path, record: ArmedPack) -> Path | None:
     target = home / "run" / "managed-exits" / (digest + ".json")
     if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
         return target
-    try:
-        data = Path(record.pack_path).read_bytes()
-    except OSError:
-        return None
+    if data is None:
+        try:
+            data = Path(record.pack_path).read_bytes()
+        except OSError:
+            return None
     if hashlib.sha256(data).hexdigest() != digest:
         return None
     target.parent.mkdir(parents=True, exist_ok=True)

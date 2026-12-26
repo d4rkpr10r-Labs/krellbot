@@ -1298,3 +1298,27 @@
 .kbot-research__price-trades-marker[data-dense="true"]:not([data-shared]) {
   stroke: none;
 }
+
+.kbot-research__inspect dl {
+  display: grid;
+  grid-template-columns: minmax(0, 9em) minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  padding-block: 8px;
+  border-top: 1px solid var(--line);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.kbot-research__inspect dt { color: var(--muted); }
+.kbot-research__inspect dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+
+.kbot-research__inspect p {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--muted);
+}

@@ -39,6 +39,7 @@ import {
   RESEARCH_WALK_FORWARD_MAX_FOLDS,
   SweepRefused,
   WalkForwardRefused,
+  WindowExportRefused,
   HOLDOUT_LOCKS_UNREADABLE,
   holdoutRevealWords,
   type BatchMemberRequest,
@@ -81,6 +82,7 @@ import {
   readEquityCurve,
 } from "./EquityCurveChart";
 import { TimedEquity } from "./TimedEquity";
+import { RevisionComparison } from "./RevisionComparison";
 import { TradeCsvExport } from "./TradeCsvExport";
 import {
   PriceWithTradesChart,
@@ -99,7 +101,8 @@ import {
   formatQuantity,
   roundHalfEven,
 } from "../../components/format/decimalFormat";
-import { ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
+import { BarAndFills } from "./BarAndFills";
+import { msToUtcFieldValue, ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
 import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
 import { operatorTrigger, TRIGGER_KIND_WORDS } from "../strategies/explainPack";
@@ -218,6 +221,11 @@ const RESULT_HONESTY_COPY =
   "Backtest / pinned fixture — not live market performance.";
 const SUBMITTING_STATE_COPY = "Submitting research run…";
 const RESEARCH_EXPORT_RESULT_BUSY_LABEL = "Exporting result\u2026";
+const RESEARCH_EXPORT_RESULT_NEXT_STEP =
+  "Try Export result again. If it fails again, reload the page and open this result again.";
+const RESEARCH_EXPORT_WINDOW_BUSY_LABEL = "Exporting window\u2026";
+const RESEARCH_EXPORT_WINDOW_UNKNOWN =
+  "This result keeps no readable bar times, so its exact window is unknown. Run the backtest again to export it.";
 const RESEARCH_RUN_BUSY_LABEL = "Running\u2026";
 const SUBMIT_FAILED_COPY =
   "Could not submit research run — check the workstation is running.";
@@ -588,13 +596,22 @@ function readOperands(condition: TraceCondition): string | null {
   ].join(" ");
 }
 
-/** The trace's stop price, through the shared price rule (M39.41); with `exact`, every digit. */
-function readStopPrice(bar: TraceBar | undefined, exact = false): string | null {
-  const stop = bar?.target?.stop_price;
-  if (typeof stop !== "number" || !Number.isFinite(stop)) {
-    return null;
+type StopLine = {
+  stop: string;
+  /** The same line with every digit, only when the shared price rule (M39.41) rounds it. */
+  exactStop?: string;
+};
+
+/** One recorded stop read once, as its rounded line and, when that rounds, its exact line. */
+function stopLine(bar: TraceBar | undefined, basis: string): StopLine {
+  const price = bar?.target?.stop_price;
+  const line = (value: string) => `Stop price: ${value} (${basis})`;
+  if (typeof price !== "number" || !Number.isFinite(price)) {
+    return { stop: line("unavailable") };
   }
-  return exact ? String(stop) : (formatPrice(String(stop)) ?? String(stop));
+  const exact = String(price);
+  const shown = formatPrice(exact) ?? exact;
+  return { stop: line(shown), exactStop: shown === exact ? undefined : line(exact) };
 }
 
 function readConfigHash(receipt: Record<string, unknown>): string {
@@ -649,10 +666,9 @@ function barLookup(trace: TraceBar[]) {
   };
 }
 
-type BarDecision = {
+type BarDecision = StopLine & {
   decision: "enter" | "exit" | "hold" | "stay flat" | "unavailable" | "loading…";
   note: string;
-  stop: string;
   /** The bar's fill legs, or null when they are not known yet. */
   legs: FillLeg[] | null;
 };
@@ -678,7 +694,6 @@ function describeBarDecision(
   positions: Position[],
   findBar: ReturnType<typeof barLookup>,
   firstEntryIndex: number,
-  exact = false,
 ): BarDecision {
   const bar = trace[index];
   const reason = typeof bar.target?.reason === "string" ? bar.target.reason : null;
@@ -721,20 +736,19 @@ function describeBarDecision(
     lastBuyAt = position?.lastBuyAt ?? null;
     legs = fills.byBar[String(barTs)] ?? [];
   }
-  // The engine sets the stop from the bar before the buy filled.
-  const stopOfBuy = (): string => {
-    if (lastBuyAt === null) return "unavailable";
-    const buyIndex = findBar(lastBuyAt);
-    return (buyIndex > 0 ? readStopPrice(trace[buyIndex - 1], exact) : null) ?? "unavailable";
+  // The engine sets the stop from the bar before the buy filled. Only the
+  // branch taken reads a stop.
+  const stopOfBuy = (basis: string): StopLine => {
+    const buyIndex = lastBuyAt === null ? -1 : findBar(lastBuyAt);
+    return stopLine(buyIndex > 0 ? trace[buyIndex - 1] : undefined, basis);
   };
   const hasNextBar = index + 1 < trace.length;
-  const signalStop = reason === "entry" ? readStopPrice(bar, exact) : null;
 
   if (legs.some((leg) => leg.side === "sell" && leg.is_stop)) {
     return {
       decision: "stay flat",
       note: "The stop closed the position on this bar, so this bar's signal is not acted on.",
-      stop: `Stop price: ${stopOfBuy()} (hit on this bar)`,
+      ...stopOfBuy("hit on this bar"),
       legs,
     };
   }
@@ -759,8 +773,8 @@ function describeBarDecision(
       }
       return {
         decision: "enter",
-        note: "The entry rule fired while flat. The buy fills at the next bar's open.",
-        stop: `Stop price: ${signalStop ?? "unavailable"} (set from this bar's close)`,
+        note: "The entry rule fired while flat, so a buy is scheduled for the next bar's open.",
+        ...stopLine(bar, "set from this bar's close"),
         legs,
       };
     }
@@ -774,12 +788,12 @@ function describeBarDecision(
             : "Flat at this close with no entry signal.";
     return { decision: "stay flat", note, stop: "Stop price: none (no open position)", legs };
   }
-  const resting = `Stop price: ${stopOfBuy()} (resting since the buy on bar ${lastBuyAt})`;
+  const resting = stopOfBuy(`resting since the buy on bar ${lastBuyAt}`);
   if (reason === "exit" && hasNextBar) {
     return {
       decision: "exit",
-      note: "The exit rule fired while long. The sell fills at the next bar's open.",
-      stop: resting,
+      note: "The exit rule fired while long, so a sell is scheduled for the next bar's open.",
+      ...resting,
       legs,
     };
   }
@@ -789,18 +803,49 @@ function describeBarDecision(
       : reason === "entry"
         ? "The entry rule fired, but the backtest is already long, so it keeps the position."
         : "Long at this close with no exit signal, so the backtest keeps the position.";
-  return { decision: "hold", note, stop: resting, legs };
+  return { decision: "hold", note, ...resting, legs };
 }
 
 /**
- * One fill leg: the quantity and the price as sent up to 8 places (rounded
- * only past 8) and the fee in cents (M39.41). With `exact`, the wire values.
+ * One fill leg, each value read once: the quantity and the price as sent up
+ * to 8 places (rounded only past 8) and the fee in cents (M39.41). `exact`
+ * is the same line with the wire values.
  */
-function formatFillLeg(leg: FillLeg, exact = false): string {
-  const qty = exact ? leg.qty : (formatQuantity(leg.qty) ?? leg.qty);
-  const price = exact ? leg.price : (formatPrice(leg.price) ?? leg.price);
-  const fee = exact ? leg.fee : (formatMoney(leg.fee, "") ?? leg.fee);
-  return `${leg.side} ${qty} @ ${price} · fee ${fee}${leg.is_stop ? " · stop" : ""}`;
+function formatFillLeg({ side, qty, price, fee, is_stop }: FillLeg): { shown: string; exact: string } {
+  const line = (amount: string, at: string, cost: string) =>
+    `${side} ${amount} @ ${at} · fee ${cost}${is_stop ? " · stop" : ""}`;
+  return {
+    shown: line(formatQuantity(qty) ?? qty, formatPrice(price) ?? price, formatMoney(fee, "") ?? fee),
+    exact: line(qty, price, fee),
+  };
+}
+
+/**
+ * What this run's fills record on the bar after ``trace[index]``, where the
+ * decision scheduled an order. The record does not link a fill to a rule: a
+ * stop can sell first, and a buy the balance cannot fund records nothing.
+ * So each leg is listed as recorded, with every digit in `title`. A row is
+ * matched as `BarAndFills` matches it, and an unread or unmatched record is
+ * named, never reported as no fill.
+ */
+function nextBarFills(trace: TraceBar[], index: number, fills: FillsState): { text: string; title?: string } {
+  if (fills.status === "loading") return { text: "Reading this run's fills for the next bar…" };
+  if (fills.status !== "ready") return { text: "This run's fills are unavailable, so the next bar's fills are unknown." };
+  const stamp = trace[index + 1]?.bar_ts;
+  if (typeof stamp !== "number" || !Number.isFinite(stamp)) {
+    return { text: "The next row has no time, so the run's fills cannot be matched to it." };
+  }
+  if (trace.some((row, at) => at !== index + 1 && row.bar_ts === stamp)) {
+    return {
+      text: "Another row in this trace has the same time as the next row, so the run's fills cannot say which row they belong to.",
+    };
+  }
+  const legs = fills.byBar[String(stamp)] ?? [];
+  if (legs.length === 0) return { text: "No fill is recorded on the next bar." };
+  const lines = legs.map(formatFillLeg);
+  const shown = lines.map((line) => line.shown).join("; ");
+  const exact = lines.map((line) => line.exact).join("; ");
+  return { text: `Recorded on the next bar: ${shown}`, title: exact !== shown ? exact : undefined };
 }
 
 /** The strategy's holdout locks, as read for the revision on screen. */
@@ -896,6 +941,9 @@ export function ResearchView({
   const confirmationUnavailable = marketLocks !== null && marketLocks.length === 0;
   const confirming = confirmation && !confirmationUnavailable;
   const [jobId, setJobId] = useState<string | null>(null);
+  // The last run submitted here, and why it cannot be compared with other
+  // saved revisions when its request already says so (V-09).
+  const [submittedRun, setSubmittedRun] = useState<{ id: string; refusal: string | null } | null>(null);
   const jobIdRef = useRef<string | null>(null);
   // issue282 D-cancel-late-503: jobIdRef tracks the poll loop's identity
   // and is deliberately NOT cleared by handleCancel (the loop keeps its
@@ -918,10 +966,6 @@ export function ResearchView({
   const [jobError, setJobError] = useState<
     { code: string; message: string } | null
   >(null);
-  const [exportError, setExportError] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const exportInFlight = useRef(false);
-  const [exportResultStatus, setExportResultStatus] = useState("");
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   // Every result read and every clearing of the result takes the next
@@ -993,9 +1037,14 @@ export function ResearchView({
     setCoverageResult(storedResult);
     setCoverageLoad(null);
   }
+  // Export result and the exact-window export (ADR 0718), each kept with the result it exports.
+  const resultExport = useResultExport(storedResult);
+  const windowExport = useResultExport(storedResult);
 
   useEffect(() => {
-    setMarkets([]);
+    // An already empty list stays the same array, so mounting with no
+    // markets commits once instead of twice.
+    setMarkets((previous) => (previous.length === 0 ? previous : []));
     setMarketIndex(0);
     const readMarkets = client.getPackMarkets;
     if (!revisionId || readMarkets === undefined) {
@@ -1085,7 +1134,6 @@ export function ResearchView({
     setSubmitFailed(false);
     setLoadError(null);
     setCancelError(null);
-    setExportError(null);
     void client.getResult(id).then((result) => {
       if (current && liveJobIdRef.current === id && result !== null) showResult(read, result);
     }, (err: unknown) => {
@@ -1237,7 +1285,6 @@ export function ResearchView({
     }
     setSubmitError(null);
     setJobError(null);
-    setExportError(null);
     clearResult();
     try {
       const request: Parameters<ResearchClient["submitRun"]>[0] = {
@@ -1278,6 +1325,11 @@ export function ResearchView({
       setSubmitFailed(false);
       try {
         const summary = await client.submitRun(request);
+        // In the server's order: a strategy file first, then a confirmation run.
+        setSubmittedRun({
+          id: summary.id,
+          refusal: !request.revisionId ? "not_a_saved_revision" : request.confirmation ? "confirmation_run" : null,
+        });
         // One confirmation run per check: the next run is a development run.
         setConfirmation(false);
         setJobId(summary.id);
@@ -1551,33 +1603,34 @@ export function ResearchView({
     setCoverageLoad((prev) => (prev !== null && prev.token === token ? { token, load } : prev));
   };
 
-  const handleExport = async (): Promise<void> => {
+  const handleExport = (): void => {
     if (!jobId) {
       return;
     }
-    setExportError(null);
-    exportInFlight.current = true;
-    setExporting(true);
-    try {
-      const response = await client.getResultDownload(jobId);
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `research-receipt-${jobId}.json`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      setExportError(
-        err instanceof Error ? err.message : "export failed",
-      );
-    } finally {
-      exportInFlight.current = false;
-      setExporting(false);
-      setExportResultStatus("Export complete");
+    void resultExport.start(
+      () => client.getResultDownload(jobId),
+      `research-receipt-${jobId}.json`,
+      (err) => (err instanceof Error ? err.message : "export failed"),
+    );
+  };
+
+  // The loaded result's receipt with the exact bars its run scored (ADR 0718),
+  // which the server reads from the job's own records.
+  const exactWindow = storedResult ? scoredWindow(storedResult) : null;
+  const handleWindowExport = (): void => {
+    const download = client.getWindowDownload?.bind(client);
+    if (!jobId || exactWindow === null || download === undefined) {
+      return;
     }
+    void windowExport.start(
+      () => download(jobId),
+      `research-window-${jobId}.json`,
+      (err) =>
+        err instanceof WindowExportRefused
+          ? err.message
+          : `Export failed (${err instanceof Error ? err.message : "export failed"}). ` +
+            "Try Export exact window again. If it fails again, reload the page and open this result again.",
+    );
   };
 
   // The raw disclosure must always match the immutable loaded result.
@@ -2216,6 +2269,7 @@ export function ResearchView({
         <ResultPanel
           client={client}
           loadId={loadId}
+          comparisonRefusal={submittedRun !== null && submittedRun.id === jobId ? submittedRun.refusal : null}
           receipt={storedResult.legacy_receipt}
           trace={trace}
           jobId={jobId}
@@ -2257,15 +2311,12 @@ export function ResearchView({
           type="button"
           className="kbot-research__action"
           data-testid="research-export-result"
-          aria-busy={exporting}
+          aria-busy={resultExport.busy}
           aria-keyshortcuts="Enter Space"
-          disabled={exporting}
-          onClick={() => {
-            if (exportInFlight.current) return;
-            void handleExport();
-          }}
+          disabled={resultExport.busy}
+          onClick={handleExport}
         >
-          {exporting ? RESEARCH_EXPORT_RESULT_BUSY_LABEL : "Export result"}
+          {resultExport.busy ? RESEARCH_EXPORT_RESULT_BUSY_LABEL : "Export result"}
         </button>
       ) : null}
       {storedResult ? (
@@ -2274,16 +2325,67 @@ export function ResearchView({
           data-testid="research-export-result-busy-status"
           aria-live="polite"
         >
-          {exporting ? RESEARCH_EXPORT_RESULT_BUSY_LABEL : exportError ? "Export failed" : exportResultStatus}
+          {exportStatus(resultExport, RESEARCH_EXPORT_RESULT_BUSY_LABEL)}
         </p>
       ) : null}
-      {exportError ? (
+      {resultExport.error !== null ? (
         <p
           className="kbot-research__error"
           role="alert"
           data-testid="research-export-error"
         >
-          {exportError}
+          {resultExport.error}
+        </p>
+      ) : null}
+      {resultExport.error !== null ? (
+        <p className="kbot-research__hint" data-testid="research-export-next-step">
+          {RESEARCH_EXPORT_RESULT_NEXT_STEP}
+        </p>
+      ) : null}
+      {storedResult && client.getWindowDownload !== undefined ? (
+        <>
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-export-window"
+            aria-busy={windowExport.busy}
+            aria-describedby="kbot-research-export-window-range"
+            aria-keyshortcuts="Enter Space"
+            disabled={windowExport.busy || exactWindow === null}
+            onClick={handleWindowExport}
+          >
+            {windowExport.busy ? RESEARCH_EXPORT_WINDOW_BUSY_LABEL : "Export exact window"}
+          </button>
+          <p
+            className="kbot-research__hint"
+            id="kbot-research-export-window-range"
+            data-testid="research-export-window-range"
+          >
+            {exactWindow === null ? (
+              RESEARCH_EXPORT_WINDOW_UNKNOWN
+            ) : (
+              <>
+                Exact window (UTC): first bar opens <UtcBarOpen ms={exactWindow.fromMs} />, last bar opens{" "}
+                <UtcBarOpen ms={exactWindow.toMs} />.
+              </>
+            )}
+          </p>
+          <p
+            className="kbot-research__status"
+            data-testid="research-export-window-status"
+            aria-live="polite"
+          >
+            {exportStatus(windowExport, RESEARCH_EXPORT_WINDOW_BUSY_LABEL)}
+          </p>
+        </>
+      ) : null}
+      {windowExport.error !== null ? (
+        <p
+          className="kbot-research__error"
+          role="alert"
+          data-testid="research-export-window-error"
+        >
+          {windowExport.error}
         </p>
       ) : null}
       {/* issue282: an automatic result-read error describes the current
@@ -2393,6 +2495,8 @@ type ResultPanelProps = {
   client: ResearchClient;
   /** Changes with every result shown, even the same object read again. */
   loadId: number;
+  /** Why this result cannot be compared, when the run made here already says so. */
+  comparisonRefusal: string | null;
   receipt: Record<string, unknown>;
   trace: TraceBar[];
   jobId: string | null;
@@ -2461,6 +2565,7 @@ const ResultCharts = memo(function ResultCharts({
 function ResultPanel({
   client,
   loadId,
+  comparisonRefusal,
   receipt,
   trace,
   jobId,
@@ -2789,6 +2894,7 @@ function ResultPanel({
         trace={trace}
         priceSeries={priceSeries}
         jobId={jobId}
+        comparisonRefusal={comparisonRefusal}
         visible={visible}
         changeRange={changeRange}
       />
@@ -2808,14 +2914,16 @@ const TraceExplorer = memo(function TraceExplorer({
   trace,
   priceSeries,
   jobId,
+  comparisonRefusal,
   visible,
   changeRange,
-}: Pick<ResultPanelProps, "client" | "loadId" | "receipt" | "trace" | "jobId"> & {
+}: Pick<ResultPanelProps, "client" | "loadId" | "receipt" | "trace" | "jobId" | "comparisonRefusal"> & {
   priceSeries: PricePoint[] | null;
   visible: VisibleRange | null;
   changeRange: (range: VisibleRange | null) => void;
 }): JSX.Element {
   const readEquity = client.getTimedEquity;
+  const readComparison = client.getRevisionComparison;
   const [picked, setPicked] = useState<(BarPick & { loadId: number }) | null>(null);
   const barPick = picked !== null && picked.loadId === loadId ? picked : null;
   const onSelectBar = useCallback((label: string, index: number | null): void => {
@@ -2933,6 +3041,15 @@ const TraceExplorer = memo(function TraceExplorer({
           canZoom={priceSeries !== null && priceSeries.length > 0}
         />
       ) : null}
+      {jobId && readComparison ? (
+        // Its own key: a sibling keyed by the bare job id would share TimedEquity's.
+        <RevisionComparison
+          key={`revision-comparison:${jobId}`}
+          jobId={jobId}
+          read={readComparison}
+          refusal={comparisonRefusal}
+        />
+      ) : null}
       <div className="kbot-research__trace" data-testid="research-trace">
         <div className="kbot-research__trace-head">
           <h2 className="kbot-research__trace-title">Trace</h2>
@@ -2949,6 +3066,10 @@ const TraceExplorer = memo(function TraceExplorer({
         />
         {selectedBar ? (
           <SelectedBarDetail
+            selection={`${loadId}/${selectedIndex}`}
+            receipt={receipt}
+            trace={trace}
+            index={selectedIndex}
             bar={selectedBar}
             decision={describeBarDecision(
               trace,
@@ -2958,9 +3079,6 @@ const TraceExplorer = memo(function TraceExplorer({
               findBar,
               firstEntryIndex,
             )}
-            exactStop={
-              describeBarDecision(trace, selectedIndex, fills, positions, findBar, firstEntryIndex, true).stop
-            }
             configHash={readConfigHash(receipt)}
             fills={fills}
           />
@@ -2971,30 +3089,44 @@ const TraceExplorer = memo(function TraceExplorer({
 });
 
 type SelectedBarDetailProps = {
+  /** The load and row shown: a new one starts the bar's inspection closed. */
+  selection: string;
+  receipt: Record<string, unknown>;
+  trace: TraceBar[];
+  index: number;
   bar: TraceBar;
   decision: BarDecision;
-  /** The same decision's stop line with every digit, for a `title` when rounded. */
-  exactStop?: string;
   configHash: string;
   fills: FillsState;
 };
 
 function SelectedBarDetail({
+  selection,
+  receipt,
+  trace,
+  index,
   bar,
   decision,
-  exactStop,
   configHash,
   fills,
 }: SelectedBarDetailProps): JSX.Element {
-  const legs = decision.legs;
+  const { legs, stop, exactStop } = decision;
+  const close = readBarClose(bar);
+  const shownClose = formatPrice(close);
+  // Only an entry or exit schedules an order, and only when a later bar exists.
+  const scheduled = decision.decision === "enter" || decision.decision === "exit";
+  const next = useMemo(
+    () => (scheduled ? nextBarFills(trace, index, fills) : null),
+    [scheduled, trace, index, fills],
+  );
   return (
     <div className="kbot-research__bar-detail" data-testid="research-bar-detail" data-bar-ts={bar.bar_ts}>
       <p className="kbot-research__bar-detail-title">Selected bar detail</p>
       <p
         className="kbot-research__bar-close"
-        title={exactTitle(readBarClose(bar), "", formatPrice(readBarClose(bar)))}
+        title={exactTitle(close, "", shownClose)}
       >
-        close: {formatPrice(readBarClose(bar)) ?? readBarClose(bar)}
+        close: {shownClose ?? close}
       </p>
       <p className="kbot-research__bar-decision" data-testid="research-bar-decision">
         {`Decision: ${decision.decision}`}
@@ -3002,12 +3134,17 @@ function SelectedBarDetail({
       <p className="kbot-research__bar-note" data-testid="research-bar-decision-note">
         {decision.note}
       </p>
+      {next ? (
+        <p className="kbot-research__bar-note" data-testid="research-bar-next-fills" title={next.title}>
+          {next.text}
+        </p>
+      ) : null}
       <p
         className="kbot-research__bar-stop"
         data-testid="research-bar-stop"
-        title={exactStop !== undefined && exactStop !== decision.stop ? exactStop : undefined}
+        title={exactStop}
       >
-        {decision.stop}
+        {stop}
       </p>
       <p className="kbot-research__bar-hash" data-testid="research-bar-config-hash">
         {`Configuration hash (pack sha256): ${configHash}`}
@@ -3055,19 +3192,31 @@ function SelectedBarDetail({
           <p className="kbot-research__bar-note">No fill on this bar.</p>
         ) : (
           <ul className="kbot-research__bar-fill-list">
-            {legs.map((leg, index) => (
-              <li
-                key={`fill-${index}`}
-                className="kbot-research__bar-fill"
-                data-testid="research-bar-fill"
-                title={formatFillLeg(leg, true) !== formatFillLeg(leg) ? formatFillLeg(leg, true) : undefined}
-              >
-                {formatFillLeg(leg)}
-              </li>
-            ))}
+            {legs.map((leg, index) => {
+              const { shown, exact } = formatFillLeg(leg);
+              return (
+                <li
+                  key={`fill-${index}`}
+                  className="kbot-research__bar-fill"
+                  data-testid="research-bar-fill"
+                  title={exact !== shown ? exact : undefined}
+                >
+                  {shown}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
+      <BarAndFills
+        key={selection}
+        receipt={receipt}
+        trace={trace}
+        index={index}
+        legs={legs}
+        loading={fills.status === "loading"}
+        stop={exactStop ?? stop}
+      />
     </div>
   );
 }
@@ -3441,6 +3590,69 @@ function buildRiskCells(risk: ResearchAnalytics["risk"]): MetricCell[] {
       source: "risk.expectancy · mean net profit per round trip after fees, quote currency",
     },
   ];
+}
+
+/**
+ * An export button's state for the result on screen. A run belongs to the
+ * result it exports: once another result shows, it neither keeps the button
+ * busy nor reports, though its file, named by its job, is still handed over.
+ * A run is complete only once its file is handed to the browser.
+ */
+function useResultExport(storedResult: StoredResult | null) {
+  const [run, setRun] = useState<{ result: StoredResult; busy: boolean; error: string | null } | null>(null);
+  // Set before any await, so a second activation before React commits is ignored.
+  const inFlight = useRef<StoredResult | null>(null);
+  const shown = run !== null && run.result === storedResult ? run : null;
+  const start = async (
+    download: () => Promise<Response>,
+    name: string,
+    failure: (err: unknown) => string,
+  ): Promise<void> => {
+    const exported = storedResult;
+    if (exported === null || inFlight.current === exported) return;
+    inFlight.current = exported;
+    setRun({ result: exported, busy: true, error: null });
+    let error: string | null = null;
+    try {
+      const url = URL.createObjectURL(await (await download()).blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      error = failure(err);
+    } finally {
+      if (inFlight.current === exported) inFlight.current = null;
+    }
+    setRun((prev) => (prev?.result === exported ? { result: exported, busy: false, error } : prev));
+  };
+  return { busy: shown?.busy === true, error: shown?.error ?? null, done: shown?.busy === false, start };
+}
+
+function exportStatus(state: { busy: boolean; error: string | null; done: boolean }, busyLabel: string): string {
+  if (state.busy) return busyLabel;
+  if (state.error !== null) return "Export failed";
+  return state.done ? "Export complete" : "";
+}
+
+/** The opens of the first and last bars the loaded result's run scored, which may differ from the form; else `null`. */
+function scoredWindow({ trace }: StoredResult): { fromMs: number; toMs: number } | null {
+  const fromMs: unknown = trace[0]?.bar_ts;
+  const toMs: unknown = trace.at(-1)?.bar_ts;
+  return isBarTime(fromMs) && isBarTime(toMs) && fromMs <= toMs ? { fromMs, toMs } : null;
+}
+
+/** Whole milliseconds a date can hold (a JavaScript Date spans 8.64e15 ms either side of 1970). */
+function isBarTime(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
+}
+
+/** A scored bar's open in UTC, to the minute unless it has seconds, as the From (UTC) and To (UTC) fields take it. */
+function UtcBarOpen({ ms }: { ms: number }): JSX.Element {
+  return <time dateTime={new Date(ms).toISOString()}>{msToUtcFieldValue(ms).replace("T", " ")}</time>;
 }
 
 /** An engine time as plain local words, with the exact UTC stamp kept (M40.9). */
@@ -3934,16 +4146,23 @@ function TraceList({
     const height = node.clientHeight || viewportHeight;
     const top = target * rowHeight;
     const bottom = top + rowHeight;
-    const alignedTop = top < node.scrollTop
+    // Manual scrolling can come before its scroll event, so start from the
+    // real offset. Read it again only after a write the browser may clamp.
+    let offset = node.scrollTop;
+    const alignedTop = top < offset
       ? top
-      : bottom > node.scrollTop + height ? bottom - height : node.scrollTop;
-    node.scrollTop = Math.max(0, Math.min(alignedTop, total * rowHeight - height));
+      : bottom > offset + height ? bottom - height : offset;
+    const next = Math.max(0, Math.min(alignedTop, total * rowHeight - height));
+    if (next !== offset) {
+      node.scrollTop = next;
+      offset = node.scrollTop;
+    }
     pendingFocus.current = target;
-    followScroll(node.scrollTop);
+    followScroll(offset);
     // Already-mounted targets need no render; other targets focus after commit.
     const row = rowRefs.current.get(target);
     if (row) {
-      row.focus({ preventScroll: true });
+      if (row.ownerDocument.activeElement !== row) row.focus({ preventScroll: true });
       pendingFocus.current = null;
     }
   }, [total, viewportHeight, rowHeight, followScroll]);
@@ -4306,6 +4525,41 @@ type BatchPanelProps = {
   market: PackMarket | undefined;
 };
 
+// Adding a window leaves the windows already listed alone. Removing one
+// renumbers the windows after it and moves their Remove targets, so those
+// render again. `localYear` is not shown: when it changes, the short dates
+// gain or lose their year.
+const BatchDraftWindow = memo(function BatchDraftWindow({
+  member,
+  index,
+  onRemove,
+}: {
+  member: BatchMemberRequest;
+  index: number;
+  onRemove: (index: number) => void;
+  localYear: number;
+}): JSX.Element {
+  return (
+    <li className="kbot-research__batch-draft-item" data-testid={`research-batch-draft-${index}`}>
+      <span className="kbot-research__batch-draft-text">
+        <span>{`${index + 1}. ${member.venue} ${member.pair} ${member.timeframe}`}</span>
+        <span>
+          <TradeTime ms={member.fromMs} /> to <TradeTime ms={member.toMs} />
+        </span>
+        <span className="kbot-research__batch-draft-dataset">{member.datasetPath}</span>
+      </span>
+      <button
+        type="button"
+        className="kbot-research__action"
+        aria-label={`Remove window ${index + 1}`}
+        onClick={() => onRemove(index)}
+      >
+        Remove
+      </button>
+    </li>
+  );
+});
+
 /**
  * Batch research over fixed dates (F21, KRELL-SIGNAL-20261010). Each window
  * added here is one member of a research.batch job: the setup's dataset path
@@ -4342,15 +4596,19 @@ function BatchPanel({
   const [cancelError, setCancelError] = useState<string | null>(null);
 
   // The strategy's own market fills the venue and pair; either can be changed.
+  // A new market sets both while this render runs, so no screen shows the
+  // new market beside the old venue and pair. With no market, the fields
+  // keep what they hold and the next market fills them again.
   const marketVenue = market?.venue;
   const marketPair = market?.pair;
-  useEffect(() => {
-    if (marketVenue === undefined || marketPair === undefined) {
-      return;
+  const [source, setSource] = useState<{ venue?: string; pair?: string }>({});
+  if (marketVenue !== source.venue || marketPair !== source.pair) {
+    setSource({ venue: marketVenue, pair: marketPair });
+    if (marketVenue !== undefined && marketPair !== undefined) {
+      setVenue(RESEARCH_BATCH_VENUES.includes(marketVenue) ? marketVenue : "");
+      setPair(marketPair);
     }
-    setVenue(RESEARCH_BATCH_VENUES.includes(marketVenue) ? marketVenue : "");
-    setPair(marketPair);
-  }, [marketVenue, marketPair]);
+  }
 
   useEffect(
     () => () => {
@@ -4585,6 +4843,16 @@ function BatchPanel({
     }
   };
 
+  const removeWindow = useCallback((index: number) => {
+    setMembers((previous) => previous.filter((_, at) => at !== index));
+  }, []);
+  // Editing the next window leaves a loaded result alone. A new read of the
+  // batch, member labels that arrive later, or a new local year draws it again.
+  const localYear = new Date(Date.now()).getFullYear();
+  const resultTable = useMemo(
+    () => (load?.status === "loaded" ? <BatchTable batch={load.batch} memberLabels={memberLabels} /> : null),
+    [load, memberLabels, localYear],
+  );
   const waiting = load?.status === "waiting";
   return (
     <section
@@ -4650,27 +4918,13 @@ function BatchPanel({
           aria-label="Windows in this batch"
         >
           {members.map((member, index) => (
-            <li
+            <BatchDraftWindow
               key={`${index}-${member.fromMs}-${member.toMs}`}
-              className="kbot-research__batch-draft-item"
-              data-testid={`research-batch-draft-${index}`}
-            >
-              <span className="kbot-research__batch-draft-text">
-                <span>{`${index + 1}. ${member.venue} ${member.pair} ${member.timeframe}`}</span>
-                <span>
-                  <TradeTime ms={member.fromMs} /> to <TradeTime ms={member.toMs} />
-                </span>
-                <span className="kbot-research__batch-draft-dataset">{member.datasetPath}</span>
-              </span>
-              <button
-                type="button"
-                className="kbot-research__action"
-                aria-label={`Remove window ${index + 1}`}
-                onClick={() => setMembers((previous) => previous.filter((_, at) => at !== index))}
-              >
-                Remove
-              </button>
-            </li>
+              member={member}
+              index={index}
+              localYear={localYear}
+              onRemove={removeWindow}
+            />
           ))}
         </ol>
       )}
@@ -4760,7 +5014,7 @@ function BatchPanel({
           ) : null}
         </>
       ) : null}
-      {load?.status === "loaded" ? <BatchTable batch={load.batch} memberLabels={memberLabels} /> : null}
+      {resultTable}
     </section>
   );
 }
@@ -6472,7 +6726,7 @@ function describePortfolioProgress(progress: JobProgress | null): string {
 
 /**
  * A refusal amount as its exact Decimal text, the way exact values show
- * elsewhere (`formatFillLeg(leg, true)`): these sit below one lot's cost,
+ * elsewhere (`formatFillLeg(leg).exact`): these sit below one lot's cost,
  * where any rounding (cents, or 8 places at low prices) reads the three
  * columns as equal. The exact text stays the title too.
  */
@@ -7712,7 +7966,11 @@ function historyWait(ms: number): Promise<void> {
   });
 }
 
-function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => void }): JSX.Element {
+// The fetch form owns its fields and polling. Its one prop is a state setter,
+// so edits to the backtest setup around it do not render it again.
+const HistoryFetchPanel = memo(function HistoryFetchPanel({
+  onUseDataset,
+}: { onUseDataset: (path: string) => void }): JSX.Element {
   const [venue, setVenue] = useState(HISTORY_VENUES[0].venue);
   const [pair, setPair] = useState("");
   const [timeframe, setTimeframe] = useState(HISTORY_TIMEFRAMES[0]);
@@ -8028,6 +8286,6 @@ function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => v
       </DisclosureSection>
     </section>
   );
-}
+});
 
 // ---- end M31.7 ---------------------------------------------------------------
