@@ -366,6 +366,14 @@ def test_repeated_stopped_trades_spend_a_grids_same_share_until_almost_no_cash_i
     assert Decimal(result["cash"]) < Decimal("0.000001")  # Of the 400 it started with.
 
 
+@proves("whole_cash")
+def test_a_grid_at_the_highest_fee_rate_it_accepts_ends_with_no_cash_and_no_units():
+    tape = {**grid_tape(flat("11", 2) + [("11", "12.5", "9.5", "11")] * 80), "fee_bps": 10000}
+    result = replay_grid(PLANS["grid"], tape)
+    assert Decimal(result["cash"]) == 0
+    assert all(Decimal(level["held"]) == 0 for level in result["levels"])
+
+
 def depth_rows(count):
     """Bars with a range of 2 around 11 every time: the 2-bar average true range is 2."""
     return [("11", "12", "10", "11")] * count

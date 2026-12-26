@@ -51,7 +51,7 @@ it("shows exactly each example's proven claims, in order, and every claim somewh
 it("says the bar after one without an indicator value buys nothing, never that bar itself", () => {
   for (const pack of [grid, fineGrid, depthGrid, basket, wideBasket]) {
     const text = Object.values(review(pack)).join(" ");
-    expect(text).toContain(": after it nothing ");
+    expect(text).toContain(": on the next bar nothing ");
     expect(text).not.toMatch(/warm-up|no value[^:]*(buy|rebalance) nothing/i);
   }
   expect(review(depthGrid).trigger).toContain("the exit rule cannot start a sale");

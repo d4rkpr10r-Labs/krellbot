@@ -80,7 +80,7 @@ has no value can still trade on the one before it, but after it nothing
 buys or rebalances and the exit rule cannot start a sale; stops (and a
 grid's targets) still sell. Near its engine limits the account closes
 itself. A depth grid then sells only into recorded bids, so units the
-bids never take stay held. Repeated trades can lose nearly all the cash.
+bids never take stay held. Repeated trades can lose all the cash.
 A margin plan shows **Unknown**: there is no forward margin account to
 start.
 

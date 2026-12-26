@@ -26,7 +26,7 @@ level. A basket states its shared cash, targets as written
 price paid and the exit selling everything at the next open. A 100%
 stop, or an average true range stop below zero, sits at zero and is
 stated as never selling. Both state the fee, that repeated trades can
-lose nearly all the cash, and when an account bar may buy.
+lose all the cash, and when an account bar may buy.
 
 Both engines act on the bar before: a bar's buys, rebalances and exit
 sales follow the decision on the previous closed bar. So a bar where an
@@ -54,8 +54,10 @@ example's rows are exactly its claims, in order.
 by id with the engines, or names the forward account test in
 `tests/test_forward_grid.py`, `tests/test_forward_basket.py` or
 `tests/test_forward_commit_clock.py` that pins it, and fails on any claim
-it does not prove. A copy edit changes one place, and a false sentence
-breaks a test.
+it does not prove. Changing a sentence in the review alone breaks the
+frontend test, and changing a number a claim states breaks the engine
+test. The engine test does not read the rest of a claim's words, so an
+edit to a claim must be checked against the test that proves its id.
 
 ## Consequences
 

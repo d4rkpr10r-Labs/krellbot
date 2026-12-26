@@ -129,9 +129,9 @@ const DEPTH_CLOSES = "Near its engine limits the account closes itself: that bar
   "into recorded bids, and what they have not sold when the limits are reached stays held for good.";
 // `pack/evaluate._decide`: a bar where an indicator the rules use has no value is warm-up, whatever the exit rule says.
 // The next bar acts on it, so that bar itself still trades on the bar before it.
-const NO_VALUE = "A bar where an indicator in the rules has no value counts for neither rule: after it";
+const NO_VALUE = "A bar where an indicator in the rules has no value counts for neither rule: on the next bar";
 const COSTS = "Each buy and sale pays only the fee rate set when the account starts.";
-const WHOLE_CASH = "Repeated trades can lose nearly all the account's cash.";
+const WHOLE_CASH = "Repeated trades can lose all the account's cash.";
 
 /** The stop the grid sets when a level buys, or null for one the engine does not read. */
 function gridStop(stop: unknown): { words: string; zero: boolean; atr: boolean } | null {
