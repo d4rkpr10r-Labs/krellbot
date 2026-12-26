@@ -1,9 +1,18 @@
-# Pack refund path
+# Subscription refunds and cancellation
 
-Local paid catalogue SKUs granted through the live checkout seam can be
-disabled through a **refund request** on the Packs surface.
+The initial **$39 a month** subscription purchase has a **14-day refund
+window**. Stripe processes refunds. A full refund revokes the associated
+entitlement. Your statutory consumer rights still apply.
 
-## What a refund request does
+Use Stripe’s billing portal to cancel or manage payments. Cancellation
+keeps access through the end of the paid period. The older checkout form
+cannot cancel or refund a subscription.
+
+## Existing individual pack purchases
+
+For a pack bought through Checkout, open **Settings → Trust & billing**
+and enter the pack ID in the refund form. The following steps apply only
+to those individual purchases.
 
 1. The workstation POSTs the catalogue SKU to
    ``/api/v1/checkout/refund`` (session + CSRF + loopback Origin).
@@ -23,9 +32,4 @@ disabled through a **refund request** on the Packs surface.
    and export paths are left untouched. Billing failure must not block
    exits or historical export (`docs/product-direction.md`).
 
-Refunds disable **local SKU entitlement** only. They do not rewrite the
-global license cache and are not personalized advice or a returns
-promise. Owner legal copy, processor account, and refund-window terms
-remain an owner gate (M21.6). The Packs / Settings **refund window
-pointer** and related paid disclosures live in
-[paid-disclosures.md](paid-disclosures.md).
+See [paid disclosures](paid-disclosures.md) for the subscription terms.

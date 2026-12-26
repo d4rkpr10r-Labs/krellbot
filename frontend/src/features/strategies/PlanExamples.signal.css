@@ -1,0 +1,112 @@
+/*
+ * Plan examples in the strategy editor — Signal (KRELL-SIGNAL-20261010).
+ * A flat fold under the starter examples: a hairline divider, no surface of
+ * its own, secondary buttons only, and 44px targets.
+ */
+
+.kbot-plan-examples {
+  min-width: 0;
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.kbot-plan-examples__summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  flex-wrap: wrap;
+  min-height: var(--control-height);
+  padding: var(--space-2) 0;
+  cursor: pointer;
+  list-style: none;
+}
+
+.kbot-plan-examples__summary::-webkit-details-marker {
+  display: none;
+}
+
+.kbot-plan-examples__summary:focus-visible {
+  outline: 2px solid var(--seafoam);
+  outline-offset: 2px;
+}
+
+.kbot-plan-examples__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-md);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+
+.kbot-plan-examples__note {
+  font-size: var(--font-size-sm);
+  color: var(--muted);
+}
+
+.kbot-plan-examples[open] .kbot-strategy-editor__chevron {
+  transform: rotate(45deg);
+}
+
+.kbot-plan-examples__body {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  padding-top: var(--space-2);
+}
+
+.kbot-plan-examples__facts {
+  display: grid;
+  grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+}
+
+.kbot-plan-examples__facts dt {
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.kbot-plan-examples__facts dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-plan-examples__confirm {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.kbot-plan-examples__question {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--text);
+}
+
+/* An empty status stays in the accessibility tree but takes no room. */
+.kbot-plan-examples__status:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .kbot-plan-examples__facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+
+  .kbot-plan-examples__facts dd + dt {
+    margin-top: var(--space-2);
+  }
+}

@@ -1,4 +1,4 @@
-"""A frame may expire between request validation and the locked entry decision."""
+"""A bar can expire between the replay and the locked entry decision."""
 
 from contextlib import contextmanager
 
@@ -21,7 +21,7 @@ def _delay_at_admission(session, monkeypatch, delta):
 
 
 @pytest.mark.parametrize("delta", [-1, H - 1, H, H + 1])
-def test_only_a_still_closed_current_bar_can_increase_exposure(home, monkeypatch, delta):
+def test_only_a_bar_still_current_under_the_lock_can_add_exposure(home, monkeypatch, delta):
     session = Session(home, monkeypatch)
     session.start()
     _delay_at_admission(session, monkeypatch, delta)
@@ -33,7 +33,7 @@ def test_only_a_still_closed_current_bar_can_increase_exposure(home, monkeypatch
     assert session.post({"action": "read"}) == result
 
 
-def test_reductions_still_settle_when_processing_crosses_the_next_close(home, monkeypatch):
+def test_sales_still_settle_when_processing_outlasts_the_next_close(home, monkeypatch):
     session = Session(home, monkeypatch)
     session.start()
     session.tick(3)

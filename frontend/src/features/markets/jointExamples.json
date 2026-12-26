@@ -1,0 +1,372 @@
+{
+  "blocked": {
+    "contract_sha256": null,
+    "engine": {
+      "uv_lock_sha256": "03047158a298325208650643f20b4a345fab7b9b4b6d76eaa481fff44a395389",
+      "version": "0.9.7"
+    },
+    "format": "krellbot.joint-paper.v1",
+    "label": {
+      "effect": "blocked",
+      "reason": "holdout_overlap"
+    },
+    "pack_sha256": "779ba39d67dd0c2bc09ad233b07e5d7cd30f23d8b1b861554066552e58e26bc2",
+    "paper": {
+      "costs": null,
+      "input_sha256": null,
+      "ledger_sha256": null,
+      "pack_sha256": null,
+      "probability_yes": null,
+      "reason": "holdout_overlap",
+      "sequence": [],
+      "sequence_sha256": null,
+      "status": "blocked"
+    },
+    "probability_yes": null,
+    "probe": null,
+    "receipt_sha256": "0ddfa17aa7c4347af094a7fe151c472b5c94015508a61c6823e4b6a9596e4805",
+    "recording_sha256": "e1f4b13e1c81215b1cf4ac3bc90ede02ea9cdb35cce8f1879248401a3ba268a6",
+    "spot_sha256": "4593f76cb7bdbc95ecf568255b367078fdeb41618c8eef7ba628d023344f2499",
+    "study_sha256": "212db355602be32fbd452d2731f73095ee3c45b8a635a512ce4847685bb0e71d"
+  },
+  "damaged": {
+    "body": {
+      "error": {
+        "code": "joint_revision_damaged",
+        "message": "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. If this answer stays the same a moment later, move <revision SHA-256>.json out of the drafts folder in the Krellbot home, then save it again as a new draft."
+      }
+    },
+    "status": 409
+  },
+  "files_unavailable": {
+    "body": {
+      "error": {
+        "code": "joint_files_unavailable",
+        "message": "The local files for this experiment could not be read or written."
+      }
+    },
+    "status": 503
+  },
+  "inspect": {
+    "as_of_ms": 1796256000100,
+    "comparison": "above",
+    "cutoff_ms": 1796256001800,
+    "decision_ms": 1796256000101,
+    "id": "example",
+    "market_id": "KXBTC-TEST",
+    "max_loss": "4.20",
+    "minimum_edge": "0.02",
+    "pair": "BTCUSD",
+    "prior_yes": "0.50",
+    "provider": "kalshi",
+    "reference": "Synthetic BTC/USD test index",
+    "revision_id": "779ba39d67dd0c2bc09ad233b07e5d7cd30f23d8b1b861554066552e58e26bc2",
+    "rules_digest": "00206f87ec22502424d5a38cce82f99894e4decb0e2eaaefa8beeb9075773ae3",
+    "status": "inspected",
+    "strike_usd": "100",
+    "timeframe": "1h",
+    "timezone": "UTC",
+    "venue": "kraken"
+  },
+  "invalid_inputs": {
+    "body": {
+      "error": {
+        "code": "invalid_joint_inputs",
+        "message": "Supply exactly one event recording and one spot history."
+      }
+    },
+    "status": 400
+  },
+  "not_saved": {
+    "body": {
+      "error": {
+        "code": "joint_revision_not_saved",
+        "message": "This revision is not saved. Save it as a draft again."
+      }
+    },
+    "status": 409
+  },
+  "pack_changed": {
+    "body": {
+      "error": {
+        "code": "joint_pack_changed",
+        "message": "This pack is not the revision you inspected. Inspect it again."
+      }
+    },
+    "status": 409
+  },
+  "replay": {
+    "contract_sha256": "811ed66e953275ab7c9bb96bdd90b56865100f27c2f9612dc540946b37fff985",
+    "engine": {
+      "uv_lock_sha256": "03047158a298325208650643f20b4a345fab7b9b4b6d76eaa481fff44a395389",
+      "version": "0.9.7"
+    },
+    "format": "krellbot.joint-paper.v1",
+    "label": null,
+    "pack_sha256": "779ba39d67dd0c2bc09ad233b07e5d7cd30f23d8b1b861554066552e58e26bc2",
+    "paper": {
+      "costs": {
+        "execution": null,
+        "fee_model": "kalshi-fees-2026-11-30",
+        "fill_model": "prediction-paper-ioc-v1"
+      },
+      "input_sha256": "b2e9ebd52c6d69406b08096a28f889f058bf5774c831ef624b428d124471579d",
+      "ledger_sha256": "ddc1a21e4cd497759121e59ab0605bf998cfe9036020fd087e453d6cccfbf401",
+      "pack_sha256": "bf4361d8c15fcafe2ae60b2f55a32c46e857e9122c8bf6d9e72d1989e10def9b",
+      "probability_yes": "0.55",
+      "reason": null,
+      "sequence": [
+        {
+          "at_ms": 1796256000101,
+          "cash": "4.2",
+          "fees": "0",
+          "fills": [],
+          "intent": "buy_yes",
+          "limit": "0.5",
+          "payout": "0",
+          "quantity": "0",
+          "reason": "awaiting_post_intent_book",
+          "requested": "2",
+          "status": "waiting",
+          "stop": null
+        },
+        {
+          "at_ms": 1796256001000,
+          "cash": "3.165",
+          "fees": "0.035",
+          "fills": [
+            {
+              "fee": "0.035",
+              "is_stop": false,
+              "price": "0.5",
+              "quantity": "2",
+              "side": "buy_yes"
+            }
+          ],
+          "intent": "buy_yes",
+          "limit": "0.5",
+          "payout": "0",
+          "quantity": "2",
+          "reason": "forecast_exceeds_estimated_cost",
+          "requested": "2",
+          "status": "filled",
+          "stop": null
+        },
+        {
+          "at_ms": 1796256002000,
+          "cash": "5.165",
+          "fees": "0.035",
+          "fills": [],
+          "intent": null,
+          "limit": null,
+          "payout": "2",
+          "quantity": "0",
+          "reason": "observe_position",
+          "requested": null,
+          "status": "settled",
+          "stop": null
+        }
+      ],
+      "sequence_sha256": "3ad3368ac011e4697048f41da6b5d082f1d7de8d5c4a338dd57182337cc780a1",
+      "status": "ran"
+    },
+    "probability_yes": "0.55",
+    "probe": {
+      "contract_sha256": "811ed66e953275ab7c9bb96bdd90b56865100f27c2f9612dc540946b37fff985",
+      "cutoff_ms": 1796256001800,
+      "model": "btc-threshold-proxy-v1",
+      "probability_yes": "0.60",
+      "reference": "Synthetic BTC/USD test index",
+      "spot": {
+        "close": "101",
+        "closed_ms": 1796256000000,
+        "received_ms": 1796256000005,
+        "ts_ms": 1796252400000
+      }
+    },
+    "receipt_sha256": "f158b9e859b7057b35e86cdd8f279c8d2248f0eb4ec49fa464c614f807413a6a",
+    "recording_sha256": "e1f4b13e1c81215b1cf4ac3bc90ede02ea9cdb35cce8f1879248401a3ba268a6",
+    "spot_sha256": "4593f76cb7bdbc95ecf568255b367078fdeb41618c8eef7ba628d023344f2499",
+    "study_sha256": "3d623129b6ac9e11f3cc4c0678a46b99b0b388875e2a3b83b5ee28a475dcaef3"
+  },
+  "saved": {
+    "revision_id": "779ba39d67dd0c2bc09ad233b07e5d7cd30f23d8b1b861554066552e58e26bc2",
+    "state": "draft",
+    "status": "saved"
+  },
+  "skipped": {
+    "contract_sha256": "811ed66e953275ab7c9bb96bdd90b56865100f27c2f9612dc540946b37fff985",
+    "engine": {
+      "uv_lock_sha256": "03047158a298325208650643f20b4a345fab7b9b4b6d76eaa481fff44a395389",
+      "version": "0.9.7"
+    },
+    "format": "krellbot.joint-paper.v1",
+    "label": {
+      "effect": "skipped",
+      "reason": "no_available_close"
+    },
+    "pack_sha256": "779ba39d67dd0c2bc09ad233b07e5d7cd30f23d8b1b861554066552e58e26bc2",
+    "paper": {
+      "costs": null,
+      "input_sha256": null,
+      "ledger_sha256": null,
+      "pack_sha256": null,
+      "probability_yes": null,
+      "reason": "no_available_close",
+      "sequence": [],
+      "sequence_sha256": null,
+      "status": "skipped"
+    },
+    "probability_yes": null,
+    "probe": {
+      "contract_sha256": "811ed66e953275ab7c9bb96bdd90b56865100f27c2f9612dc540946b37fff985",
+      "cutoff_ms": 1796256001800,
+      "model": "btc-threshold-proxy-v1",
+      "probability_yes": null,
+      "reference": "Synthetic BTC/USD test index",
+      "skip_reason": "no_available_close",
+      "spot": null
+    },
+    "receipt_sha256": "d857413a2c10ac62ea9b733ed45a8de8af01c9363553f527f8fc27cac92c3eae",
+    "recording_sha256": "e1f4b13e1c81215b1cf4ac3bc90ede02ea9cdb35cce8f1879248401a3ba268a6",
+    "spot_sha256": "b75053569cb6b446c5c62a3cfc8b49b48f2c1d21ea34181334886c549673d1f8",
+    "study_sha256": "f0e7d5158509845add1a6d4193f0765d62d64188dbb7668196d7a387582fbeaf"
+  },
+  "too_late": {
+    "contract_sha256": "1172354e521f80394f3e4f2448577dcc170c2f04f860dd32704f28a1deb019b6",
+    "engine": {
+      "uv_lock_sha256": "03047158a298325208650643f20b4a345fab7b9b4b6d76eaa481fff44a395389",
+      "version": "0.9.7"
+    },
+    "format": "krellbot.joint-paper.v1",
+    "label": {
+      "effect": "too_late",
+      "reason": "outcome_known"
+    },
+    "pack_sha256": "34100265cac92f94da7eace83d58d6dce0dd85b3078e92794b4f16f43cd9b5fe",
+    "paper": {
+      "costs": {
+        "execution": null,
+        "fee_model": "kalshi-fees-2026-11-30",
+        "fill_model": "prediction-paper-ioc-v1"
+      },
+      "input_sha256": "5713d5ccabb1c85e268dcd4a026ccf03a23bfb6a44cd5af6892ec0b3149278f1",
+      "ledger_sha256": "b0fc833cdfbfd50a116777eb0b5bacfb7b508222359510fb427063ed550b383d",
+      "pack_sha256": "bf4361d8c15fcafe2ae60b2f55a32c46e857e9122c8bf6d9e72d1989e10def9b",
+      "probability_yes": "0.55",
+      "reason": null,
+      "sequence": [
+        {
+          "at_ms": 1796256000500,
+          "cash": "4.2",
+          "fees": "0",
+          "fills": [],
+          "intent": "buy_yes",
+          "limit": "0.5",
+          "payout": "0",
+          "quantity": "0",
+          "reason": "awaiting_post_intent_book",
+          "requested": "2",
+          "status": "waiting",
+          "stop": null
+        },
+        {
+          "at_ms": 1796256001000,
+          "cash": "3.165",
+          "fees": "0.035",
+          "fills": [
+            {
+              "fee": "0.035",
+              "is_stop": false,
+              "price": "0.5",
+              "quantity": "2",
+              "side": "buy_yes"
+            }
+          ],
+          "intent": "buy_yes",
+          "limit": "0.5",
+          "payout": "0",
+          "quantity": "2",
+          "reason": "forecast_exceeds_estimated_cost",
+          "requested": "2",
+          "status": "filled",
+          "stop": null
+        },
+        {
+          "at_ms": 1796256002000,
+          "cash": "5.165",
+          "fees": "0.035",
+          "fills": [],
+          "intent": null,
+          "limit": null,
+          "payout": "2",
+          "quantity": "0",
+          "reason": "observe_position",
+          "requested": null,
+          "status": "settled",
+          "stop": null
+        }
+      ],
+      "sequence_sha256": "7aa8bdf60c3e887d434acf96edd427ef6e90ac3f14a996d7846894d1838eef7c",
+      "status": "ran"
+    },
+    "probability_yes": "0.55",
+    "probe": {
+      "contract_sha256": "1172354e521f80394f3e4f2448577dcc170c2f04f860dd32704f28a1deb019b6",
+      "cutoff_ms": 1796256001800,
+      "model": "btc-threshold-proxy-v1",
+      "probability_yes": "0.60",
+      "reference": "Synthetic BTC/USD test index",
+      "spot": {
+        "close": "101",
+        "closed_ms": 1796256000000,
+        "received_ms": 1796256000005,
+        "ts_ms": 1796252400000
+      }
+    },
+    "receipt_sha256": "c25dbdd2183e10a04bad9f0425d35894198fc7b03e47dafaf07d782b24250c00",
+    "recording_sha256": "1747062e9a88820570fe49f549f2312e8e8729ad6ded8b7dbe4ed17883bcfeaf",
+    "spot_sha256": "4593f76cb7bdbc95ecf568255b367078fdeb41618c8eef7ba628d023344f2499",
+    "study_sha256": "3fcf963015de870fa840f1c15f9e30a577d6268b3e1af554c036f493e0a3ee0b"
+  },
+  "too_late_inspect": {
+    "as_of_ms": 1796256000100,
+    "comparison": "above",
+    "cutoff_ms": 1796256001800,
+    "decision_ms": 1796256000500,
+    "id": "example",
+    "market_id": "KXBTC-TEST",
+    "max_loss": "4.20",
+    "minimum_edge": "0.02",
+    "pair": "BTCUSD",
+    "prior_yes": "0.50",
+    "provider": "kalshi",
+    "reference": "Synthetic BTC/USD test index",
+    "revision_id": "34100265cac92f94da7eace83d58d6dce0dd85b3078e92794b4f16f43cd9b5fe",
+    "rules_digest": "00206f87ec22502424d5a38cce82f99894e4decb0e2eaaefa8beeb9075773ae3",
+    "status": "inspected",
+    "strike_usd": "100",
+    "timeframe": "1h",
+    "timezone": "UTC",
+    "venue": "kraken"
+  },
+  "too_late_saved": {
+    "revision_id": "34100265cac92f94da7eace83d58d6dce0dd85b3078e92794b4f16f43cd9b5fe",
+    "state": "draft",
+    "status": "saved"
+  },
+  "unavailable": {
+    "body": {
+      "error": {
+        "code": "holdout_locks_unreadable",
+        "message": "The local holdout locks could not be read."
+      }
+    },
+    "status": 503
+  },
+  "validated": {
+    "revision_id": "779ba39d67dd0c2bc09ad233b07e5d7cd30f23d8b1b861554066552e58e26bc2",
+    "state": "validated",
+    "status": "saved"
+  }
+}
