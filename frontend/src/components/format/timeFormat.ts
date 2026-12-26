@@ -20,6 +20,8 @@ export type TimeOptions = {
   now?: number;
   /** An IANA zone. Defaults to the viewer's own; tests pin one. */
   timeZone?: string;
+  /** Show seconds too, "2:31:15 PM", where stamps can be seconds apart. */
+  seconds?: boolean;
 };
 
 export type PlainTime = {
@@ -46,15 +48,16 @@ const FIELDS: Intl.DateTimeFormatOptions = {
   hour12: true,
 };
 
-// One formatter per zone, made on first use (so a test's zone, set after
-// imports, is the one read).
+// One formatter per zone and precision, made on first use (so a test's zone,
+// set after imports, is the one read).
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
-function formatterFor(timeZone: string | undefined): Intl.DateTimeFormat {
-  const key = timeZone ?? "";
+function formatterFor(timeZone: string | undefined, seconds = false): Intl.DateTimeFormat {
+  const key = `${timeZone ?? ""}|${seconds ? "s" : ""}`;
   let formatter = formatters.get(key);
   if (formatter === undefined) {
-    formatter = new Intl.DateTimeFormat("en-US", { ...FIELDS, timeZone });
+    const fields: Intl.DateTimeFormatOptions = seconds ? { ...FIELDS, second: "2-digit" } : FIELDS;
+    formatter = new Intl.DateTimeFormat("en-US", { ...fields, timeZone });
     formatters.set(key, formatter);
   }
   return formatter;
@@ -91,13 +94,14 @@ export function plainTime(ms: number | null | undefined, options: TimeOptions = 
   if (Number.isNaN(date.getTime())) {
     return UNAVAILABLE;
   }
-  const formatter = formatterFor(options.timeZone);
+  const formatter = formatterFor(options.timeZone, options.seconds);
   const parts = partsOf(formatter, date);
   const year = yearOf(parts);
   const currentYear = yearOf(partsOf(formatter, nowDate(options.now)));
   const day = `${parts.month ?? ""} ${parts.day ?? ""}`;
   const shownDate = year === currentYear ? day : `${day}, ${year}`;
-  const clock = `${parts.hour ?? ""}:${parts.minute ?? ""} ${parts.dayPeriod ?? ""}`;
+  const second = options.seconds ? `:${parts.second ?? ""}` : "";
+  const clock = `${parts.hour ?? ""}:${parts.minute ?? ""}${second} ${parts.dayPeriod ?? ""}`;
   return {
     text: `${shownDate}, ${clock}`,
     date: shownDate,

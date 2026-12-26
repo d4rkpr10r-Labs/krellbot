@@ -7,6 +7,9 @@ from decimal import Decimal
 from itertools import pairwise
 
 CATEGORIES = ("data", "gate", "decision", "size", "price", "unobserved_state")
+# The status that ``first_difference`` indexes per category. Unobserved state is never
+# "different", so its first difference is the first row with missing or ambiguous evidence.
+_FIRST_STATUS = {**dict.fromkeys(CATEGORIES, "different"), "unobserved_state": "unknown"}
 
 
 def _fills(row: dict, field: str) -> str:
@@ -37,13 +40,13 @@ def _categories(row: dict) -> dict[str, str]:
         evidence = dict.fromkeys(CATEGORIES, "unknown")
         if cls == "bar_missing":
             evidence["data"] = "different"
-        elif row["reason_code"] not in ("duplicate_ticks", "tick_unreadable"):
+        elif row["reason_code"] not in ("duplicate_ticks", "tick_unreadable", "run_identity_unknown"):
             evidence["data"] = "paired"
         return evidence
     evidence = {
         # Paired refers only to the timestamp. Legacy ticks did not preserve full input candles.
         "data": "paired",
-        "gate": "different" if row["gate"] is not None else "not_applicable",
+        "gate": "not_applicable" if row["gate"] is None else "same" if cls == "match" else "different",
         "decision": "same" if cls == "match" else "different",
         "size": _fills(row, "qty"),
         "price": _fills(row, "price"),
@@ -52,12 +55,22 @@ def _categories(row: dict) -> dict[str, str]:
     return evidence
 
 
-def attribute(rows: list[dict], period_ms: int) -> dict:
-    """Attach evidence to each row before slicing. Include holes absent from both sources."""
+def attribute(rows: list[dict], period_ms: int, window_from_ms: int) -> dict:
+    """Attach evidence to each row before slicing. Include holes absent from both sources.
+
+    A hole is a bar the window was due to evaluate, from its first due bar
+    ``window_from_ms`` on, that no row covers. The window ends on the last
+    paper tick, which is always a row, so no hole can follow the last row.
+    """
     counts = {key: Counter() for key in CATEGORIES}
     first: dict[str, int | None] = dict.fromkeys(CATEGORIES)
     missing = 0
     missing_from = None
+    if rows:
+        # The window can start before the first row: the bar forming at the arm precedes the first tick.
+        missing = max(0, rows[0]["bar_ts"] - window_from_ms) // period_ms
+        if missing:
+            missing_from = window_from_ms
     for previous, current in pairwise(rows):
         gap = current["bar_ts"] - previous["bar_ts"]
         if gap > period_ms:
@@ -68,7 +81,7 @@ def attribute(rows: list[dict], period_ms: int) -> dict:
         row["attribution"] = evidence = _categories(row)
         for key, status in evidence.items():
             counts[key][status] += 1
-            if status == "different" and first[key] is None:
+            if status == _FIRST_STATUS[key] and first[key] is None:
                 first[key] = index
     unobserved = counts["unobserved_state"]["unknown"]
     return {
