@@ -196,7 +196,8 @@ class _Venue:
     own record would.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, mode: str) -> None:
+        self.mode = mode
         self.base = Decimal(0)
         self.orders: list[OpenOrder] = []
         self.calls: list[tuple] = []
@@ -276,7 +277,7 @@ def test_a_saved_revision_that_is_not_armed_never_reaches_the_run(home, ready, m
     # Would sell on any bar that closes above its average, bar 3 included.
     _save(home, _pack(exit_rule=["close", ">", "sma"]), parent=running)
     assert _arm(home, running, mode=mode)
-    venue = _Venue()
+    venue = _Venue(mode=mode)
 
     _tick(home, venue, ENTRY)
     _tick(home, venue, HOLD)
@@ -296,7 +297,7 @@ def test_new_rules_decide_from_the_next_closed_bar_after_a_rearm(home, ready, mo
     running = _save(home, _pack())
     revision = _save(home, _pack(exit_rule=["close", ">", "sma"], version=next_version), parent=running)
     assert _arm(home, running, mode=mode)
-    venue = _Venue()
+    venue = _Venue(mode=mode)
     _tick(home, venue, ENTRY)
     [entry] = venue.placed()
 
@@ -322,7 +323,7 @@ def test_a_lower_stop_after_a_rearm_sends_nothing_for_a_stop_resting_alone(home,
     running = _save(home, _pack(stop_pct=50))
     lower = _save(home, _pack(stop_pct=60, version=next_version), parent=running)
     assert _arm(home, running, mode=mode)
-    venue = _Venue()
+    venue = _Venue(mode=mode)
     _tick(home, venue, ENTRY)
     assert venue.resting() == [Decimal(6)]
 
@@ -343,7 +344,7 @@ def test_a_rearm_raises_a_resting_stop_only_on_a_bar_its_entry_rule_holds(home, 
     running = _save(home, _pack(stop_pct=50))
     higher = _save(home, _pack(stop_pct=40, version=next_version), parent=running)
     assert _arm(home, running, mode=mode)
-    venue = _Venue()
+    venue = _Venue(mode=mode)
     _tick(home, venue, ENTRY)
 
     _rearm(home, higher, mode=mode)
@@ -411,7 +412,7 @@ def test_an_open_position_keeps_its_size_and_the_new_cap_sizes_the_next_entry(ho
     running = _save(home, _pack(cap=100))
     half = _save(home, _pack(cap=50, version=next_version), parent=running)
     assert _arm(home, running, mode=mode)
-    venue = _Venue()
+    venue = _Venue(mode=mode)
     _tick(home, venue, ENTRY)
     [entry] = venue.placed()
     held = entry[2]
@@ -481,7 +482,7 @@ def _run_through_an_entry_and_an_exit(home: Path, pack: dict, *, mode: str) -> t
     """The venue calls and the decisions of ``pack`` armed alone over ENTRY, HOLD and EXIT."""
     revision_id = _save(home, pack)
     assert _arm(home, revision_id, mode=mode)
-    venue = _Venue()
+    venue = _Venue(mode=mode)
     for closes in (ENTRY, HOLD, EXIT):
         _tick(home, venue, closes)
     decided = [

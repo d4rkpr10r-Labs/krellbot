@@ -86,12 +86,6 @@ def change_watchlist(home: Path, body: dict) -> dict:
             raise PredictionReadError(409, "watchlist_busy", "Watchlist busy.")
         rows = _read(home)
         if item is None:
-            from krellbot.application.watch_activity import discard_pending
-
-            try:
-                discard_pending(home, *key)
-            except OSError as exc:
-                raise PredictionReadError(409, "watchlist_busy", "Cannot cancel pending activity.") from exc
             rows.pop(key, None)
         else:
             rows.setdefault(key, item)
