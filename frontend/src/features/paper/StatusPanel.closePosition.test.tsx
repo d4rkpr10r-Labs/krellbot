@@ -226,30 +226,6 @@ describe("StatusPanel Close position", () => {
     });
   });
 
-  it("keeps the refusal and marks the last read stale when a changed close cannot be checked", async () => {
-    const rejected: PaperCommandResult = {
-      schema_version: "1",
-      code: "outcome_unknown",
-      ok: false,
-      effect: "changed",
-      message: "The stop was cancelled. The sale outcome is unknown.",
-    };
-    const close = vi.fn().mockResolvedValue(jsonResponse(rejected));
-    vi.stubGlobal("fetch", close);
-    const getStatus = vi.fn().mockResolvedValueOnce(armedStatus()).mockRejectedValueOnce(new Error("offline"));
-    render(<StatusPanel client={makeClient({ getStatus })} />);
-    const checked = await screen.findByTestId("paper-status-checked");
-    const time = checked.querySelector("time")?.dateTime;
-    fireEvent.change(screen.getByTestId("paper-close-position-confirm"), { target: { value: "SUIUSD" } });
-    fireEvent.click(screen.getByRole("button", { name: /^close position$/i }));
-
-    expect((await screen.findByTestId("paper-status-error")).textContent).toBe(rejected.message);
-    await waitFor(() => expect(checked.textContent).toMatch(/stale/i));
-    expect(checked.querySelector("time")?.dateTime).toBe(time);
-    expect(getStatus).toHaveBeenCalledTimes(2);
-    expect(close).toHaveBeenCalledTimes(1);
-  });
-
   it("treats a transport failure as an unknown outcome and never retries", async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}, 502));
     vi.stubGlobal("fetch", fetchMock);

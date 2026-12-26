@@ -1,25 +1,11 @@
 # 0406 · Full snapshots before incremental depth
 
-**Context** An out-of-order message, disconnect or changed outcome ID can make a plausible book unsafe for research. Stream and REST sequences are independent.
+**Context** D-06 asks for streaming adapters with REST fallback and a default chosen by measurement (ADR 0020). An out-of-order message, a disconnect or a changed outcome ID can make a plausible book unsafe for research. Recorded spot books come from REST snapshots, and a Coinbase recording requires the exchange's sequence (ADR 0704, 0705). Kalshi's WebSocket needs a signed handshake even for public data (ADR 0005).
 
-**Options** Rebuild an order book from unverified intervening deltas, or admit only independent snapshots and fall back to the same bounded REST reads on any ambiguity.
+**Options** Rebuild books from unverified deltas. Record stream books in the observation archive beside REST books. Or first check whole snapshot frames in a library, and fall back to the existing REST read on any doubt.
 
-**Decision** Version 1 accepts complete Kalshi dollar and fixed-point quantity snapshots, paired native Polymarket book events, Coinbase exchange snapshots and Kraken v2 book snapshots. Keep native price precision in calculations, remove redundant Kalshi decimal zeroes and never infer missing size. Reject snapshots older than 15 seconds. When there is no native book time, the age starts at local receipt. Report the transport separately. Never reuse a partial book, change historical recordings, or route a stream to order placement.
+**Decision** Add `krellbot.data.stream_snapshots` as a library. It connects to nothing, and no screen, worker or recording uses it yet. The caller passes `receive`, which returns one frame and its local receipt time, and the existing REST read of the same book. A frame must hold one whole snapshot: a Kalshi `orderbook_snapshot` with fixed-point dollar levels, a positive `sid` and `seq`, and a market ticker that the REST reader accepts; an array of exactly two Polymarket `book` events, one for each outcome token of the market; a Coinbase Exchange `snapshot`; or a Kraken v2 `book` snapshot for one of four pairs. Incremental messages never seed depth. A frame is refused if it is not complete JSON, is over 4 MiB, repeats a key, holds NaN, Infinity or a number longer than 40 characters, names another instrument, is crossed or locked, or is a Coinbase book whose `auction_mode` field is present and not false. It is also refused if it was received after the check or more than 15 seconds before it, or if a Polymarket book time is later than the receipt or more than 15 seconds old. Receipt and check times must be whole milliseconds. Amounts stay exact decimals, never floats, and each level reads as that venue's REST reader writes it. Each result says `transport: stream` and which clock dates it: the older Polymarket book time, or else local receipt. A failed stream read or a refused frame leads to exactly one call of the REST read, with that reader's own bounds, deadline and request budget. Its result or error is returned unchanged. The class name of the error behind the latest fallback is kept, never its text, so a wiring bug stays visible. Until a versioned stream format exists, no stream book can pass for a REST one. A spot stream book carries no archive schema, status or exchange sequence, so spot capture, depth replay and the spot book screen refuse it. An event stream book names its source `venue`, not `provider`. Capture, paper runs and the market book screen each check `provider` before they use a book, so each refuses it. No recording changes meaning. REST is the default. `choose_mode` selects streaming only from at least 30 complete, paired end-to-end age trials with a strictly lower nearest-rank p95. Unknown, unpaired, failed or tied evidence selects REST.
 
-Choose streaming by default only when the same locally paired workload has at least 30 complete trials without failures and strictly lower p95 age. Unknown, tied, incomplete and unmatched evidence select REST.
+**Consequences** The message shapes follow provider documentation that this repository does not keep. A shape that differs only falls back to REST. A Coinbase auction book is refused only when its frame says so in `auction_mode`. Keyless reads cannot feed the Kalshi decoder. A crossed Kalshi or Polymarket book falls back to a REST reader that accepts it. Receipt age does not measure provider-side delay. Nothing measures transports or calls `choose_mode` yet. No timing or execution advantage is claimed, and measurements confer no trading qualification. D-06 still needs a worker with subscriptions, transport configuration, a versioned format before anything records, prices or shows a stream book, and measured selection. D-10 still needs the local provider report.
 
-**Consequences** Sparse streams and unavailable authenticated feeds can cause frequent REST fallback. Receipt age does not measure provider-side delay. Measurements cannot confer trading qualification.
-
-**Reversal** Selecting REST disables stream reads. Version any future incremental model before retaining partial state across frames.
-
-Spot stream snapshots carry schema `stream/1` and no exchange sequence. A Coinbase REST observation still requires its original native sequence. Compare it with the most recent sequenced snapshot across intervening stream observations and gaps. An auction book never qualifies as continuous depth.
-
-## First data frame
-
-Within the existing time budget the reader examines at most eight frames,
-skipping only recognized subscription acknowledgments and heartbeats.
-The first other frame ends the read. If it is a delta, a malformed book,
-or a snapshot for another instrument, the sample falls back to REST once.
-Even a valid snapshot queued immediately behind it is ignored. This avoids
-selectively skipping contradictory market or token evidence. The next
-sample starts a new connection.
+**Reversal** Delete the module and its tests. No screen, worker or recording changes.
