@@ -76,7 +76,9 @@ unchanged and save the exact error message for a [bug report](#report-a-bug).
 
 ## Your first run
 
-On a fresh install, choose where to start. **Browse markets** takes you
+On a fresh install, the first screen says **Try a pretend trading bot or
+explore prediction markets**. Choose **Let’s go** to try a crypto strategy
+with simulated money. **Browse markets** takes you
 straight to [prediction markets](#try-a-prediction-market). It saves no
 crypto strategy and starts no run. You can always choose **Workspace** to
 start a crypto strategy later.
