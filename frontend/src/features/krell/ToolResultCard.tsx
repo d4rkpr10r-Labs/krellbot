@@ -203,6 +203,13 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
       next: "Ask Krell to try again. If it keeps happening, prepare a diagnostic report in Settings → This computer.",
     },
   ],
+  [
+    "revision_too_large_for_paper",
+    {
+      why: "This saved revision's file is larger than 1 MiB, the most a paper run reads on each check, so nothing was armed.",
+      next: "Ask Krell to save a smaller version of the strategy as a new revision, then arm that.",
+    },
+  ],
   ["agent_confirm_required", { why: "This needs your confirm, and Krellbot had no way to ask you here, so it didn't run.", next: ASK_AGAIN }],
   [
     "agent_confirm_unknown",

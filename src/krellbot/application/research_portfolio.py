@@ -27,7 +27,9 @@ the file and the route:
   * ``prepare_portfolio`` reads what the run needs and refuses what cannot
     share one ledger. Each pack is read and checked exactly as a single
     research run reads it (``ResearchService``): the revision's pack file,
-    the legacy and lint checks, its market on the venue, its timeframe, the
+    read once and checked against its id
+    (``StrategyDraftService.checked_revision``), the legacy and lint
+    checks, its market on the venue, its timeframe, the
     editor keys stripped (``strategy_ir.strip_editor``), so its
     ``pack_sha256`` is the receipt identity its single run carries. Then
     the packs must share one venue and one quote asset (the engine keeps
@@ -721,6 +723,11 @@ def _pack_words(number: int, words: str) -> str:
 
 _PACK_MESSAGES: dict[str, str] = {
     CODE_REVISION_NOT_FOUND: "its saved revision was not found.",
+    "revision_changed": (
+        "its saved revision's file has changed since it was saved. Move <revision SHA-256>.json out of the drafts "
+        "folder in the Krellbot home (keep it if you want to look at it), then save it again as a new draft and add "
+        "that."
+    ),
     "missing_pack": "its saved revision could not be read as a pack.",
     "legacy_pack_not_runnable": "legacy packs cannot run in research.",
     "invalid_pack": "the pack did not pass validation.",
@@ -791,20 +798,26 @@ def _identify(home: Path, number: int, entry: dict, order: list[dict]) -> dict:
     ``order[number - 1]`` is kept up to date with what resolved, so a refusal lists it.
     """
 
-    from krellbot.application.research import ResearchService
-    from krellbot.application.strategy import RevisionNotFound, StrategyDraftService
+    from krellbot.application.strategy import (
+        RevisionChanged,
+        RevisionNotFound,
+        RevisionUnreadable,
+        StrategyDraftService,
+    )
     from krellbot.data import TF_MS
     from krellbot.pack import lint as pack_lint
     from krellbot.strategy_ir.v1 import strip_editor
 
     try:
-        path = StrategyDraftService(home=home).revision_path(entry["revision_id"])
+        # One read of the revision's file, checked against its id: the pack every step below uses.
+        _path, _raw, pack = StrategyDraftService(home=home).checked_revision(entry["revision_id"])
+    except RevisionChanged:
+        raise _pack_refused("revision_changed", number, order) from None
+    except RevisionUnreadable:
+        raise _pack_refused("missing_pack", number, order) from None
     except (RevisionNotFound, OSError):
         # A draft store that cannot be walked holds no revision this run can read.
         raise _pack_refused(CODE_REVISION_NOT_FOUND, number, order) from None
-    pack = ResearchService(home=home).load_pack(path)
-    if pack is None:
-        raise _pack_refused("missing_pack", number, order)
     if pack_lint.is_legacy(pack):
         raise _pack_refused("legacy_pack_not_runnable", number, order)
     try:

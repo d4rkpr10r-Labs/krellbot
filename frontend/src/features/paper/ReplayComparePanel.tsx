@@ -43,6 +43,7 @@ type Answer = {
   research_run: { run_id: string; same_dataset: boolean } | null;
   comparison: {
     version: string;
+    run_sha256?: unknown;
     first_divergence: Tag | null; first_unknown: Tag | null;
     rules: Record<string, unknown>;
     attribution: {
@@ -185,12 +186,15 @@ function Window({ market, request, open, prefix, announce, held, change }: {
   if (data.status !== "compared" || typeof data.label !== "string" || info?.version !== "1" ||
       !info.attribution?.coverage || !info.page || !info.rules || !Array.isArray(data.bars) || (!data.bars.length && !link) ||
       !data.replay?.pack_sha256 || !data.replay.data_manifest_sha256) return say("alert", cannotVerify);
+  // Which run the answer reads. An answer from a build before run digests has none.
+  const run = info.run_sha256;
+  if (run !== undefined && (typeof run !== "string" || !/^[0-9a-f]{64}$/.test(run))) return say("alert", cannotVerify);
   const identity = evidenceOf(data);
   const { page, first_divergence: first, first_unknown: unknown } = info;
   const focus = request.start === "first" ? first?.index ?? unknown?.index : undefined;
   const index = selected ?? link?.index ?? focus ?? page.start;
   const bar = data.bars[index - page.start];
-  const fingerprint = data.replay.pack_sha256 + "-" + data.replay.data_manifest_sha256;
+  const fingerprint = data.replay.pack_sha256 + "-" + data.replay.data_manifest_sha256 + (run ? "-" + run : "");
   if ((request.identity && identity !== request.identity) || !bar ||
       (link && selected === null && (link.stamp !== bar.bar_ts || link.fingerprint !== fingerprint))) {
     return say("alert", "The evidence changed. Close and reopen the comparison.");
@@ -278,7 +282,9 @@ export function ReplayComparePanel(market: Market) {
   const prefix = "paper-" + market.venue + "-" + market.pair + "-";
   function fromHash(): Request | null {
     if (!window.location.hash.startsWith("#" + prefix)) return null;
-    const parts = /^(\d{1,10})-(\d{1,15})-([a-f0-9]{64}-[a-f0-9]{64})-(Journal|Rule|Trigger|Fill)$/.exec(window.location.hash.slice(prefix.length + 1));
+    // A link made before run digests names no run, so it never matches an answer that names one.
+    const parts = /^(\d{1,10})-(\d{1,15})-([a-f0-9]{64}-[a-f0-9]{64}(?:-[a-f0-9]{64})?)-(Journal|Rule|Trigger|Fill)$/
+      .exec(window.location.hash.slice(prefix.length + 1));
     if (!parts) return null;
     const index = Number(parts[1]);
     return { start: index, link: { index, stamp: Number(parts[2]), fingerprint: parts[3] } };

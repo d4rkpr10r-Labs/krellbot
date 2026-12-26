@@ -32,6 +32,13 @@ first evaluated bar when that is earlier (a tick at the arm itself, or a
 replay of past candles). A bar after it that no tick evaluated reads
 ``bar_missing`` on the paper side.
 
+A tick belongs to the run only when no verified evidence names another run
+of it (``paper_tick_evidence.owner``): a strategy stopped and started again
+in one second shares the second, so an earlier run's tick can follow the arm.
+A bar whose tick could be another run's, and that no evidence ties to this
+run, reads ``unknown`` with ``run_identity_unknown`` (ADR 1127). A paged
+answer names its run as ``comparison.run_sha256``.
+
 The replay is not a new engine. It runs the armed record's exact pack bytes
 (checked against the sha256 the arm recorded, then checked as research checks
 a pack: lint, market, timeframe, the strategy's locked holdout) through the
@@ -79,6 +86,7 @@ import copy
 import hashlib
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -228,6 +236,7 @@ REASON_TEXT: dict[str, str] = {
     ),
     "duplicate_ticks": "The journal has more than one paper tick for this bar, so which one acted is unknown.",
     "tick_unreadable": "This paper tick's quantities cannot be read.",
+    "run_identity_unknown": "Another run may have journaled this tick, and no evidence ties it to this run.",
     "dataset_ends": "The dataset ends at this bar, so the backtest has no next bar to fill at.",
     "replay_fill_after_gap": (
         "Both traded, but the dataset has no next bar, so the backtest filled at its next bar after a gap; "
@@ -541,16 +550,21 @@ class _PaperBar:
     fill: dict | None = None
 
 
-def _run_tick(record: dict, armed: kb_config.ArmedPack) -> bool:
-    """Whether a journal record is a tick of this run of a closed bar: it names the run's venue, pack, pair and
-    paper mode, and was journaled at or after the arm."""
+def _market_tick(record: dict, armed: kb_config.ArmedPack) -> bool:
+    """Whether a journal record is a paper tick, with a time, that names the run's venue, pack and pair: any run's."""
     detail = record.get("detail")
     if record.get("kind") != "tick" or record.get("venue") != armed.venue or record.get("pack") != armed.pack_id:
         return False
     if not isinstance(detail, dict) or detail.get("pair") != armed.pair or _tick_mode(detail) != MODE:
         return False
-    ts, bar_ts = record.get("ts"), record.get("bar_ts")
-    return _is_int(ts) and ts >= armed.armed_at_ts and _is_int(bar_ts) and bar_ts > 0
+    return _is_int(record.get("ts"))
+
+
+def _run_tick(record: dict, armed: kb_config.ArmedPack) -> bool:
+    """Whether a journal record is a tick of this run of a closed bar: it names the run's venue, pack, pair and
+    paper mode, and was journaled at or after the arm."""
+    bar_ts = record.get("bar_ts")
+    return _market_tick(record, armed) and record["ts"] >= armed.armed_at_ts and _is_int(bar_ts) and bar_ts > 0
 
 
 def _evaluation_ticks(records: list[dict], armed: kb_config.ArmedPack) -> dict[int, list[dict]]:
@@ -566,6 +580,49 @@ def _evaluation_ticks(records: list[dict], armed: kb_config.ArmedPack) -> dict[i
         if _run_tick(record, armed) and record["detail"].get("reason") in _DECISIONS:
             out.setdefault(record["bar_ts"], []).append(record)
     return out
+
+
+def _own_ticks(
+    home: Path, records: list[dict], ticks: dict[int, list[dict]], armed: kb_config.ArmedPack
+) -> tuple[dict[int, list[dict]], set[int]]:
+    """``ticks`` less those verified evidence ties to another run, and the bars that cannot be told apart (ADR 1127).
+
+    A journal time is a whole second, and a strategy stopped and started again can share one, so a tick at or after
+    the arm can be an earlier run's. A tick whose evidence names another run or pack is left out. One no evidence
+    ties to this run stays, but its bar is unknown when it was journaled while another run may have been ticking:
+    in the arm's second, when an earlier run of this pack on this market can have ticked then, or up to the latest
+    tick evidence ties to another run (a clock set back). Ticks journaled alike share one record that names only
+    its last writer, so none of them is left out on its word.
+    """
+    listed = [tick for bar in ticks.values() for tick in bar]
+    keys = [paper_tick_evidence.key_of(tick) for tick in listed]
+    shared = {key for key, count in Counter(keys).items() if key is not None and count > 1}
+    own: dict[int, list[dict]] = {}
+    unproven: list[dict] = []
+    others: list[int] = []
+    for tick, key in zip(listed, keys):
+        found = paper_tick_evidence.owner(home, tick)
+        theirs = found is not None and found != (armed.pack_sha256, armed.arm_id) and found != (armed.pack_sha256, None)
+        if theirs:
+            others.append(tick["ts"])
+            if key not in shared:
+                continue
+        elif found is None or found[1] is None:
+            unproven.append(tick)
+        own.setdefault(tick["bar_ts"], []).append(tick)
+    latest = max(others, default=None)
+    if armed.arm_id not in (None, "1") or any(
+        _market_tick(record, armed) and record["ts"] < armed.armed_at_ts for record in records
+    ):
+        latest = armed.armed_at_ts if latest is None else max(latest, armed.armed_at_ts)
+    uncertain = {tick["bar_ts"] for tick in unproven if latest is not None and tick["ts"] <= latest}
+    return own, uncertain
+
+
+def _run_sha256(armed: kb_config.ArmedPack) -> str:
+    """Which run a paged answer reads: its market, armed pack, start second and number, as one digest."""
+    run = [armed.venue, armed.pair, armed.pack_sha256, armed.armed_at_ts, armed.arm_id]
+    return hashlib.sha256(json.dumps(run).encode("utf-8")).hexdigest()
 
 
 def _wallet_fills(home: Path, venue: str, pair: str) -> tuple[dict[str, dict], dict[str, dict]]:
@@ -1638,6 +1695,13 @@ def project_replay_compare(
     refusal = _pack_refusal(pack, armed)
     if refusal is not None:
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code=refusal)
+    # Every typed reason above reads the ticks since the arm. A schedule's receipts carry their own arm number.
+    ticks, uncertain = _own_ticks(home, records, ticks, armed)
+    if not ticks:
+        body["window"] = None
+        return _unavailable(body, CODE_NO_TICKS)
+    window = (_first_bar(armed, min(ticks), tf_ms), max(ticks))
+    body["window"] = {"from_bar_ms": window[0], "to_bar_ms": window[1], "paper_ticks": _tick_count(ticks)}
     rules = pack.get("risk", {}).get("protections")
     armed_rules = _ArmedRules(rules, protection_ref(armed, rules)) if rules else None
     if armed_rules is not None:
@@ -1727,7 +1791,8 @@ def project_replay_compare(
     refusals: list[list[dict]] = []
     missing: list[bool] = []
     for bar_ts in sorted(set(ticks) | inside):
-        paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if bar_ts in ticks else None
+        known = bar_ts in ticks and bar_ts not in uncertain
+        paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if known else None
         if paper is not None and paper.unreadable is None:
             supplement = paper_tick_evidence.read(home, ticks[bar_ts][0], armed.pack_sha256)
             paper.detail = {
@@ -1738,7 +1803,10 @@ def project_replay_compare(
                 **supplement,
             }
         replay = replayed.get(bar_ts) if bar_ts in inside else None
-        row = _shown(_classify(bar_ts, paper, replay, tf_ms=tf_ms))
+        if bar_ts in uncertain:
+            row = _row(bar_ts, CLASS_UNKNOWN, "run_identity_unknown", side=SIDE_PAPER, replay=replay)
+        else:
+            row = _shown(_classify(bar_ts, paper, replay, tf_ms=tf_ms))
         if page is not None and paper is not None:
             detail = paper.detail if paper.unreadable is None else {}
             gate = detail.get("reconcile_blocked")
@@ -1752,6 +1820,8 @@ def project_replay_compare(
         rows.append(row)
     _publish_rows(body, rows, page)
     if page is not None:
+        # A link or a later page checks that the run it was made for is still the one read.
+        body["comparison"]["run_sha256"] = _run_sha256(armed)
         # Only expose the rules and evidence for the listed bars. No
         # descriptions, operator notes, pack paths or raw journal payloads.
         body["comparison"]["rules"] = {

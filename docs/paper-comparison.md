@@ -68,6 +68,22 @@ arm, before the first tick, up to the last paper tick.
 recorded comparisons. It cannot establish equal market inputs,
 execution quality or performance.
 
+## Restarting the same paper strategy
+
+Each comparison page includes a `comparison.run_sha256` value. Later
+pages, the list of blocked entries and exits, and **Journal**, **Rule**,
+**Trigger** and **Fill** links check the run as well as the pack, data,
+bar and time. If an older page or link cannot be verified after
+restarting, close the panel and choose **Why different?** again.
+
+New paper ticks also write a small file under `evidence/paper-ticks-v2`
+that names the run's number. A tick whose file names another run or pack
+never supplies a signal or refusal here. A tick another run may have
+written shows **Unknown** without its paper decision when no file ties it
+to this run. This can happen in the second the run started. Check the
+journal before relying on that bar. Other recorded bars remain
+available. See [ADR 1127](adr/1127-paper-comparison-identity.md).
+
 ## Paper order references and reconciliation
 
 On new paper evaluations, a local file linked to the journal preserves
