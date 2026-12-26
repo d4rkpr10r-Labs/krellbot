@@ -8,10 +8,12 @@ import re
 import sqlite3
 from itertools import zip_longest
 
-from krellbot.predictions import tick_observations
+from krellbot.application.markets import _clean
 from krellbot.storage.read_only import read_sqlite_snapshot
 
 _DIMENSIONS = ("data", "timing", "gate", "fill", "cost", "settlement")
+# Evidence is a by-product of a check. Input it cannot hash leaves the check unmatched, never refused.
+_UNHASHABLE = (KeyError, TypeError, ValueError, AttributeError, RecursionError)
 
 
 def _digest(value):
@@ -21,34 +23,43 @@ def _digest(value):
 
 
 def observe_market(trace, market, native_ids):
-    fields = market.to_dict()
-    outcome = {
-        k: fields.pop(k) for k in ("result", "settled_ts_ms", "settlement_value", "lifecycle", "provider_status")
-    }
-    trace.update(
-        version=1,
-        provider=market.id.provider,
-        market_id=market.id.market_ticker,
-        event=market.event_ticker,
-        native_sha256=_digest(native_ids) if native_ids else None,
-        market_ms=fields.pop("observed_at_ms"),
-        market_sha256=_digest(fields),
-        outcome_sha256=_digest(outcome),
-        books=[],
-    )
+    try:
+        # Hash the fields as a recording stores them. Capture strips control characters from provider prose.
+        fields = _clean(market.to_dict())
+        outcome = {
+            k: fields.pop(k) for k in ("result", "settled_ts_ms", "settlement_value", "lifecycle", "provider_status")
+        }
+        trace.update(
+            version=1,
+            provider=market.id.provider,
+            market_id=market.id.market_ticker,
+            event=market.event_ticker,
+            native_sha256=_digest(native_ids) if native_ids else None,
+            market_ms=fields.pop("observed_at_ms"),
+            market_sha256=_digest(fields),
+            outcome_sha256=_digest(outcome),
+            books=[],
+        )
+    except _UNHASHABLE:
+        trace.clear()
 
 
 def observe_book(trace, raw, native_ids):
-    if trace["provider"] == "polymarket" and trace["native_sha256"] != _digest(native_ids):
-        trace["native_sha256"] = None
-    sides = ("yes_asks", "yes_bids", "no_asks", "no_bids")
-    # Hash only native data consumed by the paper engine. The Kalshi NO leg is derived.
-    levels = [
-        [(str(row["price"]), str(row["quantity"])) for row in raw[side]]
-        for side in sides
-        if side in raw and (trace["provider"] == "polymarket" or side.startswith("yes"))
-    ]
-    trace["books"].append({"at_ms": raw["observed_at_ms"], "sha256": _digest(levels)})
+    if "books" not in trace:
+        return
+    try:
+        if trace["provider"] == "polymarket" and trace["native_sha256"] != _digest(native_ids):
+            trace["native_sha256"] = None
+        sides = ("yes_asks", "yes_bids", "no_asks", "no_bids")
+        # Hash only native data consumed by the paper engine. The Kalshi NO leg is derived.
+        levels = [
+            [(str(row["price"]), str(row["quantity"])) for row in raw[side]]
+            for side in sides
+            if side in raw and (trace["provider"] == "polymarket" or side.startswith("yes"))
+        ]
+        trace["books"].append({"at_ms": raw["observed_at_ms"], "sha256": _digest(levels)})
+    except _UNHASHABLE:
+        trace.clear()
 
 
 def _summary(decision):
@@ -137,9 +148,17 @@ def _dimensions(decision):
     }
 
 
-def _paper(db, run_id, rid, raw):
+def _differs(key, left, right):
+    if key != "data":
+        return left != right
+    # Compare the market and the books both checks read, in order. A book only one side read differs in timing.
+    (market, books), (other, other_books) = left, right
+    return market != other or any(x != y for x, y in zip(books, other_books, strict=False))
+
+
+def _paper(raw):
     try:
-        decision = tick_observations.read(db, run_id, rid, raw)
+        decision = json.loads(raw)
         if _summary(decision) is None:
             return None
         _dimensions(decision)
@@ -156,7 +175,7 @@ def _read(home, run_id, limit):
         rows = db.execute(
             "SELECT request_id,decision FROM prediction_ticks WHERE run_id=? ORDER BY rowid LIMIT ?", (run_id, limit)
         )
-        return [(_paper(db, run_id, rid, raw), rid) for rid, raw in rows], count
+        return [(_paper(raw), rid) for rid, raw in rows], count
 
     try:
         return read_sqlite_snapshot(home / "ops.sqlite", select, missing=([], 0))
@@ -171,6 +190,7 @@ def compare(home, run_id, decisions):
     counts = dict.fromkeys((*_DIMENSIONS, "unmatched"), 0)
     counts["unmatched"] = n - len(rows)
     first = None
+    earliest = {}
     same = 0
     for index, (row, replay) in enumerate(zip_longest(rows, decisions)):
         paper, rid = row or (None, None)
@@ -178,7 +198,7 @@ def compare(home, run_id, decisions):
         categories = []
         if a and b:
             left, right = _dimensions(paper), _dimensions(replay)
-            categories.extend(k for k in _DIMENSIONS if left[k] != right[k])
+            categories.extend(k for k in _DIMENSIONS if _differs(k, left[k], right[k]))
         if (
             not a
             or not b
@@ -189,6 +209,7 @@ def compare(home, run_id, decisions):
         if categories:
             for category in categories:
                 counts[category] += 1
+                earliest.setdefault(category, index)
             if first is None:
                 first = {"index": index, "categories": categories, "paper": a, "replay": b}
         else:
@@ -202,4 +223,7 @@ def compare(home, run_id, decisions):
         "same": same,
         "counts": counts,
         "first_difference": first,
+        # A difference in one category can sit behind an earlier one in another, such as timing.
+        "first_divergence": {k: earliest.get(k) for k in _DIMENSIONS},
+        "first_unknown": earliest.get("unmatched"),
     }

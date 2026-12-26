@@ -1,7 +1,7 @@
 import { SpotRecorder } from "./SpotRecorder";
 import { useEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
-import { readJson } from "../markets/client";
+import { readJson, SessionEnded } from "../markets/client";
 
 type Level = [string, string];
 type Book = {
@@ -32,11 +32,17 @@ function levels(rows: Level[]) {
   );
 }
 
+// Codes only from the workstation. Each names what happened without provider text.
+const GAPS = new Map([
+  ["provider_unavailable", "Depth unavailable. The exchange did not send a book. Check the pair or try again later."],
+  ["invalid_book", "Depth unavailable. The exchange sent a book that failed the checks."],
+]);
+
 function Depth({ label, rows }: { label: string; rows: Level[] }) {
   return (
     <div>
       <strong>
-        {label} · {rows.length} levels
+        {label} · {rows.length} {rows.length === 1 ? "level" : "levels"}
       </strong>
       <ol>
         {rows.map(([price, size]) => (
@@ -72,15 +78,22 @@ function SpotBookPreview() {
     setError("");
   }
   async function read() {
+    // The button stays focusable while busy, so a repeated press must not send a second read.
+    if (busy) return;
     clear();
     setBusy(true);
     const controller = new AbortController();
     active.current = controller;
     const url = "/api/v1/paper/spot-book?" + new URLSearchParams({ venue, pair });
     try {
-      const row = await readJson<Book>(url, controller.signal);
+      const row = await readJson<Book & { gap?: string }>(url, controller.signal);
       if (controller.signal.aborted) return;
-      if (
+      const gap =
+        row.schema_version === "1" && row.status === "gap" && row.venue === venue && row.pair === pair
+          ? GAPS.get(String(row.gap))
+          : undefined;
+      if (gap !== undefined) setError(gap);
+      else if (
         row.schema_version !== "1" ||
         row.status !== "observed" ||
         row.venue !== venue ||
@@ -97,8 +110,13 @@ function SpotBookPreview() {
       ) {
         setError("Depth unavailable. The snapshot could not be verified.");
       } else setBook(row);
-    } catch {
-      if (!controller.signal.aborted) setError("Depth unavailable. Check the pair and reconnect if needed.");
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      setError(
+        failure instanceof SessionEnded
+          ? "This page's session has ended. Reload the page, log in again if asked, then read the book again."
+          : "Depth unavailable. Check the pair and reconnect if needed.",
+      );
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
@@ -114,8 +132,10 @@ function SpotBookPreview() {
           Spot venue
           <select
             value={venue}
-            disabled={busy}
+            aria-disabled={busy}
             onChange={(e) => {
+              // A select cannot be read-only, so a change during a read is refused here.
+              if (busy) return;
               clear();
               setVenue(e.target.value);
               setPair(e.target.value === "kraken" ? "XXBTZUSD" : "BTC-USD");
@@ -129,7 +149,7 @@ function SpotBookPreview() {
           Spot pair
           <input
             value={pair}
-            disabled={busy}
+            readOnly={busy}
             maxLength={25}
             onChange={(e) => {
               clear();
@@ -137,7 +157,13 @@ function SpotBookPreview() {
             }}
           />
         </label>
-        <button type="button" className="kbot-paper-runs__action" onClick={read} disabled={!pair || busy}>
+        <button
+          type="button"
+          className="kbot-paper-runs__action"
+          onClick={read}
+          disabled={!pair}
+          aria-disabled={busy}
+        >
           {busy ? "Reading…" : "Read public book"}
         </button>
       </div>
@@ -153,7 +179,7 @@ function SpotBookPreview() {
             {book.truncated ? "The response included more levels." : "All returned levels are shown."}{" "}
             Deeper liquidity is unknown.
           </p>
-          <div className="kbot-paper-runs__book">
+          <div className="kbot-paper-runs__book" role="region" aria-label="Order book levels" tabIndex={0}>
             <Depth label="Bids" rows={book.bids} />
             <Depth label="Asks" rows={book.asks} />
           </div>

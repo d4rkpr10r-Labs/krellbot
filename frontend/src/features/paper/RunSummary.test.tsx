@@ -1,13 +1,19 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import catalogue from "../../../../src/krellbot/packs/examples/catalogue.json";
 import crossover from "../../../../src/krellbot/packs/examples/starter-dual-ma-crossover.json";
 import reversion from "../../../../src/krellbot/packs/examples/starter-mean-reversion-band.json";
 import breakout from "../../../../src/krellbot/packs/examples/starter-range-breakout.json";
+import eventPack from "../../../../tests/fixtures/predictions/probability-edge-v2.json";
 import { FirstRunWizard, writeFirstRunWizardState } from "../onboarding/FirstRunWizard";
 import { ArmPredictionRun } from "../markets/PaperMarkets";
-import { EventSummary, SavedRunSummary, spotSummary } from "./RunSummary";
+import { EventSummary, SavedRunSummary, SpotSummary, spotSummary } from "./RunSummary";
 import type { OwnedRevisionBytes } from "../strategies/libraryClient";
+
+const here = dirname(fileURLToPath(import.meta.url));
 
 afterEach(() => {
   cleanup();
@@ -91,7 +97,59 @@ it("does not display unusable order increments or an invented loss limit", () =>
     risk={{ per_order_contracts: "0.015", per_run_capital: "5", per_market_capital: "6", max_loss: "" }} canArm />);
   const summary = screen.getByTestId("paper-run-summary");
   expect(summary.textContent).toContain("Order sizeUnknown");
-  expect(summary.textContent).toContain("Maximum lossUnknown");
+  expect(summary.textContent).toContain("Most you can loseUnknown");
+});
+
+// The two packs the prediction journey imports, built from the same fixture file.
+it.each([
+  { id: "kalshi-no-edge", probabilityYes: "0.5000", perOrderContracts: "5.00", capital: "10" },
+  { id: "kalshi-thin-book", probabilityYes: "0.9000", perOrderContracts: "12.00", capital: "20" },
+])("leaves each of the $id pack review's own facts named once beside the summary", async fixture => {
+  const market = "KXTEST-26DEC-T42";
+  const pack = structuredClone(eventPack);
+  Object.assign(pack, { id: fixture.id, market: { provider: "kalshi", market_id: market }, minimum_edge: "0.0100" });
+  Object.assign(pack.forecast, { probability_yes: fixture.probabilityYes, source: "Journey fixture estimate" });
+  Object.assign(pack.risk, { per_order_contracts: fixture.perOrderContracts, per_market_capital: fixture.capital,
+    per_run_capital: fixture.capital, max_loss: fixture.capital });
+  render(<ArmPredictionRun provider="kalshi" market={market} canArm onStarted={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Paper trade this market" }));
+  fireEvent.change(screen.getByLabelText("Strategy setup"), { target: { value: "pack" } });
+  const contents = JSON.stringify(pack);
+  const file = Object.assign(new File([contents], fixture.id + ".json"), { text: async () => contents });
+  fireEvent.change(screen.getByLabelText("Strategy pack JSON"), { target: { files: [file] } });
+  const heading = await screen.findByRole("heading", { name: fixture.id });
+  const review = [...document.querySelectorAll(".market-arm")].filter(card => card.contains(heading));
+  expect(review).toHaveLength(1);
+  expect(review[0]!.querySelector("[data-testid='paper-run-summary']")).not.toBeNull();
+  for (const [term, value] of [
+    ["YES probability", fixture.probabilityYes], ["Minimum edge", "0.0100"], ["Forecast source", "Journey fixture estimate"],
+    ["Contracts per order", fixture.perOrderContracts], ["Capital per market", fixture.capital],
+    ["Capital per run", fixture.capital], ["Maximum loss", fixture.capital],
+  ]) {
+    // Each term must name one fact, read from the definition that follows it.
+    const terms = [...review[0]!.querySelectorAll("dt")].filter(dt => new RegExp(`^${term}$`).test(dt.textContent ?? ""));
+    expect(terms.map(dt => dt.nextElementSibling?.textContent), term).toEqual([value]);
+  }
+});
+
+it("is never a section the shell would paint as a panel inside another panel", () => {
+  const shell = readFileSync(join(here, "../../styles/shell.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const panels = [...shell.matchAll(/([^{}]+)\{[^}]*\}/g)].map(rule => rule[1]!.split(",").map(s => s.trim()))
+    .filter(selectors => selectors.includes('.kbot-shell__main section[class^="kbot-"]')).flat();
+  expect(panels).toContain('.kbot-shell__main section[class*=" kbot-"]');
+  render(<main className="kbot-shell__main"><section className="kbot-feature__strategy-explanation-root">
+    <SpotSummary bytes={JSON.stringify(crossover)} />
+    <EventSummary provider="kalshi" market="KXTEST" probability="0.6" edge="0.01" canArm
+      risk={{ per_order_contracts: "1", per_market_capital: "5", per_run_capital: "5", max_loss: "5" }} />
+  </section></main>);
+  const summaries = screen.getAllByTestId("paper-run-summary");
+  expect(summaries).toHaveLength(2);
+  for (const summary of summaries) {
+    expect(summary.closest("[aria-label]")?.getAttribute("aria-label")).toBe("Before this paper run");
+    const painted = panels.flatMap(selector => [...document.querySelectorAll(selector)])
+      .filter(element => summary.contains(element));
+    expect(painted).toEqual([]);
+  }
 });
 
 it("requires a review of the validated pack when resuming an unsaved starter", async () => {

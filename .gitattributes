@@ -1,1 +1,12 @@
 docs/n1/PLAN.md -text
+uv.lock text eol=lf
+
+# This byte-for-byte reference is a hash input, even on CRLF workstations.
+/bench/baseline.json -text
+
+# The driver compares these observers byte-for-byte against disposable checkouts.
+/bench/__init__.py -text
+/bench/runner.py -text
+/bench/stages.py -text
+/bench/workstation.py -text
+/bench/evidence_output.py -text

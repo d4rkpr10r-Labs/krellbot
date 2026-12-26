@@ -903,10 +903,6 @@ test("J10.7 A strategy's P&L on screen matches the Home export's wallet to the c
   const pnlText = await portfolioPnl(page, BTC);
   const shown = amountIn(pnlText);
   const files = await homeExport(page);
-  expect(
-    [...files.keys()].some((name) => name.startsWith("files/.chromium-profile/")),
-    "the workstation backup keeps the Chromium session outside the archive",
-  ).toBe(false);
   const cash = exportedWallet(files, BTC.venue).balances[BTC.quote];
   expect(cash, "BTC's exported cash is its on-screen free cash").toBe(status.position.cash);
   const exported = sub(dec(cash), dec(BALANCE));

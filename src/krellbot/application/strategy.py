@@ -32,6 +32,16 @@ Storage layout:
     canonical JSON: the service returns the existing record so the
     ``revision_id`` is stable across repeated writes of identical
     bytes.
+  * A revision is read for use only while its file holds the bytes its
+    id names (``checked_revision``, ADR 0719): one read, hashed, and the
+    pack parsed from those bytes. A file changed or damaged since it was
+    saved is refused as ``revision_changed``; one that cannot be read is
+    ``revision_unreadable``, an ``OSError``. The store never rewrites a
+    revision file it finds (ADR 1305). Once that file is moved out,
+    saving exactly its rules again stores it as a new draft.
+  * A checked read takes only an id of 64 lowercase hex digits, as the
+    store names every revision: any other id is not found, and no file is
+    read for it.
 
 The service is the boundary. The versioned API route posts through
 it; the paper command service consults it when ``paper.arm`` is
@@ -54,7 +64,7 @@ from krellbot import paths as kb_paths
 from krellbot.domain.event_contract import strategy_owner
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack import pack_format
-from krellbot.pack.formats import EVENT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL
+from krellbot.pack.formats import EVENT_ARM_REFUSAL, JOINT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL
 from krellbot.pack.spot_plan import recurring_plan
 
 SCHEMA_VERSION = "1"
@@ -78,11 +88,19 @@ NOT_A_SAVED_REVISION = "not a saved revision"
 MAX_REVISION_BYTES = 1024 * 1024
 
 _HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
+# A saved time as ``_now_iso`` writes it: UTC, to the second.
+_SAVED_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 _IS_WINDOWS = sys.platform == "win32"
 
 
-def _read_regular_file(path: str | Path, max_bytes: int) -> bytes | None:
+def _is_revision_id(revision_id: object) -> bool:
+    """Whether ``revision_id`` is 64 lowercase hex digits, the only form of id the store names a revision by."""
+
+    return isinstance(revision_id, str) and _HEX_SHA256.fullmatch(revision_id) is not None
+
+
+def _read_regular_file(path: str | Path, max_bytes: int | None) -> bytes | None:
     """The bytes of ``path`` when it is a regular file of at most ``max_bytes``, else ``None``.
 
     Never waits on a named pipe, a device, a socket or a directory, and never
@@ -90,11 +108,16 @@ def _read_regular_file(path: str | Path, max_bytes: int) -> bytes | None:
     blocking where the platform allows it, and checked again on the open
     descriptor, which is the one read. At most one byte more than
     ``max_bytes`` is ever read, and a file that turns out larger is ``None``.
-    Symlinks are followed. An ``OSError``, closing the file included, is
-    ``None``; a path no file can have (an embedded NUL, an unencodable
-    character) raises ``ValueError``.
+    With ``max_bytes`` ``None`` the bound is the size the open descriptor
+    reports: a file of any size is read whole, and one that grows while it
+    is read is ``None``. Symlinks are followed. An ``OSError``, closing the
+    file included, is ``None``; a path no file can have (an embedded NUL, an
+    unencodable character) raises ``ValueError``.
     """
 
+    whole = max_bytes is None
+    if max_bytes is None:
+        max_bytes = sys.maxsize
     try:
         info = os.stat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
@@ -107,6 +130,8 @@ def _read_regular_file(path: str | Path, max_bytes: int) -> bytes | None:
         opened = os.fstat(fd)
         if not stat.S_ISREG(opened.st_mode) or opened.st_size > max_bytes:
             return None
+        if whole:
+            max_bytes = opened.st_size
         chunks: list[bytes] = []
         total = 0
         while total <= max_bytes:
@@ -158,6 +183,38 @@ def _revision_id(pack: dict) -> str:
     return hashlib.sha256(_canonical_bytes(pack)).hexdigest()
 
 
+def _checked(path: Path, revision_id: str) -> tuple[bytes, dict]:
+    """The bytes of a saved revision's file and the pack they hold, from one read, while they hash to ``revision_id``.
+
+    The store writes each revision once, as :func:`_canonical_bytes`, under
+    the sha256 of those bytes, so bytes that hash to the id are the bytes it
+    saved. Bytes that do not hash to the id, or do not hold a JSON object,
+    raise :class:`RevisionChanged`. The file is read whole however large it
+    is, as the store always read a revision: only a regular file, read once
+    by :func:`_read_regular_file` up to the size its open file reports. A
+    file that cannot be read so (not a regular file, locked, no permission,
+    gone, or grown while it was read) raises :class:`RevisionUnreadable`, an
+    ``OSError`` as an unreadable file always was here: nothing says it
+    changed.
+    """
+
+    if not _is_revision_id(revision_id):
+        # The store names every revision by its digest: any other id names none, and its path is not read.
+        raise RevisionNotFound(revision_id)
+    raw = _read_regular_file(path, None)
+    if raw is None:
+        raise RevisionUnreadable(revision_id)
+    if hashlib.sha256(raw).hexdigest() != revision_id:
+        raise RevisionChanged(revision_id)
+    try:
+        pack = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise RevisionChanged(revision_id) from None
+    if not isinstance(pack, dict):
+        raise RevisionChanged(revision_id)
+    return raw, pack
+
+
 def _now_iso(clock: Callable[[], float] | None = None) -> str:
     from datetime import datetime, timezone
 
@@ -170,6 +227,63 @@ def _now_iso(clock: Callable[[], float] | None = None) -> str:
 
 class RevisionNotFound(FileNotFoundError):
     """The revision id is not in the draft store."""
+
+
+REVISION_CHANGED = "revision_changed"
+REVISION_UNREADABLE = "revision_unreadable"
+# A paper run reads its strategy file again on each check, at most MAX_REVISION_BYTES of it, so a paper start
+# refuses a larger file (``run.arm_pack``, ADR 0625); the routes that start or apply a saved revision say so first.
+REVISION_TOO_LARGE_FOR_PAPER = "revision_too_large_for_paper"
+REVISION_TOO_LARGE_FOR_PAPER_MESSAGE = (
+    f"This saved revision's file is larger than {MAX_REVISION_BYTES // (1024 * 1024)} MiB, the most a paper run "
+    "reads on each check, so it can't run on paper. You can still open, validate and research it. To run it on "
+    "paper, save a smaller version of the strategy as a new revision and use that."
+)
+
+
+def revision_changed_message(revision_id: str) -> str:
+    """Why a revision whose file no longer holds the bytes its id names is refused, and how to save it again.
+
+    The store never rewrites a revision file it finds (ADR 1305), so the way
+    back is the joint save's: with the file moved out, a save of exactly its
+    rules stores it as a new draft (``create``, or ``edit`` from it).
+    """
+
+    return (
+        "This saved revision's file has changed since it was saved, so Krellbot won't use it. "
+        f"Move {revision_id}.json out of the drafts folder in the Krellbot home (keep it if you want to look at "
+        "it), then save it again as a new draft."
+    )
+
+
+def revision_unreadable_message(revision_id: str) -> str:
+    """Why a revision whose file is there but cannot be read is refused."""
+
+    return (
+        "Krellbot couldn't read this saved revision's file, so it wasn't used. The file may be open in another "
+        f"program, or it may not be a normal file. Check {revision_id}.json in the drafts folder in the Krellbot "
+        "home, then try again."
+    )
+
+
+class RevisionChanged(RevisionNotFound):
+    """The revision's file is not the bytes its id names: changed or damaged since it was saved.
+
+    A :class:`RevisionNotFound`, so every caller that refuses a missing
+    revision refuses this one too.
+    """
+
+    @property
+    def message(self) -> str:
+        return revision_changed_message(self.args[0])
+
+
+class RevisionUnreadable(OSError):
+    """The revision's file is there but cannot be read whole as a regular file (:func:`_checked`)."""
+
+    @property
+    def message(self) -> str:
+        return revision_unreadable_message(self.args[0])
 
 
 class DraftNotRunnable(ValueError):
@@ -321,6 +435,9 @@ class StrategyDraftService:
     def _read_pack(self, strategy_id: str, revision_id: str) -> dict:
         return json.loads(self._rev_path(strategy_id, revision_id).read_text(encoding="utf-8"))
 
+    def _checked_pack(self, strategy_id: str, revision_id: str) -> dict:
+        return _checked(self._rev_path(strategy_id, revision_id), revision_id)[1]
+
     # ---- create --------------------------------------------------------
 
     def create(self, pack: dict, *, origin: str = "workstation") -> dict:
@@ -331,14 +448,17 @@ class StrategyDraftService:
         ``runnable``, ``created_at``, ``errors``, ``outcome``, and
         ``pack``. ``outcome`` is the literal ``"created"`` for a fresh
         write and ``"existing"`` for a repeated POST of identical
-        canonical bytes.
+        canonical bytes. If that revision's file changed since it was
+        saved, it is refused as :class:`RevisionChanged` and nothing is
+        written; once the file is moved out, the same bytes are stored
+        again as a new draft.
         """
 
         _check_origin(origin)
         strategy_id = str(pack.get("id") or "")
         if not strategy_id:
             raise ValueError("pack must have a non-empty id")
-        if pack_format(pack) == "event_contract":
+        if pack_format(pack) in ("event_contract", "joint"):
             try:
                 strategy_owner(pack.get("id"))
             except ValueError:
@@ -381,19 +501,31 @@ class StrategyDraftService:
 
         Returns the stored summary plus an ``outcome`` literal:
 
-          * ``"unchanged"`` — canonical bytes equal the parent's.
-            Nothing on disk changes; the returned ``revision_id`` is
-            the parent's.
+          * ``"unchanged"`` — canonical bytes equal the parent's, so they
+            hash to the parent's id. Nothing on disk changes; the
+            returned ``revision_id`` is the parent's.
           * ``"existing"`` — canonical bytes equal a *different*
             revision already on disk. That revision is returned as
             stored; its meta (including ``parent_revision_id`` and
             ``state``) is not rewritten.
           * ``"created"`` — a new revision was written. Its meta
             ``parent_revision_id`` is the requested parent.
+
+        The parent's file is not read to decide: the same bytes are the
+        same id. So other rules save as a new revision even when the
+        parent's file has changed since it was saved. An unchanged or
+        existing revision whose file changed is refused as
+        :class:`RevisionChanged`, and nothing is written. When no file
+        holds the parent and ``pack`` is exactly its rules, nothing is
+        found to rewrite: they are stored again as :meth:`create` stores
+        them, as a new draft.
         """
 
         _check_origin(origin)
         if not self.exists(parent_revision_id):
+            if isinstance(pack, dict) and _revision_id(pack) == parent_revision_id:
+                # Its file was moved out, as a refusal of a changed file says: a save of its own rules writes it.
+                return self.create(pack, origin=origin)
             raise RevisionNotFound(parent_revision_id)
         strategy_id = self._strategy_for_revision(parent_revision_id)
         assert strategy_id is not None
@@ -406,12 +538,12 @@ class StrategyDraftService:
         rev_id = _revision_id(pack)
         self._ensure_strategy_dir(strategy_id)
         canonical = _canonical_bytes(pack)
-        parent_canonical = self.canonical_bytes(parent_revision_id)
 
-        # Branch 1 — unchanged save. Canonical bytes equal the parent.
-        # The on-disk meta + rev files for the parent must be
-        # byte-identical before and after; nothing is written.
-        if canonical == parent_canonical:
+        # Branch 1 — unchanged save. Canonical bytes equal the parent's,
+        # so their id is the parent's. The on-disk meta + rev files for
+        # the parent must be byte-identical before and after; nothing is
+        # written.
+        if rev_id == parent_revision_id:
             summary = self._summary(strategy_id, parent_revision_id)
             summary["outcome"] = "unchanged"
             return summary
@@ -462,10 +594,13 @@ class StrategyDraftService:
         strategy_id = self._strategy_for_revision(revision_id)
         assert strategy_id is not None
 
-        pack = self._read_pack(strategy_id, revision_id)
+        # Only bytes that still hash to the id are checked and approved.
+        pack = self._checked_pack(strategy_id, revision_id)
         kind = pack_format(pack)
         errors = kb_pack_lint.check_document(pack)
-        state = STATE_VALIDATED if not errors and kind in ("spot", "spot_plan", "event_contract") else STATE_DRAFT
+        state = (
+            STATE_VALIDATED if not errors and kind in ("spot", "spot_plan", "event_contract", "joint") else STATE_DRAFT
+        )
         runnable = (kind == "spot" or recurring_plan(pack)) and state == STATE_VALIDATED
 
         meta = self._read_meta(strategy_id, revision_id)
@@ -491,8 +626,10 @@ class StrategyDraftService:
         strategy_id = self._strategy_for_revision(revision_id)
         assert strategy_id is not None
         meta = self._read_meta(strategy_id, revision_id)
-        pack = self._read_pack(strategy_id, revision_id)
+        pack = self._checked_pack(strategy_id, revision_id)
         kind = pack_format(pack)
+        if kind == "joint":
+            raise DraftNotRunnable(revision_id, reason=JOINT_ARM_REFUSAL)
         if kind == "spot_plan" and not recurring_plan(pack):
             raise DraftNotRunnable(revision_id, reason=PLAN_ARM_REFUSAL)
         if kind not in {"spot", "spot_plan"}:
@@ -516,14 +653,27 @@ class StrategyDraftService:
             return False
         return True
 
-    def get(self, revision_id: str) -> dict | None:
-        """Return ``{meta, pack}`` for ``revision_id`` or ``None``."""
+    def get(self, revision_id: str, *, checked: bool = False) -> dict | None:
+        """Return ``{meta, pack}`` for ``revision_id`` or ``None``.
 
+        With ``checked`` the pack comes from one read of the revision's file
+        checked against its id (:func:`_checked`), and a file that changed
+        since it was saved raises :class:`RevisionChanged`: what shows a
+        revision reads it so. Without it the file is read as it is, as
+        before, for callers that check its digest themselves (grid, basket
+        and margin plans, joint replays) or read only its metadata.
+        """
+
+        if checked and not _is_revision_id(revision_id):
+            return None  # names no revision the store saved: no path is built from it
         if not self.exists(revision_id):
             return None
         strategy_id = self._strategy_for_revision(revision_id)
         assert strategy_id is not None
-        return self._summary(strategy_id, revision_id)
+        if checked:
+            return self._summary(strategy_id, revision_id)
+        meta = self._read_meta(strategy_id, revision_id)
+        return _summary_of(strategy_id, revision_id, meta, self._read_pack(strategy_id, revision_id))
 
     def strategy_id_of(self, revision_id: str) -> str | None:
         """The strategy id that stores ``revision_id``, or ``None`` when it is not stored."""
@@ -575,9 +725,77 @@ class StrategyDraftService:
         return snap.get("runnable") is True
 
     def canonical_bytes(self, revision_id: str) -> bytes:
-        """Return the on-disk canonical bytes of ``revision_id``."""
+        """Return the on-disk canonical bytes of ``revision_id``, as stored and unchecked.
+
+        A strategy export reads them so, and refuses bytes that no longer hash
+        to their id after its own checks. Anything that shows, runs or arms a
+        revision reads it with :meth:`checked_revision` instead.
+        """
 
         return self.revision_path(revision_id).read_bytes()
+
+    def checked_revision(self, revision_id: str) -> tuple[Path, bytes, dict]:
+        """``(path, raw, pack)`` of a saved revision, from one read of its file checked against its id.
+
+        This is the read that everything showing, researching or arming a
+        saved revision uses: ``get(..., checked=True)``, the summaries
+        ``create``, ``edit`` and ``validate`` return, ``pack_for_arm``,
+        ``mark_deployed`` and the editor's layout save make the same check
+        (:func:`_checked`). ``raw`` hashes to
+        ``revision_id`` and ``pack`` is parsed from those same bytes, so a file
+        replaced after the check never reaches the caller: a caller uses what
+        this returned, or reads again through it. Raises
+        :class:`RevisionNotFound` when the store holds no file for the id,
+        :class:`RevisionChanged` when the file is not the bytes the id names
+        and :class:`RevisionUnreadable` when it cannot be read (see
+        :func:`_checked`). The metadata beside it is not sealed and is not
+        read here.
+        """
+
+        if not _is_revision_id(revision_id):
+            raise RevisionNotFound(revision_id)  # names no revision the store saved: no path is built from it
+        path = self.revision_path(revision_id)
+        raw, pack = _checked(path, revision_id)
+        return path, raw, pack
+
+    def saved_revision(self, revision_id: str) -> tuple[dict, str | None] | None:
+        """The pack ``revision_id`` stores and when it was saved, while its stored bytes still hash to that id.
+
+        Read as :meth:`running_revision_id` reads a revision: only a regular
+        file of at most :data:`MAX_REVISION_BYTES`, never a named pipe, a
+        device or a directory, and never a larger file whole. A revision that
+        is not stored, a file changed since it was saved and bytes that are
+        not a JSON object are ``None``; an id that is not a lowercase sha256
+        is never looked up. The saved time is its meta's ``created_at``, as
+        ``_now_iso`` wrote it, read the same way; nothing seals the meta, so
+        it is ``None`` when the meta is gone, damaged or holds anything else.
+        Reads only. The reads block on the disk, so an ``async`` caller runs
+        this off its event loop.
+        """
+
+        if not isinstance(revision_id, str) or _HEX_SHA256.fullmatch(revision_id) is None:
+            return None
+        try:
+            path = self.revision_path(revision_id)
+            stored = _read_regular_file(path, MAX_REVISION_BYTES)
+        except OSError:
+            # RevisionNotFound is a FileNotFoundError; a draft store that cannot be listed is an OSError.
+            return None
+        if stored is None or hashlib.sha256(stored).hexdigest() != revision_id:
+            return None
+        try:
+            pack = json.loads(stored)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(pack, dict):
+            return None
+        raw = _read_regular_file(path.with_name(f"{revision_id}.meta.json"), MAX_REVISION_BYTES)
+        try:
+            meta = json.loads(raw) if raw is not None else None
+        except (ValueError, RecursionError):
+            meta = None
+        created = meta.get("created_at") if isinstance(meta, dict) else None
+        return pack, created if isinstance(created, str) and _SAVED_AT.fullmatch(created) else None
 
     def running_revision_id(self, pack_path: str | Path, pack_sha256: object) -> str | None:
         """The saved revision an armed record runs, by exact content, or ``None``.
@@ -632,6 +850,10 @@ class StrategyDraftService:
         (``pair`` from the first market) next to the meta fields and
         sort by ``created_at`` descending, revision id ascending as the
         deterministic tiebreak.
+
+        Rows are not checked against their ids, so a list never hashes every
+        revision; a row whose file changed since it was saved is refused when
+        it is opened, researched, exported or armed (:meth:`checked_revision`).
         """
 
         drafts = self._drafts_root()
@@ -699,16 +921,25 @@ class StrategyDraftService:
         return rows
 
     def pack_for_arm(self, revision_id: str) -> tuple[Path, dict]:
-        """Return ``(path, pack)`` the paper service should arm.
+        """Return ``(path, pack)`` for arming ``revision_id``: its draft file, and the pack read from it.
 
-        The path is the on-disk draft file. The paper service reads
-        it without mutating it. Raises ``DraftNotRunnable`` if the
-        revision is not validated.
+        Raises ``DraftNotRunnable`` if the revision is not validated or its
+        format cannot arm, and :class:`RevisionChanged` if its file is not
+        the bytes the id names. Only ``pack`` is checked, from one read
+        (:func:`_checked`): ``path`` read again can hold other bytes by then.
+        A caller that arms from it checks the bytes it reads against the id
+        (Apply revision, Krell, TradingView) or arms a copy of the bytes
+        :meth:`checked_revision` returned (the web paper start). The live
+        start still reads the file again unchecked (``PARKING.md``). An id
+        that is not a digest names no revision this store saved, so there is
+        nothing to check it against: it is read unchecked, as before.
         """
 
-        snap = self.get(revision_id)
+        snap = self.get(revision_id, checked=_is_revision_id(revision_id))
         if snap is None:
             raise RevisionNotFound(revision_id)
+        if snap["pack_format"] == "joint":
+            raise DraftNotRunnable(revision_id, reason=JOINT_ARM_REFUSAL)
         if snap["pack_format"] == "spot_plan" and not recurring_plan(snap["pack"]):
             raise DraftNotRunnable(revision_id, reason=PLAN_ARM_REFUSAL)
         if snap["pack_format"] == "event_contract":
@@ -716,6 +947,21 @@ class StrategyDraftService:
         if snap.get("runnable") is not True:
             raise DraftNotRunnable(revision_id, reason="state is not validated")
         return self.revision_path(revision_id), snap["pack"]
+
+    def too_large_for_paper(self, revision_id: str) -> bool:
+        """Whether ``revision_id`` would arm, but its file, holding its bytes, is larger than a paper run reads.
+
+        A paper run reads its file again on each check, at most
+        :data:`MAX_REVISION_BYTES` of it, so a paper start refuses a larger
+        one (``run.arm_pack``). ``False`` whenever :meth:`pack_for_arm`
+        refuses the revision: those refusals keep their own answers.
+        """
+
+        try:
+            self.pack_for_arm(revision_id)
+            return len(self.checked_revision(revision_id)[1]) > MAX_REVISION_BYTES
+        except (OSError, ValueError, RecursionError):
+            return False
 
     # ---- internal ------------------------------------------------------
 
@@ -728,7 +974,8 @@ class StrategyDraftService:
             raise RevisionNotFound(revision_id)
         strategy_id = self._strategy_for_revision(revision_id)
         assert strategy_id is not None
-        before = self.canonical_bytes(revision_id)
+        # Checked before the meta is written: no layout is saved on a revision whose file changed.
+        before = self.checked_revision(revision_id)[1]
         meta = self._read_meta(strategy_id, revision_id)
         meta["editor"] = editor
         self._write_meta(strategy_id, revision_id, meta)
@@ -738,22 +985,29 @@ class StrategyDraftService:
         return self._summary(strategy_id, revision_id)
 
     def _summary(self, strategy_id: str, revision_id: str) -> dict:
+        """The summary ``create``, ``edit``, ``validate`` and ``get(..., checked=True)`` return: its pack checked."""
+
         meta = self._read_meta(strategy_id, revision_id)
-        pack = self._read_pack(strategy_id, revision_id)
-        kind = pack_format(pack)
-        summary = {
-            "schema_version": SCHEMA_VERSION,
-            "pack_format": kind,
-            "strategy_id": str(meta.get("strategy_id", strategy_id)),
-            "revision_id": revision_id,
-            "parent_revision_id": meta.get("parent_revision_id"),
-            "state": str(meta.get("state", STATE_DRAFT)),
-            "runnable": (kind == "spot" or recurring_plan(pack)) and _as_runnable(meta.get("runnable")),
-            "created_at": str(meta.get("created_at", "")),
-            "errors": list(meta.get("errors") or []),
-            "origin": _meta_origin(meta),
-            "pack": pack,
-        }
-        if "editor" in meta:
-            summary["editor"] = meta["editor"]
-        return summary
+        return _summary_of(strategy_id, revision_id, meta, self._checked_pack(strategy_id, revision_id))
+
+
+def _summary_of(strategy_id: str, revision_id: str, meta: dict, pack: dict) -> dict:
+    """A revision's summary from its meta and its pack, as the draft routes answer it."""
+
+    kind = pack_format(pack)
+    summary = {
+        "schema_version": SCHEMA_VERSION,
+        "pack_format": kind,
+        "strategy_id": str(meta.get("strategy_id", strategy_id)),
+        "revision_id": revision_id,
+        "parent_revision_id": meta.get("parent_revision_id"),
+        "state": str(meta.get("state", STATE_DRAFT)),
+        "runnable": (kind == "spot" or recurring_plan(pack)) and _as_runnable(meta.get("runnable")),
+        "created_at": str(meta.get("created_at", "")),
+        "errors": list(meta.get("errors") or []),
+        "origin": _meta_origin(meta),
+        "pack": pack,
+    }
+    if "editor" in meta:
+        summary["editor"] = meta["editor"]
+    return summary

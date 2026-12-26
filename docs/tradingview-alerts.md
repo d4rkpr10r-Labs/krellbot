@@ -1,10 +1,13 @@
 # TradingView alerts for paper trading
 
+**Preview only** · Pasted alerts cannot place orders or start runs.
+
 Krellbot can validate and preview an alert supplied through an authenticated
 local workstation session. In Run, open the TradingView alert panel and paste
 the alert JSON. This preview leaves runs, orders, and local
 trading state untouched. A separate signed delivery can arm a validated
-paper revision when the operator enables it.
+paper revision, but only from a sender on this computer, which Krellbot
+does not include yet.
 
 ## Alert format
 
@@ -34,79 +37,107 @@ local network boundary stays in place.
 
 ## Arm a paper strategy from a signed entry alert
 
-Use a trusted local sender paired to an authenticated workstation session.
-TradingView's hosted service cannot deliver to localhost or authenticate this
-protocol by itself. Keep the listener private. Authenticate the source before
-passing any alert to the sender. A signature here proves only that the local
-sender signed the message.
+There is nothing to set up until a sender ships. This needs a sender on
+this computer, which Krellbot does not include yet, and turning on the
+settings below without one does nothing.
 
-Choose a validated, runnable spot draft with exactly one market. Set these
-environment variables for the workstation process, then restart it.
+A sender on this computer can turn a signed entry alert into a paper arm of
+one saved strategy revision. Hosted TradingView cannot reach this computer
+or sign alerts this way, so the sender must first check where each alert
+came from. A signature proves only that the sender holds the key.
 
-| Variable | Required value |
+Choose a validated, runnable spot revision with exactly one market. Set
+these environment variables for the workstation process, then restart it.
+
+| Variable | Value |
 | --- | --- |
-| `KRELLBOT_TRADINGVIEW_REVISION` | The saved revision's 64-character SHA-256 identifier |
-| `KRELLBOT_TRADINGVIEW_RULE` | The exact rule ID, for example `sui-start` |
-| `KRELLBOT_TRADINGVIEW_BALANCE` | Starting paper balance in quote units, such as `1000` |
-| `KRELLBOT_TRADINGVIEW_SECRET` | 32 random bytes encoded as 64 lowercase hex digits, shared only with the trusted local sender |
+| `KRELLBOT_TRADINGVIEW_REVISION` | The saved revision's 64-character id |
+| `KRELLBOT_TRADINGVIEW_RULE` | The rule ID the alerts carry, for example `sui-start` |
+| `KRELLBOT_TRADINGVIEW_BALANCE` | Starting paper cash in quote units, for example `1000` |
 
-Missing or invalid configuration disables delivery. To disable it, unset the
-variables and restart. To rotate, replace the secret at both ends and restart.
-Keep secrets out of packs, alerts, logs and URLs. Use a new key per workstation.
-Leave Tailscale Serve disabled for signed intake.
+Keep the signing key in this computer's own keychain (macOS Keychain,
+Windows Credential Manager or a Secret Service keyring on Linux), never in
+a file or variable. This makes a new random key and stores it without
+showing it:
 
-### Pair the included sender
-
-1. Start the workstation with the four variables above. In a second terminal
-   with the same configuration, run `krellbot tradingview-send`.
-2. In **Settings → Reconnect another browser → Show reconnect code**, copy
-   the private reconnect URL. Paste it directly into the sender's hidden
-   prompt. Never include the URL in an alert, shell argument or script.
-3. Wait for **Paired for paper only**. Paste an entry alert on one line or
-   connect a trusted JSON Lines source to standard input while retaining an
-   interactive terminal for pairing. Send only new events that occurred after
-   pairing. The sender strips the line ending, signs the original message and
-   reports the arm result. Stop with end of input.
-4. A refusal, freeze or uncertain response stops delivery. Check Paper
-   status and the journal, clear buffered messages and pair again. Never
-   replay an earlier trigger. The session stays in process memory only.
-
-The sender accepts only the workstation's exact loopback URL. It cannot
-listen for external webhooks. It signs trusted input, so restrict who can
-feed it messages and authenticate hosted alerts upstream.
-
-### Local sender protocol
-
-1. With an existing paired session, read `GET /api/v1/alerts/tradingview`.
-   Check the rule, revision, balance and freeze status against your local
-   policy. Bind each fresh event to that generation. Discard pending events on
-   a freeze. Never re-sign an older alert with a new generation.
-2. Use the exact UTF-8 JSON body from the preview format. Only `entry`
-   activates a run. For a Kraken SUIUSD revision use `KRAKEN:SUIUSD`.
-   The UTC trigger must be at most 60 seconds old. Future events, repeated
-   seconds and older events for a rule are refused, including after restart.
-3. Sign the raw bytes as follows. Keep the balance spelling as configured.
-
-```python
-import hmac
-
-prefix = f"tradingview.paper.v1\n{revision}\n{balance}\n{generation}\n".encode()
-signature = hmac.digest(bytes.fromhex(secret), prefix + body, "sha256").hex()
+```sh
+python -c "import keyring, secrets; keyring.set_password('krellbot:tradingview', 'signing-key', secrets.token_hex(32))"
 ```
 
-4. Send the exact bytes to `POST /api/v1/alerts/tradingview` with
-   `Content-Type: application/json`, `X-Krellbot-Signature`, the established
-   session cookie, loopback Origin and `X-Krellbot-CSRF`. The endpoint accepts
-   4 KiB and 12 authenticated attempts per rolling minute per process.
-   Proxied deliveries and query parameters are refused.
-5. On `armed`, check the new run and journal. The ordinary paper tick decides
-   whether to trade. No fill is implied. In case of a refused, interrupted or
-   uncertain delivery, check paper status before doing anything else.
-   The previously accepted trigger is consumed even if the arm was refused.
+On macOS, a key saved by a different program than the one running the
+workstation makes the keychain ask whether that program may read it. Until
+someone answers, the alert waits, other alert requests are refused as busy,
+and quitting Krellbot waits too.
 
-The local journal keeps the alert fingerprint, revision, trigger time and
-paper decision. A per-rule cursor in `journal/tradingview-v1` is written
-before arming. A pending cursor means the outcome needs reconciliation.
-Avoid deleting these records while a sender is enabled.
+Signed alerts stay off while a variable is missing or invalid, the key is
+missing or is not 64 lowercase hex digits, the keychain is another kind of
+store or cannot be read, or Tailscale Serve is on. A new key applies from
+the next alert. To turn alerts off, delete the key with
+`python -m keyring del krellbot:tradingview signing-key`. The journal keeps
+its records.
+
+### Sender protocol
+
+1. With an authenticated local session, read `GET /api/v1/alerts/tradingview`.
+   It returns the revision, rule, starting cash, entry-freeze `generation`,
+   whether entries are `frozen`, and this start's `instance`. Sign for that
+   instance and generation. Each start of the workstation picks a new random
+   instance, so a restart voids earlier signatures and another home that
+   shares the key never accepts them. Freezing new entries, and releasing the
+   freeze, changes the generation, which voids them too.
+2. Send the alert's exact UTF-8 JSON in the format above. Only `entry` arms a
+   run, and the rule must match. The ticker must name the revision's market
+   as Krellbot spells it, not as TradingView does: the venue in capitals and
+   the pair as the revision stores it, such as `KRAKEN:XXBTZUSD` or
+   `COINBASE:BTC-USD` rather than `KRAKEN:BTCUSD`. `occurred_at` must be at
+   most 60 seconds old and at most 30 seconds ahead of this computer's clock.
+   An alert at or before the newest handled alert for its rule is refused,
+   also after a restart.
+3. Sign the exact body bytes with the 32-byte key, spelling the starting cash
+   as configured:
+
+   ```python
+   prefix = f"tradingview.paper.v1\n{instance}\n{revision}\n{balance}\n{generation}\n".encode()
+   signature = hmac.digest(key, prefix + body, "sha256").hex()
+   ```
+
+4. `POST` the same bytes to `/api/v1/alerts/tradingview` with exactly
+   `Content-Type: application/json` (no `charset`), one
+   `X-Krellbot-Signature` header, the session cookie, a loopback `Origin`
+   and `X-Krellbot-CSRF`. Proxy headers and any query string are refused. A
+   request may carry up to 4 KiB. Each `POST` that passes the session and
+   loopback checks counts toward 12 per rolling minute per workstation
+   process, whatever its answer, and `429` says in `Retry-After` when to try
+   again. One alert request is handled at a time; another answers
+   `alert_busy` at once.
+5. `200` with code `armed` means the run is armed. The next paper tick
+   decides whether to buy. Any other answer has a `code` and a `message`: a
+   fixed sentence, or the paper service's own when it refuses the arm. These
+   answers are `no-store`. A refusal before the arm consumes nothing. Once the
+   arm has answered, armed or refused, the alert is spent. After an unclear
+   outcome, check Paper before sending anything else.
+
+Each arm's answer is journaled as a paper command by `tradingview`, with the
+alert's fingerprint and time, the revision and the generation, never the key
+or signature. `journal/tradingview-v1/` keeps the newest handled alert time
+for each rule, written as pending before each arm. A record left pending
+means Krellbot stopped during an arm, so check Paper. While a record cannot
+be read, alerts for its rule are refused. Delete it only after freezing new
+entries and releasing the freeze, which voids every earlier signature.
+
+## Remaining implementation
+
+1. A local sender that pairs with a workstation session and signs alerts.
+2. Add an explicit mapping from each alert
+   rule and TradingView ticker to a validated, paper-armed revision and
+   canonical market. Signed alerts use the single mapping above.
+3. Add a separate authenticated HTTPS relay that lets the workstation pull
+   deliveries. Preserve the loopback boundary. Limit delivery age, data
+   retention, payload size, and retries. Document how to rotate the relay
+   credential and verify source authentication.
+4. Carry accepted signals into the deterministic paper tick and journal path.
+   Reuse paper risk controls, kill/restore fences, and stale-metadata refusal.
+   Prove duplicate and out-of-order delivery handling across restarts with
+   fixtures. Keep live orders outside this integration.
 
 See [TradingView's webhook alert documentation](https://www.tradingview.com/support/solutions/43000529348-how-to-configure-webhook-alerts/).

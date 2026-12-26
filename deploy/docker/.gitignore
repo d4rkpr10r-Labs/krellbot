@@ -2,3 +2,5 @@
 .env
 secrets/
 !.env.example
+
+.env.pending.*
