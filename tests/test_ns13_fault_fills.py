@@ -80,6 +80,8 @@ class _FakeVenue:
     (coid never generated).
     """
 
+    mode = "paper"
+
     def __init__(
         self,
         *,

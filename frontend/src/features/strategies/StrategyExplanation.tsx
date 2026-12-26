@@ -1,3 +1,4 @@
+import { SpotContract } from "../paper/PaperContract";
 import { useId, useMemo, type JSX } from "react";
 import {
   CLOSED_BARS_NOTE,
@@ -10,6 +11,8 @@ import {
   type ExplainResult,
   type OperatorFiringNote,
 } from "./explainPack";
+import { forwardKind } from "../paper/forwardSummary";
+import { SpotSummary, spotSummary } from "../paper/RunSummary";
 import { StrategyExplanationCsvExport } from "./StrategyExplanationCsvExport";
 import "./StrategyExplanation.signal.css";
 
@@ -94,6 +97,10 @@ function TriggerKindList({
   );
 }
 
+// A grid or basket buys and sells at its own levels, targets and stops: the single-order limits do not apply.
+const PLAN_TERMS_NOTE =
+  "Entry and exit rules are checked only after a bar closes. Orders then follow the plan's own terms, as Before this paper run states.";
+
 /**
  * When the rules fire and what the format cannot do: a block of its own,
  * apart from the entry and exit sentences, which stay as they are.
@@ -102,10 +109,12 @@ function FiringBlock({
   notes,
   entry,
   exit,
+  planTerms,
 }: {
   notes: OperatorFiringNote[];
   entry: ConditionExplanation;
   exit: ConditionExplanation;
+  planTerms: boolean;
 }): JSX.Element {
   const headingId = useId();
   return (
@@ -135,7 +144,7 @@ function FiringBlock({
         className="kbot-feature__strategy-explanation-detail"
         data-testid="strategy-explanation-format-limits"
       >
-        {FORMAT_LIMITS_NOTE} {CLOSED_BARS_NOTE}
+        {planTerms ? PLAN_TERMS_NOTE : `${FORMAT_LIMITS_NOTE} ${CLOSED_BARS_NOTE}`}
       </p>
     </div>
   );
@@ -157,6 +166,11 @@ export function StrategyExplanation({
     () => explainPack(bytes, revisionId),
     [bytes, revisionId],
   );
+  // A forward grid or basket plan: its size and stop are the review's, never one order's.
+  const plan = useMemo(() => {
+    if (!explanation.parsed) return null;
+    return forwardKind(JSON.parse(bytes)) ? spotSummary(bytes) : null;
+  }, [bytes, explanation.parsed]);
 
   const savedLabel =
     explanation.savedStatus === "saved"
@@ -188,6 +202,7 @@ export function StrategyExplanation({
         </div>
       </header>
 
+      {explanation.parsed && <SpotSummary bytes={bytes} />}
       {!explanation.parsed ? (
         <p
           role="status"
@@ -265,6 +280,7 @@ export function StrategyExplanation({
             notes={explanation.firing ?? []}
             entry={explanation.entry}
             exit={explanation.exit}
+            planTerms={plan !== null}
           />
 
           <h4 className="kbot-feature__strategy-explanation-section">
@@ -287,22 +303,31 @@ export function StrategyExplanation({
             ))}
           </ul>
 
-          <h4 className="kbot-feature__strategy-explanation-section">
-            Allocation and protection
-          </h4>
-          <p
-            className="kbot-feature__strategy-explanation-detail"
-            data-testid="strategy-explanation-allocation"
-          >
-            {explanation.allocation.text}
-          </p>
-          <p
-            className="kbot-feature__strategy-explanation-detail"
-            data-testid="strategy-explanation-stop"
-          >
-            {explanation.stop.text}
-          </p>
-          {explanation.stop.semantics !== undefined &&
+          {plan ? null : explanation.markets.map((market, index) => market.venue && market.pair ? (
+            <SpotContract key={index} venue={market.venue} pair={market.pair} timeframe={explanation.timeframe.interval ?? ""} />
+          ) : null)}
+
+          {/* A grid or basket's size and stop are the review's own rows above: shown once. */}
+          {plan ? null : (
+            <>
+              <h4 className="kbot-feature__strategy-explanation-section">
+                Allocation and protection
+              </h4>
+              <p
+                className="kbot-feature__strategy-explanation-detail"
+                data-testid="strategy-explanation-allocation"
+              >
+                {explanation.allocation.text}
+              </p>
+              <p
+                className="kbot-feature__strategy-explanation-detail"
+                data-testid="strategy-explanation-stop"
+              >
+                {explanation.stop.text}
+              </p>
+            </>
+          )}
+          {!plan && explanation.stop.semantics !== undefined &&
           explanation.stop.semantics.length > 0 ? (
             <p
               className="kbot-feature__strategy-explanation-detail"
@@ -316,11 +341,12 @@ export function StrategyExplanation({
             className="kbot-feature__strategy-explanation-performance"
             data-testid="strategy-explanation-performance"
           >
-            Costs, research results and performance are not provided by this
-            revision and are not stated here.
+            {plan && plan.size !== "Unknown"
+              ? "Research results and performance are not provided by this revision and are not stated here."
+              : "Costs, research results and performance are not provided by this revision and are not stated here."}
           </p>
 
-          {explanation.hasUnknowns ? (
+          {explanation.hasUnknowns || plan?.size === "Unknown" ? (
             <p
               role="status"
               className="kbot-feature__strategy-explanation-unknowns"
