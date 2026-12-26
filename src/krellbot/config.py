@@ -75,6 +75,7 @@ import copy
 import errno
 import json
 import os
+import stat
 import threading
 import time
 from collections.abc import Iterator
@@ -383,7 +384,7 @@ def save_config(home: Path, config: Config) -> None:
         guard = _holding_entries(home)
     # Keep the entry lock outside the config lock, in the same order as resume.
     with guard, _save_lock(home):
-        current = _read_file(path)
+        current, on_disk = _read_file(path)
         # The unchanged-file fast path skips _apply_to. Check both snapshots
         # before allocating an arm ID, including a concurrent writer's additions.
         for record in config.armed:
@@ -415,7 +416,9 @@ def save_config(home: Path, config: Config) -> None:
                 exact = False
             if config.retiring is not None or numbered:
                 _transfer_paper_exits(home, payload, config.retiring, numbered)
-            _publish_config(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+            data = _encode_config(payload)
+            if changed or numbered or data != on_disk or not _private_paper_config(path, config, data):
+                _publish_config(path, data)
         except BaseException:
             for record in numbered:
                 record.arm_id = NEW_ARM_ID  # the numbers stay used: a gap, never a repeat
@@ -431,7 +434,7 @@ def save_paid_provenance(home: Path, arms: list[ArmedPack]) -> set[tuple[str, st
     saved: set[tuple[str, str]] = set()
     with _save_lock(home):
         path = config_path(home)
-        current = _read_file(path)
+        current, _ = _read_file(path)
         entries = current.get("armed") if current else None
         if not isinstance(entries, list):
             return saved
@@ -738,15 +741,46 @@ def _save_lock(home: Path) -> Iterator[None]:
         _SAVE_THREAD_LOCK.release()
 
 
-def _read_file(path: Path) -> dict | None:
-    """The file as it is now: {} without one, None when it cannot be read as a config."""
+def _read_file(path: Path) -> tuple[dict | None, bytes | None]:
+    """The locked file and its exact bytes. Missing is {}, unreadable is None."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        data = path.read_bytes()
+        raw = json.loads(data.decode("utf-8"))
     except FileNotFoundError:
-        return {}
+        return {}, None
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    return raw if isinstance(raw, dict) else None
+        return None, None
+    return (raw, data) if isinstance(raw, dict) else (None, None)
+
+
+def _encode_config(payload: dict) -> bytes:
+    return (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _private_paper_config(path: Path, config: Config, data: bytes) -> bool:
+    """Under the save lock, keep only a private file of fully recognized paper records."""
+    if config.loaded is None or config.live_first_armed or config.unread or not config.armed:
+        return False
+    if len(config.loaded.keys) != len(config.armed):
+        return False
+    records = []
+    for arm in config.armed:
+        if arm.mode != "paper" or arm.stored is None:
+            return False
+        records.append(arm.stored.read_as)
+    # Saving normally preserves unknown fields and coerced values. Only the
+    # typed records themselves must reproduce these bytes to avoid replacement.
+    if _encode_config({"armed": records, "live_first_armed": False}) != data:
+        return False
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return False
+    if os.name == "nt":
+        return not info.st_file_attributes & (stat.FILE_ATTRIBUTE_READONLY | stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return stat.S_IMODE(info.st_mode) == 0o600 and info.st_uid == os.geteuid()
 
 
 def _record_key(a: ArmedPack) -> tuple[str, str]:
