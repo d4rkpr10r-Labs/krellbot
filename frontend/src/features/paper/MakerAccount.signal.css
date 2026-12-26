@@ -1,0 +1,34 @@
+/* The maker account panel, inside its disclosure in Run: grouped by spacing and the shared fieldset hairline, never a
+   second box. Fields, targets, tables and the start's fieldset use the paper runs panel's rules (LastRunsPanel.signal.css). */
+.kbot-paper-runs .kbot-maker-account,
+.kbot-paper-runs .kbot-maker-account__results {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.kbot-paper-runs .kbot-maker-account {
+  padding-top: var(--space-2);
+}
+.kbot-paper-runs .kbot-maker-account__controls {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.kbot-paper-runs .kbot-maker-account__controls > label {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 100%;
+}
+.kbot-paper-runs .kbot-maker-account__state {
+  display: grid;
+  gap: var(--space-1);
+}
+/* Long amounts and spellings wrap rather than widen the page. */
+.kbot-paper-runs .kbot-maker-account p {
+  overflow-wrap: anywhere;
+}
+/* The status region stays mounted so a change of its text is announced. Empty, it leaves the grid and adds no gap. */
+.kbot-paper-runs .kbot-maker-account__controls > [role="status"]:empty {
+  position: absolute;
+}

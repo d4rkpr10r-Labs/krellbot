@@ -47,8 +47,21 @@ only a read: it never sends the step again for you. A refusal that means the acc
 for example after a step from another window, hides the old account until you read it again. So
 do `forward_replay_changed` and `forward_account_unreadable`, which every later step would get
 too. Paper risk names each account by its kind, its plan's id while it holds something, and the
-start of its revision. A [maker account](#maker-accounts) has no panel yet: its own commands
-start and step it, and paper risk names it by its kind and the start of its account id.
+start of its revision.
+
+A [maker account](#maker-accounts) has its own panel in **Run**, in the advanced view: open
+**Spot order books**, choose the venue and pair, open **Record watched pairs**, then **Maker
+account for** that venue and pair. It too reads nothing until you choose **Read account**. With
+no account, it asks for the start's settings: starting cash, units per quote, maximum units,
+lifetime and reprice threshold. A start needs a book recorded in the last 30 seconds, so watch the
+pair and choose **Record due books** just before.
+**Step on the newest book** reads the newest book recorded under the spelling the account started
+with, so record due books before each step. The panel shows the resting bid and offer, cash and
+units with what the quotes hold back, the last step's events and fills, and why a book could not
+bid or did not follow the last one. It says so when that spelling is not on the watch list. To
+close, type `CLOSE`: both quotes are cancelled, and each later step lists the bids it sold into.
+Its steps carry the receipt and an answer it cannot check offers only a read, as above. It shows
+the start of the account id, which paper risk names the account by, with its kind.
 
 ## Commands
 
@@ -379,7 +392,7 @@ a body that is not `application/json`, and 413 `maker_request_too_large` past 4,
 | 409 | `maker_close_requested` | A close was already requested |
 | 409 | `maker_account_closed` | The account is closed |
 | 409 | `maker_history_full` | The account has read 10,000 books |
-| 409 | `maker_fill_model_changed` | This version fills the account's quotes differently. While it holds units, a paper loss limit in its currency freezes new entries once its last book goes stale: step or close it with the version that opened it, or retire it as described in [Retiring an account by hand](#retiring-an-account-by-hand) |
+| 409 | `maker_fill_model_changed` | This version fills the account's quotes differently. While it holds units, a paper loss limit in its currency freezes new entries once its last book goes stale: step or close it with the version that opened it, or retire it as described in [Retiring an account by hand](#retiring-an-account-by-hand). Even once it is closed, its file makes the freeze summary unavailable while entries are frozen, until you retire it |
 | 409 | `maker_busy` | Another entry change holds the freeze lock, or on Windows a reader holds the file open or the file is read-only; retry after a second |
 | 500 | `maker_account_unreadable` | The account file fails its checks |
 | 500 | `maker_account_unwritable` | The account could not be saved |
