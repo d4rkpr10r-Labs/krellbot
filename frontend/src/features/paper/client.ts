@@ -17,7 +17,8 @@ export type PaperStatus = {
   armed_count?: number;
   /**
    * The paper arm's number, from the `X-Krellbot-Paper-Arm` response header:
-   * it keeps the Close receipt with its arm. Display only, never a command input.
+   * it keeps the Close receipt with its arm, and Close sends it back so the
+   * backend never closes another run than the one shown.
    */
   paperArmId?: string;
 };

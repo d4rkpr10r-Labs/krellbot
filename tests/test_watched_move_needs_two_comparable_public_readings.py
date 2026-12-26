@@ -78,9 +78,12 @@ def test_a_capture_after_a_missed_interval_or_of_fixture_data_records_nothing(tm
     books.ms += 2 * INTERVAL_MS
     books.move("kalshi")
     assert capture(tmp_path, books, "kalshi")[0]["gaps"] == 1
-    books.ms += INTERVAL_MS
-    books.kalshi_book = kalshi_book("0.4000", "0.5000")
-    assert capture(tmp_path, books, "kalshi", source="Fixture")[0]["captured"] == 1
+    # Then two captures of fixture data in a row, one interval apart, ten points apart: comparable but not public.
+    for book in (kalshi_book("0.4000", "0.5000"), kalshi_book("0.3000", "0.6000")):
+        books.ms += INTERVAL_MS
+        books.kalshi_book = book
+        report, recorded = capture(tmp_path, books, "kalshi", source="Fixture")
+        assert report["captured"] == 1 and recorded == 0
     assert moves(tmp_path, books) == []
 
 

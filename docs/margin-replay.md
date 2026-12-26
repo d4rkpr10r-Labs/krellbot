@@ -11,7 +11,9 @@ Start from a copy of a single-market pack. Change `schema_version` to
 `1.1`. Keep your timeframe, indicators, entry and exit: the entry rule
 opens the position on its side, long or short, and the exit rule closes
 it. Use the account cap and a percentage stop as the only risk rules.
-Remove `mode` and add the execution object.
+Remove `mode` and add the execution object. **Strategies → Plan examples**
+also opens a borrowed short and a long and a short perpetual as drafts
+([plan examples](trading-modes.md#start-from-a-plan-example)).
 
 ```json
 "markets": [{"venue": "binance", "pair": "BTCUSDT"}],

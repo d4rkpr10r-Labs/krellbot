@@ -756,3 +756,112 @@ def test_a_deeply_nested_file_among_the_moves_stops_no_alert_read_or_delivery(tm
     assert full_pass(tmp_path, now) == 0
     assert [row["kind"] for row in operations(api(tmp_path))["alerts"]] == [WATCH]
     assert sent(discord) == [{"content": LABEL}]
+
+
+def test_a_later_move_of_a_market_reaches_a_destination_its_first_move_reached(tmp_path, books, discord):
+    subscribe(tmp_path)
+    scheduler, _ = moved(tmp_path, books)
+    settle()
+    assert sent(discord) == [{"content": LABEL}]
+    books.ms += INTERVAL_MS
+    books.kalshi_book = copy.deepcopy(KALSHI_BOOK)  # Back up ten points: a move of its own.
+    report = scheduler.step()
+    assert report["capture"]["captured"] == 1 and "capture_error" not in report, report
+    settle()
+    assert full_pass(tmp_path, books.ms // 1000) == 0
+    assert sent(discord) == [{"content": LABEL}] * 2
+
+
+def test_a_move_whose_note_of_destinations_cannot_be_read_is_held_back(tmp_path, books, discord):
+    subscribe(tmp_path)
+    # A tick's or the workstation's list, read before the move.
+    earlier = alerts.collect(tmp_path, now=books.ms // 1000)
+    moved(tmp_path, books)
+    settle()
+    assert sent(discord) == [{"content": LABEL}]
+    (note,) = notes(tmp_path).glob("*.sends")
+    note.write_bytes(b"[")
+    now = books.ms // 1000
+    _list_read_before_the_move(tmp_path, now, earlier)
+    assert occurrences(tmp_path) == {}  # The record of the send has ended. Only the note knew of it.
+    assert full_pass(tmp_path, now) == 0
+    assert notifications.notify_watch_activity(tmp_path, now=now) == 0
+    assert sent(discord) == [{"content": LABEL}]
+
+
+def test_a_move_whose_watch_is_removed_while_one_destination_is_contacted_goes_to_no_later_one(
+    tmp_path, books, monkeypatch
+):
+    hosts = discord_and_slack(monkeypatch)
+    removed = []
+
+    def remove(*args, **kwargs):
+        removed.append(change_watchlist(tmp_path, {"action": "remove", "provider": "kalshi", "market_id": KALSHI_ID}))
+
+    hosts["discord.com"].request.side_effect = remove
+    revision = notifications.get_settings(tmp_path)["chat_revision"]
+    chosen = {"discord": [WATCH], "slack": [WATCH]}
+    notifications.update_settings(tmp_path, {"chat_revision": revision, "chat_events": chosen})
+    moved(tmp_path, books)
+    settle()
+    assert len(removed) == 1 and not removed[0]["items"]
+    assert full_pass(tmp_path, books.ms // 1000) == 0
+    assert [host.request.call_count for host in hosts.values()] == [1, 0]
+    assert list(notes(tmp_path).iterdir()) == []
+
+
+def test_a_move_recorded_while_a_delivery_is_under_way_goes_out_once_that_delivery_ends(tmp_path, books, discord):
+    started, release = threading.Event(), threading.Event()
+
+    def held_once(*args, **kwargs):
+        if not started.is_set():
+            started.set()
+            assert release.wait(30)
+
+    discord.request.side_effect = held_once
+    subscribe(tmp_path)
+    save(tmp_path, "kalshi")
+    save(tmp_path, "polymarket")
+    scheduler = worker(tmp_path, books)
+    assert scheduler.step()["capture"]["captured"] == 2
+    settle()
+    books.ms += INTERVAL_MS
+    books.move("kalshi")
+    assert scheduler.step()["capture"]["captured"] == 2
+    assert started.wait(30)  # The Kalshi move's send is under way, on the scheduler's delivery thread.
+    try:
+        # That delivery read its moves before this pass records the Polymarket one.
+        books.ms += INTERVAL_MS
+        books.move("polymarket")
+        report = scheduler.step()
+        assert report["capture"]["captured"] == 2 and "capture_error" not in report, report
+        moves = alerts.collect(tmp_path, now=books.ms // 1000)
+        assert sorted(row.venue for row in moves) == ["kalshi", "polymarket"]
+        assert sent(discord) == [{"content": LABEL}]  # Still the Kalshi send, under way.
+    finally:
+        release.set()
+    settle()
+    assert sent(discord) == [{"content": LABEL}] * 2
+    assert full_pass(tmp_path, books.ms // 1000) == 0
+    assert sent(discord) == [{"content": LABEL}] * 2
+
+
+def test_after_a_send_a_rebuilt_delivery_record_shows_no_destination_the_move_reached_as_waiting(
+    tmp_path, books, discord, monkeypatch
+):
+    desktop = desktop_on(tmp_path, monkeypatch)
+    subscribe(tmp_path)
+    # A tick's or the workstation's list, read before the move.
+    earlier = alerts.collect(tmp_path, now=books.ms // 1000)
+    moved(tmp_path, books)
+    settle()
+    now = books.ms // 1000
+    assert full_pass(tmp_path, now) == 1  # Desktop. The scheduler sent chat.
+    _list_read_before_the_move(tmp_path, now, earlier)
+    assert occurrences(tmp_path) == {}
+    # The scheduler's next delivery rebuilds the record for chat alone. Then a tick's or the workstation's pass.
+    assert notifications.notify_watch_activity(tmp_path, now=now) == 0
+    assert full_pass(tmp_path, now) == 0
+    status = notifications.delivery_status(tmp_path)
+    assert status["channels"]["desktop"]["pending"] == 0 and status["chat_channels"]["discord"]["pending"] == 0
+    assert sent(discord) == [{"content": LABEL}] and len(desktop) == 1

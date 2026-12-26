@@ -90,7 +90,9 @@ not checked. See [ADR 0719](adr/0719-draft-identity-on-use.md).
 ## Spot execution plans (1.1)
 
 In **Strategies → Technical JSON**, start with a v1 document, change
-`schema_version` to `1.1` and add this top-level `execution` object.
+`schema_version` to `1.1` and add this top-level `execution` object. Or open a
+complete plan from **Strategies → Plan examples**
+([trading modes](trading-modes.md#start-from-a-plan-example)).
 
 ```json
 {

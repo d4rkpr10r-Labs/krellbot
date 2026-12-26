@@ -294,6 +294,7 @@ refuses a live run before it reads a key or contacts the exchange.
 | Save a key in the Exchange step | `api.kraken.com`, `api.coinbase.com` | A request signed with the key you typed, asking what the key may do. The key is stored only if it can trade and cannot withdraw. |
 | Live preflight | `api.kraken.com`, `api.coinbase.com` | A request signed with the key Krellbot reads for that exchange (see [SECURITY.md](../SECURITY.md#where-a-key-is-read-from)), asking what the key may do, then, if it can trade and cannot withdraw, the account's balances, open orders and recent trades. For a selected revision it can also POST a signed check of the proposed buy and stop to Kraken (`AddOrder` with `validate=true`) or a signed preview of the initial buy to Coinbase. Neither places an order. |
 | Markets | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com` | Requests for public market lists, prices, order books and history, and the reads a prediction paper run makes when you check it there. No key, no account, and no redirect is followed. Only production data is read: no demo host is contacted. |
+| Markets → watchlist → Start continuous capture | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com` | While the page stays open and until you stop it, one pass at a time, the next a second after the last one ends: for each provider, the details and, while it trades, the fee terms and order book of one due market on your watchlist. No key, no account, and no redirect is followed. No more than 10 requests to each provider start in any one second. It checks no paper run and reads no spot book. |
 | Refresh a tracked Polymarket wallet | `data-api.polymarket.com` | A request for recent public trades sends the wallet address you chose, the page size and `takerOnly=false`. No private key or login is sent. |
 | Keep the workstation open: it reads its alert list every few seconds | the SMTP server you set, `api.telegram.org`, `discord.com`, `hooks.slack.com` | For each new alert: an email, only once you turn email alerts on, and the event's label with a prompt to check Operations to each Telegram, Discord or Slack destination you enabled for that event. See [Operations chat alerts](#operations-chat-alerts). |
 | Add a license key, open the pack catalogue, check out a pack or ask for a refund | `krellbot.dev` | Your license key when you add it, and the checkout and refund requests for a pack. Opening the catalogue sends no key. Never an exchange key. |
@@ -339,7 +340,7 @@ before it reads a key.
 | `krellbot run <pack>` for a catalogue pack, when `~/.krellbot/state.json` still holds a Kraken key | `demo-futures.kraken.com` | One public `GET /derivatives/api/v3/tickers`, with no key. No order is sent and no redirect is followed. |
 | `krellbot community install <id>` | `raw.githubusercontent.com` | As for community packs above. `krellbot community list` reads only this computer. |
 | `krellbot mcp`, when a local MCP client calls Krell's tools | `api.hollaex.com`, `api.hyperliquid.xyz`, every candles host in the first table, `external-api.kalshi.com`, `gamma-api.polymarket.com` | The same requests as `load_candles`, `prediction_markets` and `prediction_market` in the workstation, with no card to confirm from Krellbot: the MCP client decides whether to ask you first. No key, no account. The Kalshi and Polymarket requests follow no redirect. |
-| `python -m krellbot.application.observation_scheduler`, the observation scheduler (nothing in the workstation starts it) | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com`, `api.telegram.org`, `discord.com`, `hooks.slack.com`, and only with a spot budget above 0, `api.exchange.coinbase.com`, `api.kraken.com` | On every pass, one second apart until you stop it (a single pass with `--once`): the public reads that check up to two of your due prediction paper runs for each provider, and, for each provider, the details and, while it trades, the fee terms and order book of one due market on your watchlist. No key, no account, and no redirect is followed. No more than 10 requests to each provider start in any one second, unless you change `--kalshi-reads` or `--polymarket-reads`. With `--spot-budget N` (0 to 10, default 0, which reads no spot book), each exchange also gets its own passes, one second apart, each reading up to N due order books from the spot pairs you watch, at least a second apart: the market and book depth or level, with no account credentials and no redirect. After a pass records a watchlist move, on a thread of its own: the event's label with a prompt to check Operations to each Telegram, Discord or Slack destination you enabled for that event and set in the scheduler's environment. See [Operations chat alerts](#operations-chat-alerts). |
+| `python -m krellbot.application.observation_scheduler`, the observation scheduler in a terminal (Markets' continuous capture runs its captures from the workstation: see the table above) | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com`, `api.telegram.org`, `discord.com`, `hooks.slack.com`, and only with a spot budget above 0, `api.exchange.coinbase.com`, `api.kraken.com` | On every pass, one second apart until you stop it (a single pass with `--once`): the public reads that check up to two of your due prediction paper runs for each provider, and, for each provider, the details and, while it trades, the fee terms and order book of one due market on your watchlist. No key, no account, and no redirect is followed. No more than 10 requests to each provider start in any one second, unless you change `--kalshi-reads` or `--polymarket-reads`. With `--spot-budget N` (0 to 10, default 0, which reads no spot book), each exchange also gets its own passes, one second apart, each reading up to N due order books from the spot pairs you watch, at least a second apart: the market and book depth or level, with no account credentials and no redirect. After a pass records a watchlist move, on a thread of its own: the event's label with a prompt to check Operations to each Telegram, Discord or Slack destination you enabled for that event and set in the scheduler's environment. See [Operations chat alerts](#operations-chat-alerts). |
 
 ### Hosts you choose
 
@@ -413,7 +414,10 @@ saved the market. A first capture after you save it, a missed interval, a
 failed read and a closed or settled market compare nothing. As in Discovery, a
 market that a sealed forecast split withholds records no move until the split
 is revealed, and no market records one while the split cannot be read. See
-[ADR 0829](adr/0829-replay-withheld-markets.md).
+[ADR 0829](adr/0829-replay-withheld-markets.md). A capture writes its move
+under the watchlist's lock, so saving or removing a market at that instant
+answers 409 `watchlist_busy` ("Watchlist busy."), and the watchlist shows
+"Watchlist unavailable. Reopen it to check what was saved." Try again.
 
 A move is delivered like any other alert: to desktop and email when you turn
 them on, and to each chat destination that chose the event. A desktop
@@ -431,16 +435,18 @@ does a failed chat send from a process that does not have that destination
 set, which contacts no host.
 
 Krellbot checks the move again before each send. It is not sent once you
-acknowledge it, while the file of acknowledgements or the move's note cannot
-be read, once a later move of the same market replaces it, or once you remove
-the market from the watchlist, which also removes the move and its notes. A
-removal or an acknowledgement in the instant before a send starts does not
-stop that send. While a sealed forecast split withholds the market, or an
-event the move's readings named, Operations lists no move for it and nothing
-sends it, even one recorded before the split was sealed. While the split
-cannot be read, no move is listed or sent. Once the split is revealed, a move
-still within its 24 hours is listed again and sent to each destination that
-does not have it.
+acknowledge it, while the file of acknowledgements or the note of destinations
+beside the move cannot be read, once a later move of the same market replaces
+it, or once you remove the market from the watchlist, which also removes the
+move and its notes. A removal or an acknowledgement in the instant before a
+send starts does not stop that send. While a sealed forecast split withholds
+the market, or an event the move's readings named, Operations lists no move
+for it and nothing sends it, even one recorded before the split was sealed.
+Those events are read from a second note, written with the move, which matters
+only while a split is sealed: then a move whose note of events is missing or
+cannot be read is held back too. While the split cannot be read, no move is
+listed or sent. Once the split is revealed, a move still within its 24 hours
+is listed again and sent to each destination that does not have it.
 
 The observation scheduler sends the moves its passes record on a thread of its
 own, to the chat destinations set in its environment, so a slow or failing
