@@ -1,0 +1,1307 @@
+{
+  "frozen": {
+    "body": {
+      "result": {
+        "cash": "448.36267718400",
+        "decisions": [
+          {
+            "bar": 1,
+            "cash": "1000",
+            "equity": "1000",
+            "first_fill": 0,
+            "max_drift_pct": "80.0",
+            "open_drift_pct": null,
+            "reason": "warmup",
+            "signal": "warmup"
+          },
+          {
+            "bar": 2,
+            "cash": "199.36204153680",
+            "equity": "996.81020733680",
+            "first_fill": 0,
+            "max_drift_pct": "0.000000006966220799998065062510592537448237057816798377674800",
+            "open_drift_pct": "80.0",
+            "reason": "rebalance",
+            "signal": "entry"
+          },
+          {
+            "bar": 3,
+            "cash": "199.36204153680",
+            "equity": "996.81020733680",
+            "first_fill": 2,
+            "max_drift_pct": "0.000000006966220799998065062510592537448237057816798377674800",
+            "open_drift_pct": "0.000000006966220799998065062510592537448237057816798377674800",
+            "reason": "within_band",
+            "signal": "entry"
+          },
+          {
+            "bar": 4,
+            "cash": "448.36267718400",
+            "equity": "1494.21530838400",
+            "first_fill": 2,
+            "max_drift_pct": "10.0065642928599144772928486426131207332247205423769539588516",
+            "open_drift_pct": "16.6666666605672106663893356253330969345063453047136440293300",
+            "reason": "frozen",
+            "signal": "entry"
+          }
+        ],
+        "equity": "1494.21530838400",
+        "fills": [
+          {
+            "bar": 2,
+            "cash": "499.60127598560",
+            "fee": "1.99362041440",
+            "price": "10",
+            "qty": "49.84051036",
+            "reason": "rebalance",
+            "side": "buy",
+            "symbol": "BTC"
+          },
+          {
+            "bar": 2,
+            "cash": "199.36204153680",
+            "fee": "1.19617224880",
+            "price": "5",
+            "qty": "59.80861244",
+            "reason": "rebalance",
+            "side": "buy",
+            "symbol": "ETH"
+          },
+          {
+            "bar": 4,
+            "cash": "448.36267718400",
+            "fee": "1.00000255280",
+            "price": "20",
+            "qty": "12.50003191",
+            "reason": "rebalance",
+            "side": "sell",
+            "symbol": "BTC"
+          }
+        ],
+        "mode": "paper_replay",
+        "model": {
+          "assumptions": "Signals from the signal market's closed bar act at the next open of every market. Each bar runs in time order, its open first. At the open, a holding that opens at or below its stop sells at the open, and a pack exit sells every other holding. When neither happens and drift at the open exceeds the band, an entry signal rebalances: it sells excess before it buys shortfalls, and a frozen bar refuses its purchases. During the bar, a holding whose low reaches its stop sells at the stop, also on the bar that bought it. Each purchase sets a stop the pack's percentage below its own fill price, rounded down to 12 decimals. A later purchase can raise the asset's stop but never lowers it, and selling the whole holding clears it. A stopped asset can be bought again from the next bar. Each fill pays the recording's fee. Size is unknown.",
+          "id": "basket_next_open",
+          "resolution": "bar",
+          "size": "unknown",
+          "timeframe": "1h",
+          "version": 1
+        },
+        "quote": "USD",
+        "sha256": {
+          "cash": "0b8df1cfd438c9676be1b5f3b9a2a34eaeb36b36d596eed5384088e090322ec7",
+          "decisions": "c23fb84b70079b5d94ea19398ad65ad1f035f2ba72f0eca457810c705246b021",
+          "pack": "64d85fdd7492c9857fd8ee055d4d6dd53958594f9de8d0d26946c7efaafa8d6e",
+          "recording": "8f564b1c93c38918fe80cbc42a2c9d2ea149bc325a5e02709829525acddd6732"
+        },
+        "starting_cash": "1000",
+        "version": 1,
+        "weights": [
+          {
+            "quantity": "37.34047845",
+            "stop": "8.0",
+            "symbol": "BTC",
+            "target_pct": "50",
+            "weight_pct": "49.9800507202457736588960330173407133380413514530746067299823"
+          },
+          {
+            "quantity": "59.80861244",
+            "stop": "4.0",
+            "symbol": "ETH",
+            "target_pct": "30",
+            "weight_pct": "20.0133849868943118638111183400461659287339280045484393111661"
+          },
+          {
+            "quantity": "448.36267718400",
+            "stop": null,
+            "symbol": "USD",
+            "target_pct": "20",
+            "weight_pct": "30.0065642928599144772928486426131207332247205423769539588516"
+          }
+        ],
+        "within_tolerance": false
+      },
+      "revision_id": "64d85fdd7492c9857fd8ee055d4d6dd53958594f9de8d0d26946c7efaafa8d6e"
+    },
+    "plan": {
+      "author": "krellbot tests",
+      "entry": [
+        "close",
+        ">",
+        1
+      ],
+      "execution": {
+        "basket": {
+          "model": "basket_next_open",
+          "signal_pair": "BTCUSD"
+        },
+        "entries": [
+          {
+            "order_type": "market",
+            "time_in_force": "ioc",
+            "weight_bps": 10000
+          }
+        ]
+      },
+      "exit": [
+        "sma2",
+        "<",
+        1
+      ],
+      "id": "mode-rebalance",
+      "indicators": {
+        "sma2": {
+          "fn": "sma",
+          "len": 2,
+          "src": "close"
+        }
+      },
+      "label": "Shared basket",
+      "markets": [
+        {
+          "pair": "BTCUSD",
+          "venue": "kraken"
+        },
+        {
+          "pair": "ETHUSD",
+          "venue": "kraken"
+        }
+      ],
+      "mode": {
+        "kind": "rebalance",
+        "targets": [
+          {
+            "symbol": "BTC",
+            "weight_pct": 50
+          },
+          {
+            "symbol": "ETH",
+            "weight_pct": 30
+          },
+          {
+            "symbol": "USD",
+            "weight_pct": 20
+          }
+        ],
+        "threshold_pct": 0.05
+      },
+      "origin": "Test fixture.",
+      "risk": {
+        "max_account_pct": 80,
+        "stop": {
+          "pct": 20,
+          "type": "pct"
+        }
+      },
+      "schema_version": 1.1,
+      "timeframe": "1h",
+      "version": "1.0.0"
+    },
+    "recording": {
+      "cash": "1000",
+      "fee_bps": 40,
+      "frozen_ms": [
+        14400000
+      ],
+      "series": {
+        "BTCUSD": [
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 0,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 3600000,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 7200000,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 10800000,
+            "volume": "1000"
+          },
+          {
+            "close": "20",
+            "high": "20",
+            "low": "20",
+            "open": "20",
+            "ts_ms": 14400000,
+            "volume": "1000"
+          }
+        ],
+        "ETHUSD": [
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 0,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 3600000,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 7200000,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 10800000,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 14400000,
+            "volume": "1000"
+          }
+        ]
+      },
+      "timeframe": "1h",
+      "venue": "kraken"
+    }
+  },
+  "full_stop": {
+    "body": {
+      "result": {
+        "cash": "298.72382736760",
+        "decisions": [
+          {
+            "bar": 1,
+            "cash": "1000",
+            "equity": "1000",
+            "first_fill": 0,
+            "max_drift_pct": "80.0",
+            "open_drift_pct": null,
+            "reason": "warmup",
+            "signal": "warmup"
+          },
+          {
+            "bar": 2,
+            "cash": "199.36204153680",
+            "equity": "996.81020733680",
+            "first_fill": 0,
+            "max_drift_pct": "0.000000006966220799998065062510592537448237057816798377674800",
+            "open_drift_pct": "80.0",
+            "reason": "rebalance",
+            "signal": "entry"
+          },
+          {
+            "bar": 3,
+            "cash": "199.36204153680",
+            "equity": "996.81020733680",
+            "first_fill": 2,
+            "max_drift_pct": "0.000000006966220799998065062510592537448237057816798377674800",
+            "open_drift_pct": "0.000000006966220799998065062510592537448237057816798377674800",
+            "reason": "within_band",
+            "signal": "entry"
+          },
+          {
+            "bar": 4,
+            "cash": "298.72382736760",
+            "equity": "1493.61913766760",
+            "first_fill": 2,
+            "max_drift_pct": "0.000000011127334660396354697160922626940985728849963126456500",
+            "open_drift_pct": "16.6666666605672106663893356253330969345063453047136440293300",
+            "reason": "rebalance",
+            "signal": "entry"
+          }
+        ],
+        "equity": "1493.61913766760",
+        "fills": [
+          {
+            "bar": 2,
+            "cash": "499.60127598560",
+            "fee": "1.99362041440",
+            "price": "10",
+            "qty": "49.84051036",
+            "reason": "rebalance",
+            "side": "buy",
+            "symbol": "BTC"
+          },
+          {
+            "bar": 2,
+            "cash": "199.36204153680",
+            "fee": "1.19617224880",
+            "price": "5",
+            "qty": "59.80861244",
+            "reason": "rebalance",
+            "side": "buy",
+            "symbol": "ETH"
+          },
+          {
+            "bar": 4,
+            "cash": "448.36267718400",
+            "fee": "1.00000255280",
+            "price": "20",
+            "qty": "12.50003191",
+            "reason": "rebalance",
+            "side": "sell",
+            "symbol": "BTC"
+          },
+          {
+            "bar": 4,
+            "cash": "298.72382736760",
+            "fee": "0.59617071640",
+            "price": "5",
+            "qty": "29.80853582",
+            "reason": "rebalance",
+            "side": "buy",
+            "symbol": "ETH"
+          }
+        ],
+        "mode": "paper_replay",
+        "model": {
+          "assumptions": "Signals from the signal market's closed bar act at the next open of every market. Each bar runs in time order, its open first. At the open, a holding that opens at or below its stop sells at the open, and a pack exit sells every other holding. When neither happens and drift at the open exceeds the band, an entry signal rebalances: it sells excess before it buys shortfalls, and a frozen bar refuses its purchases. During the bar, a holding whose low reaches its stop sells at the stop, also on the bar that bought it. Each purchase sets a stop the pack's percentage below its own fill price, rounded down to 12 decimals. A later purchase can raise the asset's stop but never lowers it, and selling the whole holding clears it. A stopped asset can be bought again from the next bar. Each fill pays the recording's fee. Size is unknown.",
+          "id": "basket_next_open",
+          "resolution": "bar",
+          "size": "unknown",
+          "timeframe": "1h",
+          "version": 1
+        },
+        "quote": "USD",
+        "sha256": {
+          "cash": "4d86b429f01e2f7001acfaaafbf5376fadcbd3261cbbe65384803ac36c7557bf",
+          "decisions": "261e72acc58867bd4faa2d4cdd59bf37eaddb3fac2a3d80074a524431143e167",
+          "pack": "c078686c1d934d1321e4faa5c75470552208ff7cf28a9d88d29504cf3f707930",
+          "recording": "03205d61004ca4de8a9a59f7861b0c177563e19f99cbaf02b771636c36320001"
+        },
+        "starting_cash": "1000",
+        "version": 1,
+        "weights": [
+          {
+            "quantity": "37.34047845",
+            "stop": "0",
+            "symbol": "BTC",
+            "target_pct": "50",
+            "weight_pct": "50.0000000111273346603963546971609226269409857288499631264565"
+          },
+          {
+            "quantity": "89.61714826",
+            "stop": "0",
+            "symbol": "ETH",
+            "target_pct": "30",
+            "weight_pct": "29.9999999999812535878164201003898612615189923224784717829398"
+          },
+          {
+            "quantity": "298.72382736760",
+            "stop": null,
+            "symbol": "USD",
+            "target_pct": "20",
+            "weight_pct": "19.9999999888914117517872252024492161115400219486715650906037"
+          }
+        ],
+        "within_tolerance": true
+      },
+      "revision_id": "c078686c1d934d1321e4faa5c75470552208ff7cf28a9d88d29504cf3f707930"
+    },
+    "plan": {
+      "author": "krellbot tests",
+      "entry": [
+        "close",
+        ">",
+        1
+      ],
+      "execution": {
+        "basket": {
+          "model": "basket_next_open",
+          "signal_pair": "BTCUSD"
+        },
+        "entries": [
+          {
+            "order_type": "market",
+            "time_in_force": "ioc",
+            "weight_bps": 10000
+          }
+        ]
+      },
+      "exit": [
+        "sma2",
+        "<",
+        1
+      ],
+      "id": "mode-rebalance",
+      "indicators": {
+        "sma2": {
+          "fn": "sma",
+          "len": 2,
+          "src": "close"
+        }
+      },
+      "label": "Shared basket",
+      "markets": [
+        {
+          "pair": "BTCUSD",
+          "venue": "kraken"
+        },
+        {
+          "pair": "ETHUSD",
+          "venue": "kraken"
+        }
+      ],
+      "mode": {
+        "kind": "rebalance",
+        "targets": [
+          {
+            "symbol": "BTC",
+            "weight_pct": 50
+          },
+          {
+            "symbol": "ETH",
+            "weight_pct": 30
+          },
+          {
+            "symbol": "USD",
+            "weight_pct": 20
+          }
+        ],
+        "threshold_pct": 0.05
+      },
+      "origin": "Test fixture.",
+      "risk": {
+        "max_account_pct": 80,
+        "stop": {
+          "pct": 100,
+          "type": "pct"
+        }
+      },
+      "schema_version": 1.1,
+      "timeframe": "1h",
+      "version": "1.0.0"
+    },
+    "recording": {
+      "cash": "1000",
+      "fee_bps": 40,
+      "series": {
+        "BTCUSD": [
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 0,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 3600000,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 7200000,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "0.5",
+            "open": "10",
+            "ts_ms": 10800000,
+            "volume": "1000"
+          },
+          {
+            "close": "20",
+            "high": "20",
+            "low": "20",
+            "open": "20",
+            "ts_ms": 14400000,
+            "volume": "1000"
+          }
+        ],
+        "ETHUSD": [
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 0,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 3600000,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 7200000,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 10800000,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "0.000000000001",
+            "open": "5",
+            "ts_ms": 14400000,
+            "volume": "1000"
+          }
+        ]
+      },
+      "timeframe": "1h",
+      "venue": "kraken"
+    }
+  },
+  "inside": {
+    "body": {
+      "result": {
+        "cash": "298.72382736760",
+        "decisions": [
+          {
+            "bar": 1,
+            "cash": "1000",
+            "equity": "1000",
+            "first_fill": 0,
+            "max_drift_pct": "80.0",
+            "open_drift_pct": null,
+            "reason": "warmup",
+            "signal": "warmup"
+          },
+          {
+            "bar": 2,
+            "cash": "199.36204153680",
+            "equity": "996.81020733680",
+            "first_fill": 0,
+            "max_drift_pct": "0.000000006966220799998065062510592537448237057816798377674800",
+            "open_drift_pct": "80.0",
+            "reason": "rebalance",
+            "signal": "entry"
+          },
+          {
+            "bar": 3,
+            "cash": "199.36204153680",
+            "equity": "996.81020733680",
+            "first_fill": 2,
+            "max_drift_pct": "0.000000006966220799998065062510592537448237057816798377674800",
+            "open_drift_pct": "0.000000006966220799998065062510592537448237057816798377674800",
+            "reason": "within_band",
+            "signal": "entry"
+          },
+          {
+            "bar": 4,
+            "cash": "298.72382736760",
+            "equity": "1493.61913766760",
+            "first_fill": 2,
+            "max_drift_pct": "0.000000011127334660396354697160922626940985728849963126456500",
+            "open_drift_pct": "16.6666666605672106663893356253330969345063453047136440293300",
+            "reason": "rebalance",
+            "signal": "entry"
+          }
+        ],
+        "equity": "1493.61913766760",
+        "fills": [
+          {
+            "bar": 2,
+            "cash": "499.60127598560",
+            "fee": "1.99362041440",
+            "price": "10",
+            "qty": "49.84051036",
+            "reason": "rebalance",
+            "side": "buy",
+            "symbol": "BTC"
+          },
+          {
+            "bar": 2,
+            "cash": "199.36204153680",
+            "fee": "1.19617224880",
+            "price": "5",
+            "qty": "59.80861244",
+            "reason": "rebalance",
+            "side": "buy",
+            "symbol": "ETH"
+          },
+          {
+            "bar": 4,
+            "cash": "448.36267718400",
+            "fee": "1.00000255280",
+            "price": "20",
+            "qty": "12.50003191",
+            "reason": "rebalance",
+            "side": "sell",
+            "symbol": "BTC"
+          },
+          {
+            "bar": 4,
+            "cash": "298.72382736760",
+            "fee": "0.59617071640",
+            "price": "5",
+            "qty": "29.80853582",
+            "reason": "rebalance",
+            "side": "buy",
+            "symbol": "ETH"
+          }
+        ],
+        "mode": "paper_replay",
+        "model": {
+          "assumptions": "Signals from the signal market's closed bar act at the next open of every market. Each bar runs in time order, its open first. At the open, a holding that opens at or below its stop sells at the open, and a pack exit sells every other holding. When neither happens and drift at the open exceeds the band, an entry signal rebalances: it sells excess before it buys shortfalls, and a frozen bar refuses its purchases. During the bar, a holding whose low reaches its stop sells at the stop, also on the bar that bought it. Each purchase sets a stop the pack's percentage below its own fill price, rounded down to 12 decimals. A later purchase can raise the asset's stop but never lowers it, and selling the whole holding clears it. A stopped asset can be bought again from the next bar. Each fill pays the recording's fee. Size is unknown.",
+          "id": "basket_next_open",
+          "resolution": "bar",
+          "size": "unknown",
+          "timeframe": "1h",
+          "version": 1
+        },
+        "quote": "USD",
+        "sha256": {
+          "cash": "cbb8c43f03909a257bffbbe4c2768e9f25249159980d27e5e50917c98a3ea037",
+          "decisions": "261e72acc58867bd4faa2d4cdd59bf37eaddb3fac2a3d80074a524431143e167",
+          "pack": "64d85fdd7492c9857fd8ee055d4d6dd53958594f9de8d0d26946c7efaafa8d6e",
+          "recording": "41ad346f4b6e2100c570a14fefeba781df6628ca16bd265ba38eab4cc8f951e2"
+        },
+        "starting_cash": "1000",
+        "version": 1,
+        "weights": [
+          {
+            "quantity": "37.34047845",
+            "stop": "8.0",
+            "symbol": "BTC",
+            "target_pct": "50",
+            "weight_pct": "50.0000000111273346603963546971609226269409857288499631264565"
+          },
+          {
+            "quantity": "89.61714826",
+            "stop": "4.0",
+            "symbol": "ETH",
+            "target_pct": "30",
+            "weight_pct": "29.9999999999812535878164201003898612615189923224784717829398"
+          },
+          {
+            "quantity": "298.72382736760",
+            "stop": null,
+            "symbol": "USD",
+            "target_pct": "20",
+            "weight_pct": "19.9999999888914117517872252024492161115400219486715650906037"
+          }
+        ],
+        "within_tolerance": true
+      },
+      "revision_id": "64d85fdd7492c9857fd8ee055d4d6dd53958594f9de8d0d26946c7efaafa8d6e"
+    },
+    "plan": {
+      "author": "krellbot tests",
+      "entry": [
+        "close",
+        ">",
+        1
+      ],
+      "execution": {
+        "basket": {
+          "model": "basket_next_open",
+          "signal_pair": "BTCUSD"
+        },
+        "entries": [
+          {
+            "order_type": "market",
+            "time_in_force": "ioc",
+            "weight_bps": 10000
+          }
+        ]
+      },
+      "exit": [
+        "sma2",
+        "<",
+        1
+      ],
+      "id": "mode-rebalance",
+      "indicators": {
+        "sma2": {
+          "fn": "sma",
+          "len": 2,
+          "src": "close"
+        }
+      },
+      "label": "Shared basket",
+      "markets": [
+        {
+          "pair": "BTCUSD",
+          "venue": "kraken"
+        },
+        {
+          "pair": "ETHUSD",
+          "venue": "kraken"
+        }
+      ],
+      "mode": {
+        "kind": "rebalance",
+        "targets": [
+          {
+            "symbol": "BTC",
+            "weight_pct": 50
+          },
+          {
+            "symbol": "ETH",
+            "weight_pct": 30
+          },
+          {
+            "symbol": "USD",
+            "weight_pct": 20
+          }
+        ],
+        "threshold_pct": 0.05
+      },
+      "origin": "Test fixture.",
+      "risk": {
+        "max_account_pct": 80,
+        "stop": {
+          "pct": 20,
+          "type": "pct"
+        }
+      },
+      "schema_version": 1.1,
+      "timeframe": "1h",
+      "version": "1.0.0"
+    },
+    "recording": {
+      "cash": "1000",
+      "fee_bps": 40,
+      "series": {
+        "BTCUSD": [
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 0,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 3600000,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 7200000,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 10800000,
+            "volume": "1000"
+          },
+          {
+            "close": "20",
+            "high": "20",
+            "low": "20",
+            "open": "20",
+            "ts_ms": 14400000,
+            "volume": "1000"
+          }
+        ],
+        "ETHUSD": [
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 0,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 3600000,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 7200000,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 10800000,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 14400000,
+            "volume": "1000"
+          }
+        ]
+      },
+      "timeframe": "1h",
+      "venue": "kraken"
+    }
+  },
+  "stops": {
+    "body": {
+      "result": {
+        "cash": "833.352707667192",
+        "decisions": [
+          {
+            "bar": 1,
+            "cash": "1000",
+            "equity": "1000",
+            "first_fill": 0,
+            "max_drift_pct": "80.0",
+            "open_drift_pct": null,
+            "reason": "warmup",
+            "signal": "warmup"
+          },
+          {
+            "bar": 2,
+            "cash": "199.36204153680",
+            "equity": "996.81020733680",
+            "first_fill": 0,
+            "max_drift_pct": "0.000000006966220799998065062510592537448237057816798377674800",
+            "open_drift_pct": "80.0",
+            "reason": "rebalance",
+            "signal": "entry"
+          },
+          {
+            "bar": 3,
+            "cash": "431.682615698736",
+            "equity": "930.087719298736",
+            "first_fill": 2,
+            "max_drift_pct": "30.0",
+            "open_drift_pct": null,
+            "reason": "stop",
+            "signal": "entry"
+          },
+          {
+            "bar": 4,
+            "cash": "185.767433636604",
+            "equity": "928.837168619604",
+            "first_fill": 3,
+            "max_drift_pct": "0.000000009710851702247037385869259968681467585678147580377100",
+            "open_drift_pct": "30.0",
+            "reason": "rebalance",
+            "signal": "entry"
+          },
+          {
+            "bar": 5,
+            "cash": "555.816161686524",
+            "equity": "834.467312269524",
+            "first_fill": 5,
+            "max_drift_pct": "50.0",
+            "open_drift_pct": "0.000000009710851702247037385869259968681467585678147580377100",
+            "reason": "stop",
+            "signal": "entry"
+          },
+          {
+            "bar": 6,
+            "cash": "555.816161686524",
+            "equity": "834.467312269524",
+            "first_fill": 6,
+            "max_drift_pct": "50.0",
+            "open_drift_pct": null,
+            "reason": "flat",
+            "signal": "flat"
+          },
+          {
+            "bar": 7,
+            "cash": "833.352707667192",
+            "equity": "833.352707667192",
+            "first_fill": 6,
+            "max_drift_pct": "80.0",
+            "open_drift_pct": null,
+            "reason": "exit",
+            "signal": "exit"
+          }
+        ],
+        "equity": "833.352707667192",
+        "fills": [
+          {
+            "bar": 2,
+            "cash": "499.60127598560",
+            "fee": "1.99362041440",
+            "price": "10",
+            "qty": "49.84051036",
+            "reason": "rebalance",
+            "side": "buy",
+            "symbol": "BTC"
+          },
+          {
+            "bar": 2,
+            "cash": "199.36204153680",
+            "fee": "1.19617224880",
+            "price": "5",
+            "qty": "59.80861244",
+            "reason": "rebalance",
+            "side": "buy",
+            "symbol": "ETH"
+          },
+          {
+            "bar": 3,
+            "cash": "431.682615698736",
+            "fee": "0.933014354064",
+            "price": "3.9",
+            "qty": "59.80861244",
+            "reason": "stop",
+            "side": "sell",
+            "symbol": "ETH"
+          },
+          {
+            "bar": 4,
+            "cash": "465.533188821936",
+            "fee": "0.13594607680",
+            "price": "10",
+            "qty": "3.39865192",
+            "reason": "rebalance",
+            "side": "sell",
+            "symbol": "BTC"
+          },
+          {
+            "bar": 4,
+            "cash": "185.767433636604",
+            "fee": "1.114604602332",
+            "price": "3.9",
+            "qty": "71.44901297",
+            "reason": "rebalance",
+            "side": "buy",
+            "symbol": "ETH"
+          },
+          {
+            "bar": 5,
+            "cash": "555.816161686524",
+            "fee": "1.486139470080",
+            "price": "8.0",
+            "qty": "46.44185844",
+            "reason": "stop",
+            "side": "sell",
+            "symbol": "BTC"
+          },
+          {
+            "bar": 7,
+            "cash": "833.352707667192",
+            "fee": "1.114604602332",
+            "price": "3.9",
+            "qty": "71.44901297",
+            "reason": "signal_exit",
+            "side": "sell",
+            "symbol": "ETH"
+          }
+        ],
+        "mode": "paper_replay",
+        "model": {
+          "assumptions": "Signals from the signal market's closed bar act at the next open of every market. Each bar runs in time order, its open first. At the open, a holding that opens at or below its stop sells at the open, and a pack exit sells every other holding. When neither happens and drift at the open exceeds the band, an entry signal rebalances: it sells excess before it buys shortfalls, and a frozen bar refuses its purchases. During the bar, a holding whose low reaches its stop sells at the stop, also on the bar that bought it. Each purchase sets a stop the pack's percentage below its own fill price, rounded down to 12 decimals. A later purchase can raise the asset's stop but never lowers it, and selling the whole holding clears it. A stopped asset can be bought again from the next bar. Each fill pays the recording's fee. Size is unknown.",
+          "id": "basket_next_open",
+          "resolution": "bar",
+          "size": "unknown",
+          "timeframe": "1h",
+          "version": 1
+        },
+        "quote": "USD",
+        "sha256": {
+          "cash": "a6454393c44037bd1b4c341bb6e0b0ddab1628f14749cb638de6a5efb355d46c",
+          "decisions": "d3610ed2549656f66f55a2f06e49d76c85359f5302d71a8ca236bf855233fa8f",
+          "pack": "64d85fdd7492c9857fd8ee055d4d6dd53958594f9de8d0d26946c7efaafa8d6e",
+          "recording": "6571dcdc0bf15394819cd71defbe701aec58e098752dce83a139c7338c460f7f"
+        },
+        "starting_cash": "1000",
+        "version": 1,
+        "weights": [
+          {
+            "quantity": "0",
+            "stop": null,
+            "symbol": "BTC",
+            "target_pct": "50",
+            "weight_pct": "0"
+          },
+          {
+            "quantity": "0",
+            "stop": null,
+            "symbol": "ETH",
+            "target_pct": "30",
+            "weight_pct": "0"
+          },
+          {
+            "quantity": "833.352707667192",
+            "stop": null,
+            "symbol": "USD",
+            "target_pct": "20",
+            "weight_pct": "100"
+          }
+        ],
+        "within_tolerance": false
+      },
+      "revision_id": "64d85fdd7492c9857fd8ee055d4d6dd53958594f9de8d0d26946c7efaafa8d6e"
+    },
+    "plan": {
+      "author": "krellbot tests",
+      "entry": [
+        "close",
+        ">",
+        1
+      ],
+      "execution": {
+        "basket": {
+          "model": "basket_next_open",
+          "signal_pair": "BTCUSD"
+        },
+        "entries": [
+          {
+            "order_type": "market",
+            "time_in_force": "ioc",
+            "weight_bps": 10000
+          }
+        ]
+      },
+      "exit": [
+        "sma2",
+        "<",
+        1
+      ],
+      "id": "mode-rebalance",
+      "indicators": {
+        "sma2": {
+          "fn": "sma",
+          "len": 2,
+          "src": "close"
+        }
+      },
+      "label": "Shared basket",
+      "markets": [
+        {
+          "pair": "BTCUSD",
+          "venue": "kraken"
+        },
+        {
+          "pair": "ETHUSD",
+          "venue": "kraken"
+        }
+      ],
+      "mode": {
+        "kind": "rebalance",
+        "targets": [
+          {
+            "symbol": "BTC",
+            "weight_pct": 50
+          },
+          {
+            "symbol": "ETH",
+            "weight_pct": 30
+          },
+          {
+            "symbol": "USD",
+            "weight_pct": 20
+          }
+        ],
+        "threshold_pct": 0.05
+      },
+      "origin": "Test fixture.",
+      "risk": {
+        "max_account_pct": 80,
+        "stop": {
+          "pct": 20,
+          "type": "pct"
+        }
+      },
+      "schema_version": 1.1,
+      "timeframe": "1h",
+      "version": "1.0.0"
+    },
+    "recording": {
+      "cash": "1000",
+      "fee_bps": 40,
+      "series": {
+        "BTCUSD": [
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 0,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 3600000,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 7200000,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 10800000,
+            "volume": "1000"
+          },
+          {
+            "close": "10",
+            "high": "10",
+            "low": "10",
+            "open": "10",
+            "ts_ms": 14400000,
+            "volume": "1000"
+          },
+          {
+            "close": "0.5",
+            "high": "10",
+            "low": "0.5",
+            "open": "10",
+            "ts_ms": 18000000,
+            "volume": "1000"
+          },
+          {
+            "close": "0.5",
+            "high": "0.5",
+            "low": "0.5",
+            "open": "0.5",
+            "ts_ms": 21600000,
+            "volume": "1000"
+          },
+          {
+            "close": "0.5",
+            "high": "0.5",
+            "low": "0.5",
+            "open": "0.5",
+            "ts_ms": 25200000,
+            "volume": "1000"
+          }
+        ],
+        "ETHUSD": [
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 0,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 3600000,
+            "volume": "1000"
+          },
+          {
+            "close": "5",
+            "high": "5",
+            "low": "5",
+            "open": "5",
+            "ts_ms": 7200000,
+            "volume": "1000"
+          },
+          {
+            "close": "3.9",
+            "high": "3.9",
+            "low": "3.9",
+            "open": "3.9",
+            "ts_ms": 10800000,
+            "volume": "1000"
+          },
+          {
+            "close": "3.9",
+            "high": "3.9",
+            "low": "3.9",
+            "open": "3.9",
+            "ts_ms": 14400000,
+            "volume": "1000"
+          },
+          {
+            "close": "3.9",
+            "high": "3.9",
+            "low": "3.9",
+            "open": "3.9",
+            "ts_ms": 18000000,
+            "volume": "1000"
+          },
+          {
+            "close": "3.9",
+            "high": "3.9",
+            "low": "3.9",
+            "open": "3.9",
+            "ts_ms": 21600000,
+            "volume": "1000"
+          },
+          {
+            "close": "3.9",
+            "high": "3.9",
+            "low": "3.9",
+            "open": "3.9",
+            "ts_ms": 25200000,
+            "volume": "1000"
+          }
+        ]
+      },
+      "timeframe": "1h",
+      "venue": "kraken"
+    }
+  }
+}

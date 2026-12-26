@@ -11,9 +11,10 @@ typed error; nothing else.
 from __future__ import annotations
 
 import errno
+import json
 import sqlite3
 import threading
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 
@@ -85,6 +86,38 @@ def tick_store_scope():
             _scope.closers = previous
 
 
+# Shared verbatim by the expression index and its point lookups. Unattributable
+# evidence always participates. Never trust a missing body as a different pair.
+# SQLite chooses the first duplicate key, whereas json.loads chooses the
+# last. Remove one occurrence before trusting a key for exclusion. Escaped
+# keys are not uniformly decoded by older SQLite versions.
+_ORDER_SCOPE = r"""
+CASE
+  WHEN NOT json_valid(payload) THEN '?'
+  WHEN instr(payload, '\u') > 0 THEN '?'
+  WHEN json_type(json_remove(payload,'$.mode'),'$.mode') IS NOT NULL
+    OR json_type(json_remove(payload,'$.venue'),'$.venue') IS NOT NULL
+    OR json_type(json_remove(payload,'$.body'),'$.body') IS NOT NULL
+    OR json_type(json_remove(payload,'$.coid'),'$.coid') IS NOT NULL THEN 'ambiguous'
+  WHEN CASE WHEN json_type(payload,'$.body')='text' AND json_valid(json_extract(payload,'$.body'))
+       THEN json_type(json_remove(json_extract(payload,'$.body'),'$.pair'),'$.pair') IS NOT NULL
+       ELSE 0 END THEN 'ambiguous'
+  WHEN kind = 'intent_resolved' THEN
+    CASE WHEN json_type(payload,'$.coid') = 'text' AND trim(json_extract(payload,'$.coid')) != ''
+         THEN 'resolved:' || json_extract(payload,'$.coid') ELSE '?' END
+  WHEN json_extract(payload,'$.mode') = 'live' THEN 'live'
+  ELSE json_array(
+    CASE WHEN json_type(payload,'$.venue') = 'text' AND trim(json_extract(payload,'$.venue')) != ''
+         THEN json_extract(payload,'$.venue') END,
+    CASE WHEN json_type(payload,'$.body') = 'text' AND json_valid(json_extract(payload,'$.body'))
+         THEN CASE WHEN json_type(json_extract(payload,'$.body'),'$.pair') = 'text'
+                        AND trim(json_extract(json_extract(payload,'$.body'),'$.pair')) != ''
+                   THEN json_extract(json_extract(payload,'$.body'),'$.pair') END END)
+END
+"""
+_ORDER_KINDS = "kind IN ('outbox', 'intent_resolved')"
+
+
 class OperationalStore:
     """One writer. Migrations are idempotent. A failed transaction rolls back.
 
@@ -94,7 +127,8 @@ class OperationalStore:
     ``_held``/``_write`` so a following ``transaction()`` succeeds.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, order_history_limits: tuple[str, str, int, int, int] | None = None) -> None:
+        self._order_history_limits = order_history_limits
         self.path = Path(path)
         self._write = threading.Lock()
         self._held = False
@@ -113,13 +147,12 @@ class OperationalStore:
         existing = getattr(self._local, "conn", None)
         if existing is not None:
             return existing
-        if self.path.exists():
-            # Only identify the file here. SQLite validates the schema below.
-            with self.path.open("rb", buffering=0) as database:
-                if database.read(16) not in {b"", b"SQLite format 3\x00"}:
-                    raise StoreCorrupt("database header is not sqlite")
-        else:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.exists() and self.path.read_bytes()[:16] not in {
+            b"",
+            b"SQLite format 3\x00",
+        }:
+            raise StoreCorrupt("database header is not sqlite")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
             conn = sqlite3.connect(self.path, isolation_level=None, timeout=0.05, check_same_thread=False)
         except (sqlite3.DatabaseError, OSError) as exc:
@@ -159,10 +192,70 @@ class OperationalStore:
             )
             conn.execute("INSERT INTO schema_migrations (version) VALUES (1)")
 
+        # Existing homes acquire this partial index at the normal store open.
+        # Audit traffic must never crowd order evidence out of a bounded read.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ledger_order_history ON ledger(id) WHERE kind IN ('outbox', 'intent_resolved')"
+        )
+
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS ledger_order_scope_v2 ON ledger(({_ORDER_SCOPE})) WHERE {_ORDER_KINDS}"
+        )
+        # An unreleased build of this change indexed an earlier scope under
+        # this name. Nothing reads it, and every write would keep it up.
+        conn.execute("DROP INDEX IF EXISTS ledger_order_scope")
+
     def transaction(self):
         return _Write(self)
 
+    def _read_order_history(
+        self, venue: str, pair: str, max_rows: int, max_record: int, remaining: int
+    ) -> list[tuple[int, str, str]]:
+        rows: list[tuple[int, str, str]] = []
+        # Probe the exact market and both kinds of missing attribution. A
+        # resolution matters only for a pending intent in this snapshot.
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
+            db.execute("BEGIN")
+
+            def read_scope(key: str) -> None:
+                nonlocal remaining
+                cursor = db.execute(
+                    f"""
+                    SELECT id, kind, CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN payload END
+                    FROM ledger INDEXED BY ledger_order_scope_v2
+                    WHERE {_ORDER_KINDS} AND ({_ORDER_SCOPE}) = ? LIMIT ?
+                    """,
+                    (max_record, key, max_rows - len(rows) + 1),
+                )
+                for row_id, kind, payload in cursor:
+                    if len(rows) >= max_rows or not isinstance(payload, str):
+                        raise StoreError("order history unavailable or over budget")
+                    remaining -= len(payload.encode("utf-8"))
+                    if remaining < 0:
+                        raise StoreError("order history exceeds byte budget")
+                    rows.append((row_id, kind, payload))
+
+            read_scope("ambiguous")
+            if rows:
+                raise StoreError("ambiguous order scope")
+            read_scope("?")
+            for market in (venue, None):
+                for symbol in (pair, None):
+                    key = db.execute("SELECT json_array(?,?)", (market, symbol)).fetchone()[0]
+                    read_scope(key)
+            pending = set()
+            for _, kind, payload in rows:
+                if kind == "outbox":
+                    record = json.loads(payload)
+                    if isinstance(record, dict) and record.get("sent") is False and isinstance(record.get("coid"), str):
+                        pending.add(record["coid"])
+            for coid in pending:
+                read_scope("resolved:" + coid)
+        return sorted(rows)
+
     def read_ledger(self) -> list[tuple[int, str, str]]:
+        if self._order_history_limits is not None:
+            return self._read_order_history(*self._order_history_limits)
         conn = self.connect()
         rows = conn.execute("SELECT id, kind, payload FROM ledger ORDER BY id").fetchall()
         return [(int(row["id"]), str(row["kind"]), str(row["payload"])) for row in rows]

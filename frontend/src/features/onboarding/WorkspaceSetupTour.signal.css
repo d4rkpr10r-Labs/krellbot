@@ -177,7 +177,10 @@
 /* On a wide display, reserve space for the 360px floating card and its
    margins. Keep the header intact and the content and tour centred together. */
 @media (min-width: 1200px) {
-  body:has(.kbot-setup-tour) .kbot-shell:not(.kbot-shell--krell-docked) .kbot-shell__main {
+  /* The tour portals straight into <body>. Matching any deeper node also
+     catches non-tour nodes, and can make each change inside a view
+     re-check styles from <body> down. */
+  body:has(> .kbot-setup-tour) .kbot-shell:not(.kbot-shell--krell-docked) .kbot-shell__main {
     --tour-space: 384px;
     --tour-main: calc(var(--page-column-max) + 2 * var(--space-page-x));
     width: min(100% - var(--tour-space), var(--tour-main));
