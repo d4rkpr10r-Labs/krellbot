@@ -1,6 +1,6 @@
-import { JointPaper } from "./JointPaper";
 import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
 import { marketPath, PROVIDERS, type Book, type Level, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
@@ -9,9 +9,14 @@ import { useSnapshot } from "./useSnapshot";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
-import { ProviderAge } from "./ProviderAge";
+import { ForecastPanel } from "./ForecastPanel";
+import { HistoricalForecastPanel } from "./HistoricalForecastPanel";
+import { StudyPanel } from "./StudyPanel";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
+import { PairStudy } from "./PairStudy";
+import { JointPaper } from "./JointPaper";
+import { WalletResearch } from "./WalletResearch";
 import type { MarketSearch } from "./client";
 import "./MarketsView.css";
 
@@ -69,7 +74,7 @@ function Age({ observed }: { observed: number }) {
   return <>{observationAge(observed, now)}</>;
 }
 
-/** With `aged`, a stale snapshot, or the last list a busy provider left (`busy`), also shows its age. */
+/** Shows the snapshot's age. With `aged`, only when it is stale or is the last list a busy provider left (`busy`). */
 function Source({ snapshot, aged = false, busy = false }: { snapshot: Snapshot; aged?: boolean; busy?: boolean }) {
   return <p className={snapshot.stale ? "market-caution" : "market-source"}>
     {snapshot.origin} · {snapshot.stale ? "Stale snapshot" : "Snapshot"} · <Stamp time={snapshot.observed_at_ms} />
@@ -109,7 +114,9 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery }: {
   const submitted = applied && search === applied.search && group === applied.group && closes === applied.closes;
   const hasFilter = Boolean(needle || group || closes);
   const matches = submitted ? loaded : loaded.filter(
-    market => [market.title, market.yes_label, market.market_id, market.category, market.series_ticker, market.event_ticker]
+    // The same fields the server searches across pages, so typing previews what Enter finds.
+    market => [market.title, market.yes_label, market.market_id, market.condition_id,
+      market.category, market.series_ticker, market.event_ticker]
       .some(text => text?.toLowerCase().includes(needle)) && (!group || groupNames(market).includes(group)),
   );
   return <section className="market-panel" aria-label="Market browser">
@@ -297,6 +304,9 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
   </>;
 }
 
+/** The panels below the contract a jump reaches, in page order. Each marks its focus target with `data-market-tool`. */
+const JUMPS = [["runs", "Paper runs"], ["wallets", "Wallets"], ["feed", "Feed"], ["watch", "Watchlist"]] as const;
+
 export function MarketsView() {
   const discovery = useDiscovery();
   const watch = useWatchlist();
@@ -323,20 +333,32 @@ export function MarketsView() {
     window.history.pushState(window.history.state, "", marketUrl(next));
     setLocation(next);
   };
+  // As Operations' alerts button does: focus moves, then the target scrolls to the top, below the sticky header.
+  // Nothing opens or loads, and the search and URL stay as they are.
+  const jump = (tool: string) => {
+    const target = view.current?.querySelector<HTMLElement>(`[data-market-tool="${tool}"]`);
+    if (!target) return;
+    // A panel that cannot take focus takes it for the jump only. A later click on its text leaves focus where
+    // the other panels expect it, on the page body.
+    if (!target.hasAttribute("tabindex")) {
+      target.tabIndex = -1;
+      target.addEventListener("blur", () => target.removeAttribute("tabindex"), { once: true });
+    }
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "start" });
+  };
   return <div className="market-view" ref={view}>
-    <div className="kbot-shell__pagehead">
-      <div className="kbot-shell__pagehead-copy"><h1 className="kbot-shell__heading">Markets</h1>
-        <p className="kbot-shell__pagesub">Browse prediction markets on Kalshi and Polymarket. Compare YES/NO prices and test forecasts with simulated capital.</p></div>
-      <label className="market-field market-provider">Provider
+    <PageHeader title="Markets"
+      subtitle="Browse prediction markets on Kalshi and Polymarket. Compare YES/NO prices and test forecasts with simulated capital."
+      actions={<label className="market-field market-provider">Provider
         <select value={location.provider} onChange={e => navigate({ provider: e.target.value as Provider, market: null }, false)}>
           {Object.entries(PROVIDERS).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
-      </label>
-    </div>
-    <ProviderAge />
-    <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
-    <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
-    <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
+      </label>} />
+    <nav className="market-shortcuts" aria-label="Market shortcuts">
+      {JUMPS.map(([tool, label]) => <button key={tool} type="button" onClick={() => jump(tool)}>{label}</button>)}
+    </nav>
+    {/* The search, or the contract and its setup, come before the local research panels. */}
     {location.invalid
       ? <section className="market-panel"><p role="alert">This link has an unknown provider or contract ID.</p>
         <MarketLink to={{ provider: location.provider, market: null }} navigate={navigate}>Browse {PROVIDERS[location.provider]} contracts</MarketLink>
@@ -346,7 +368,16 @@ export function MarketsView() {
       : <Browse discovery={discovery} watch={watch} key={location.provider} provider={location.provider} navigate={navigate}
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
+    <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
+    {/* An open Polymarket contract fills in the copy experiment's market. Nothing is read until the panel opens. */}
+    <WalletResearch market={location.provider === "polymarket" && !location.invalid ? location.market ?? "" : ""} />
+    <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
+    <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
+    <ForecastPanel />
+    <HistoricalForecastPanel />
+    <StudyPanel />
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
+    <PairStudy />
     <JointPaper />
   </div>;
 }

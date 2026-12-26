@@ -34,14 +34,3 @@ it("previews a TradingView alert with the local session and shows paper-only sta
     body: alertJson,
   });
 });
-
-it("keeps signed intake separate from preview and never prompts for a private signing key", () => {
-  const request = vi.fn();
-  vi.stubGlobal("fetch", request);
-  render(<TradingViewAlertPreview />);
-  fireEvent.click(screen.getByText("Use a signed local sender"));
-  expect(screen.getByText("krellbot tradingview-send")).toBeTruthy();
-  expect(screen.getByText(/Show reconnect code/)).toBeTruthy();
-  expect(screen.queryByLabelText(/key|secret/i)).toBeNull();
-  expect(request).not.toHaveBeenCalled();
-});

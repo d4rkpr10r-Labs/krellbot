@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from krellbot import config as kb_config
 from krellbot.application.paper_replay_compare import ComparisonPage, project_replay_compare
 from tests.test_paper_vs_replay_attribution import (
     J10_BARS,
@@ -70,6 +71,37 @@ def test_joint_gap_is_unknown_even_if_every_existing_decision_agrees(home: Path)
         "missing_both": 1,
         "first_missing_both_ms": J10_BARS[1],
     }
+
+
+def test_a_due_bar_before_the_first_row_that_neither_side_has_is_unknown(home: Path) -> None:
+    """Armed a minute into bar 1, first ticked on bar 2, and the dataset lacks bar 1: no row names bar 1."""
+    _arm_eth(home)
+    config = kb_config.load_config(home)
+    config.armed[0].armed_at_ts = J10_BARS[1] // 1000 + 60
+    kb_config.save_config(home, config)
+    _journal(home, _tick(config.armed[0], 2, "warmup"))
+    _store_dataset(home, [J10_ROWS[0], *J10_ROWS[2:]])
+    body = _read(home)
+    assert body["window"]["from_bar_ms"] == J10_BARS[1]
+    assert [row["bar_ts"] for row in body["bars"]] == [J10_BARS[2]]
+    assert body["comparison"]["attribution"]["coverage"] == {
+        "status": "unknown",
+        "unobserved_rows": 0,
+        "missing_both": 1,
+        "first_missing_both_ms": J10_BARS[1],
+    }
+
+
+@pytest.mark.parametrize(("missed", "first_unobserved"), [((1,), 1), ((), None)])
+def test_the_first_unobserved_row_is_indexed_only_when_a_row_is_unobserved(
+    home: Path, missed: tuple[int, ...], first_unobserved: int | None
+) -> None:
+    arm = _arm_eth(home)
+    _journal(home, *(_tick(arm, index, "warmup") for index in range(3) if index not in missed))
+    _store_dataset(home, J10_ROWS)
+    attribution = _read(home)["comparison"]["attribution"]
+    assert attribution["coverage"]["unobserved_rows"] == len(missed)
+    assert attribution["first_difference"]["unobserved_state"] == first_unobserved
 
 
 @pytest.mark.parametrize("paused", [True, False])

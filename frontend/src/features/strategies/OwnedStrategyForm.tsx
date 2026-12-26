@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type JSX } from "react";
-import { EXTRA_VENUES, publicPair, publicVenue, paperPairOptions } from "../paper/marketAvailability";
+import {
+  EXTRA_VENUES,
+  addedPaperPairs,
+  paperPairOptions,
+  publicCoverage,
+  publicPair,
+  publicVenue,
+  type PublicVenue,
+} from "../paper/marketAvailability";
 import "./OwnedStrategyForm.signal.css";
 import {
   COMPARISONS,
@@ -102,6 +110,18 @@ const VENUE_LABELS: Record<Venue, string> = {
   hollaex: "HollaEx (paper)",
 };
 
+// What a public paper market's fee and slippage leave out (ADR 1009).
+const PUBLIC_MARKET_NOTES: Record<PublicVenue, string> = {
+  hyperliquid: "UBTC is a bridged asset. The simulation transfers nothing and models no bridge risk.",
+  hollaex: "A buy's protective stop covers the BTC left after the fee, rounded down to whole lots.",
+};
+
+function publicMarketLine(venue: PublicVenue): string {
+  const spec = publicCoverage(venue);
+  const fee = spec.fee_bps === null ? `Paper fee: ${spec.fee_basis}` : `Paper fee ${spec.fee_bps} bps, ${spec.fee_basis}`;
+  return `${VENUE_LABELS[venue]} · ${publicPair(venue)} only, as the strategy's one market · ${fee}; ${spec.slippage_bps} bps slippage. ${PUBLIC_MARKET_NOTES[venue]}`;
+}
+
 const STOP_KIND_LABELS: Record<StopKind, string> = {
   pct: "Percentage stop",
   atr: "ATR stop",
@@ -151,6 +171,8 @@ const TEXT_FIELD_HINTS: Partial<Record<TextFieldName, string>> = {
   entryConfirmThreshold: "numeric close threshold paired with the entry nesting",
   exitConfirmThreshold: "numeric close threshold paired with the exit nesting",
 };
+
+const PUBLIC_PAIR_HINT = "Set by this venue: its only paper pair. Choose an original venue to enter another pair.";
 
 const VALIDATED_FIELDS: OwnedStrategyField[] = [
   "name",
@@ -205,6 +227,8 @@ export function OwnedStrategyForm({
   onStateChange,
   onApply,
 }: OwnedStrategyFormProps): JSX.Element {
+  // Opting in to the public paper markets is per visit; a draft already on
+  // one keeps it shown, so a saved market never disappears.
   const [showPublic, setShowPublic] = useState(false);
   const selectedPublic = publicVenue(state.venue);
   const expanded = selectedPublic || showPublic;
@@ -239,12 +263,13 @@ export function OwnedStrategyForm({
     <K extends keyof OwnedStrategyFormState>(field: K) =>
     (event: ChangeEvent<HTMLSelectElement>): void => {
       const raw = event.target.value;
+      // A public market brings its one pair; leaving it takes the new venue's first suggestion.
       if (field === "venue" && publicVenue(raw)) {
-        update({venue:raw, pair:publicPair(raw)});
+        update({ venue: raw, pair: publicPair(raw) });
         return;
       }
       if (field === "venue" && selectedPublic) {
-        update({venue:raw as Venue, pair:paperPairOptions(raw)[0] ?? ""});
+        update({ venue: raw as Venue, pair: paperPairOptions(raw)[0] ?? "" });
         return;
       }
       const value =
@@ -279,6 +304,10 @@ export function OwnedStrategyForm({
     }
   }, [hasSecondPair]);
 
+  // A public venue's pair is filled in and read-only: say why, and how to type another.
+  const hintFor = (field: TextFieldName): string | undefined =>
+    field === "pair" && selectedPublic ? PUBLIC_PAIR_HINT : TEXT_FIELD_HINTS[field];
+
   const renderTextField = (field: TextFieldName): JSX.Element => (
     <label
       key={field}
@@ -293,14 +322,18 @@ export function OwnedStrategyForm({
         className="kbot-owned-strategy-form__input"
         type="text"
         list={field === "pair" || field === "secondPair" ? `kbot-owned-strategy-${field}-options` : undefined}
+        readOnly={field === "pair" && selectedPublic}
         value={state[field]}
         onChange={handleTextChange(field)}
         autoComplete="off"
         spellCheck={false}
       />
-      {TEXT_FIELD_HINTS[field] ? (
-        <span className="kbot-owned-strategy-form__field-hint">
-          {TEXT_FIELD_HINTS[field]}
+      {hintFor(field) ? (
+        <span
+          className="kbot-owned-strategy-form__field-hint"
+          data-testid={field === "pair" ? "owned-strategy-pair-hint" : undefined}
+        >
+          {hintFor(field)}
         </span>
       ) : null}
     </label>
@@ -323,16 +356,43 @@ export function OwnedStrategyForm({
           {renderTextField("name")}
           {renderTextField("id")}
           <h4 className="kbot-owned-strategy-form__section">Markets</h4>
-          <label className="kbot-owned-strategy-form__field">
-            <input type="checkbox" checked={expanded} disabled={selectedPublic || hasSecondPair}
-              style={{minWidth:44,minHeight:44}} onChange={e => setShowPublic(e.target.checked)} />
+          <label className="kbot-owned-strategy-form__check">
+            <input
+              type="checkbox"
+              checked={expanded}
+              disabled={selectedPublic}
+              onChange={(event) => setShowPublic(event.target.checked)}
+            />
             Additional public paper markets
           </label>
-          {hasSecondPair && <p>Clear the second pair to enable single-market registry v2.</p>}
-          {selectedPublic && <p>{state.venue === "hyperliquid"
-            ? "Registry v2 · Bridged UBTC. Simulated taker fee of 7 bps in USDC."
-            : "Registry v2 · Hosted tier one charges BTC on buys and USDT on sells. The stop protects whole lots after fees."}
-            {" "}Choose an original venue to return to the default registry.</p>}
+          {expanded ? (
+            <div className="kbot-owned-strategy-form__public" data-testid="owned-strategy-public-markets">
+              {/* No keys or account is said of the two public venues only, which have no live
+                  path in any release. It is never said of Coinbase's added pairs. */}
+              <p data-testid="owned-strategy-public-access">
+                Hyperliquid and HollaEx run in paper trading with public prices and simulated fills, and need
+                no keys or account. Paper fees are estimates, not your account&apos;s terms.
+              </p>
+              <ul>
+                {EXTRA_VENUES.map((venue) => (
+                  <li key={venue}>{publicMarketLine(venue)}</li>
+                ))}
+                {addedPaperPairs().map(({ venue, pairs }) => (
+                  <li key={venue}>
+                    {VENUE_LABELS[venue as Venue] ?? venue} · also {pairs.join(" and ")}, in the default pack format.
+                  </li>
+                ))}
+              </ul>
+              {selectedPublic ? (
+                <p>
+                  Registry v2 pack: saved with <code>&quot;venue_registry_version&quot;: 2</code> and this one market.
+                  Choose an original venue to return to the default registry.
+                </p>
+              ) : hasSecondPair ? (
+                <p>Hyperliquid and HollaEx take one market only. Clear the second pair to choose one.</p>
+              ) : null}
+            </div>
+          ) : null}
           <label
             className="kbot-owned-strategy-form__field"
             htmlFor="kbot-owned-strategy-venue"

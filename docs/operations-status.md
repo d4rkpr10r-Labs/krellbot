@@ -1,19 +1,49 @@
 # Paper run health
 
-Open **Operations** and scroll to **Paper run health**. The workstation pushes
-updates every two seconds while the panel is open. Freeze changes appear on
-the next push. The timestamp beside run data shows when Krellbot last read the
-scheduler and check results, normally within ten seconds. If updates fail,
-read once for a dated snapshot or retry the connection.
+Open **Operations** and find **Paper run health**. While the page is open,
+the workstation pushes the health of each paper run every two seconds.
+**Read at** shows when Krellbot read the runs. That reading is shared for up
+to ten seconds, and read again once a scheduled check has passed. The panel
+reads local records only. It never starts a check or calls a market.
 
-**Last check** is the local paper tick time. A checked run can still hold
-its position. A refused check records a decision. Feed errors, missing candles,
-stale data and clock errors need attention. Unknown evidence stays unknown.
-The panel reads local history and never starts a check or calls a market.
+## Spot runs
 
-**Next estimate** uses the installed scheduler's next tick and the current
-rotation. The engine attempts up to two eligible event runs per tick, least
-recently checked first. A paused or stopped run with held inventory or a
-reservation remains eligible. Busy runs, new checks and a sleeping workstation
-can change that order. File-only spot markets require local data. Off or
-unreadable schedules and offline event feeds have no check estimate.
+**Health** names the run's paper health in a word. **Run** describes the
+same state in a sentence, read from the same records by the same rule.
+**Next check** is the scheduler's next tick. A market read from local files
+has no scheduled check. **Deployments** shows each spot run's last check.
+
+## Event runs
+
+**Last check** is when the run was last checked. **Next check (estimate)**
+places each run in the scheduler's rotation. Each tick checks up to two
+event runs, least recently checked first. A paused or stopped run that still
+holds a position or a reservation keeps its place. Busy runs, new checks and
+a sleeping computer can change the order. The estimate does not know about
+the optional observation worker. See
+[Read the timing estimate](prediction-markets.md#read-the-timing-estimate).
+
+## When no time is shown
+
+Krellbot never makes up a time. No next check is shown when automatic
+checks are off or cannot be read, when event feeds are offline, or for a
+paused or stopped run with nothing held. A check dated after the
+workstation's clock reads **Clock error**. Damaged run records read as
+unknown, never as no runs.
+
+## The freeze
+
+The freeze panel and the banner show the freeze. When a push sees the
+freeze change, they read it again at once.
+
+## Connection
+
+The page keeps one stream open. The server checks the session before every
+push. The stream ends soon after the session ends or the workstation stops.
+Each stream ends after about ten minutes and the browser opens a new one.
+At most four can be open at once.
+
+While the browser reconnects, the last reading stays, with its time. After
+20 seconds without a push, or when the stream closes, the reading is hidden.
+Choose **Read once** for a dated reading or **Retry updates** to reconnect.
+Only a lost connection is announced to screen readers.
