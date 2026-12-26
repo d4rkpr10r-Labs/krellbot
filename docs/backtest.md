@@ -275,6 +275,9 @@ changes a paper wallet, run or order.
 
 For a bid and an offer that rest through later books, see [Replay two-sided
 quotes](maker-replay.md). That replay needs consecutive recorded books.
+To keep the same quotes from one recorded book to the next, open a
+[maker account](forward-paper.md#maker-accounts) in Run. It reads one book
+each time you step it and never steps itself.
 
 ### Check a Research fill against recorded depth
 

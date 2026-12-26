@@ -78,6 +78,11 @@ export function ModePackPicker({
           Each example trades one position. Recurring buys and partial profit sales need a 1.1 plan with a
           budget schedule. Validate it in Strategies to see whether it opens in Run. Grid and basket plans do not open in Run.
         </p>
+        <p className="kbot-mode-pack-picker__hint" data-testid="studio-mode-pack-plan-routes">
+          A validated grid, basket or margin plan runs two ways in Strategies. A replay runs one recording from start
+          to finish and keeps nothing. A forward paper account keeps its balance and moves only when you send the next
+          closed bar, also while it closes.
+        </p>
       </div>
       {busy ? (
         <p role="status" data-testid="studio-mode-pack-loading">Loading modes…</p>

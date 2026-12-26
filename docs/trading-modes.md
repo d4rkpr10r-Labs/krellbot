@@ -21,9 +21,16 @@ See also: [Pack format](pack-format.md).
 | Isolated short or perpetual | A 1.1 plan with `execution.margin` | [Margin replay](margin-replay.md) or a [forward paper account](forward-paper.md) in Strategies |
 
 Run cannot open a grid, basket or margin plan, and Research backtests no 1.1 plan. A
-replay starts from the recording's cash and places no paper orders. A forward
+replay runs one recording from start to finish. It starts from the recording's
+cash, places no paper orders and keeps nothing. A forward
 paper account keeps its own simulated cash and moves only when you send it the
-next closed bar. A 1.1 plan
+next closed bar. Nothing steps it for you, even while it closes: after `CLOSE`,
+keep sending bars until it reads closed. Two-sided market-maker quotes have the
+same two choices under **Spot order books** in Run's advanced view:
+[Replay two-sided quotes](maker-replay.md) on recorded books, or a
+[maker account](forward-paper.md#maker-accounts) that reads one recorded book
+each time you choose **Step on the newest book**. Scheduled plans are separate:
+they run in Run on the venue's shared paper wallet. A 1.1 plan
 that validates but fits no row, such as a scheduled limit without
 `limit_model`, is inspection only: Strategies says so after validation, and Run
 cannot open it. Before Run, Strategies lists a scheduled plan's cadence,
@@ -279,7 +286,8 @@ in the run's record, so Run never shows them as a buy or sell signal.
 ### Grid (`kind: "grid"`)
 
 A 1.1 plan can describe a multi-order ladder with P&L per level. See
-[Grid replay](grid-replay.md). **Strategies** can replay it on a recording.
+[Grid replay](grid-replay.md). **Strategies** can replay it on a recording or
+run it in a [forward paper account](forward-paper.md).
 
 Requires `mode.levels` (integer 2–50): how many long-only grid steps the pack
 describes. Band edges and triggers stay in `indicators` + `entry` / `exit`

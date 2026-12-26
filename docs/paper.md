@@ -8,6 +8,20 @@ This guide covers spot crypto packs. For Kalshi or Polymarket, choose
 **Prediction markets** and follow the [event contract guide](prediction-markets.md).
 Each forecast uses its own simulated allocation.
 
+## Paper accounts outside Run
+
+Runs in Run share one simulated wallet for each spot venue, and a scheduled
+1.1 plan runs there too. A grid, basket or margin plan never opens in Run. In
+**Strategies**, replay it on one recording, which keeps nothing, or start a
+[forward paper account](forward-paper.md) on its validated revision. For
+two-sided quotes, **Spot order books** in Run's advanced view offers
+[Replay two-sided quotes](maker-replay.md) and a
+[maker account](forward-paper.md#maker-accounts). A forward or maker account
+keeps its own simulated balance and moves only when you send the next closed
+bar or choose **Step on the newest book**, also while it closes. The
+[Paper risk dashboard](#paper-exposure-by-capital-pool) lists each one as its
+own pool.
+
 ## Check a paper market
 
 The Run picker uses the same coverage list as the local paper service.
