@@ -416,7 +416,7 @@ market that a sealed forecast split withholds records no move until the split
 is revealed, and no market records one while the split cannot be read. See
 [ADR 0829](adr/0829-replay-withheld-markets.md). A capture writes its move
 under the watchlist's lock, so saving or removing a market at that instant
-answers 409 `watchlist_busy` ("Watchlist busy."), and the watchlist shows
+answers 409 `watchlist_busy`, and the watchlist shows
 "Watchlist unavailable. Reopen it to check what was saved." Try again.
 
 A move is delivered like any other alert: to desktop and email when you turn

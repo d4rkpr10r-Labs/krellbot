@@ -330,7 +330,7 @@ Each pass tries two eligible runs and one due watch per provider, then waits one
 
 Each limit is the number of public requests that may start in any rolling second for that provider, from 1 to 100. A request that finds the second full waits for a free slot instead of failing. It is refused as `local_read_budget` only after two seconds without one. Failures spend a slot. The worker records each slot before the request starts. An unreadable record counts as full for one second and is then replaced. If the clock steps back, spent slots free within a second. At one request per second the slowest Kalshi check still ends about 15 seconds after its first read, well inside the 60 second price limit. Slow replies add to that time.
 
-Repeated checks within a minute reuse the same trading key. The output lists checked runs, captures, gaps and due work still waiting. A run that fails is listed under `failed` with the class of its error, and the other runs and captures go on. A zero count does not certify a current book. Manual reads and other processes can also consume provider capacity.
+Repeated checks within a minute reuse the same trading key. The output lists checked runs, captures, gaps and due work still waiting. **Operations** shows the last pass of either collector, the page or the terminal worker, under **Continuous capture**. See [Continuous capture](operations-status.md#continuous-capture). A run that fails is listed under `failed` with the class of its error, and the other runs and captures go on. A zero count does not certify a current book. Manual reads and other processes can also consume provider capacity.
 
 ### Check observation age and provider delays
 

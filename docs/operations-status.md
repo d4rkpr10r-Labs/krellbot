@@ -1,4 +1,10 @@
-# Paper run health
+# Operations status
+
+**Operations** shows **Paper run health** and **Continuous capture**, each
+in a panel of its own that updates while the page is open. Neither panel
+says anything about the other.
+
+## Paper run health
 
 Open **Operations** and find **Paper run health**. While the page is open,
 the workstation pushes the health of each paper run every two seconds.
@@ -6,14 +12,14 @@ the workstation pushes the health of each paper run every two seconds.
 to ten seconds, and read again once a scheduled check has passed. The panel
 reads local records only. It never starts a check or calls a market.
 
-## Spot runs
+### Spot runs
 
 **Health** names the run's paper health in a word. **Run** describes the
 same state in a sentence, read from the same records by the same rule.
 **Next check** is the scheduler's next tick. A market read from local files
 has no scheduled check. **Deployments** shows each spot run's last check.
 
-## Event runs
+### Event runs
 
 **Last check** is when the run was last checked. **Next check (estimate)**
 places each run in the scheduler's rotation. Each tick checks up to two
@@ -23,7 +29,7 @@ a sleeping computer can change the order. The estimate does not know about
 the optional observation worker. See
 [Read the timing estimate](prediction-markets.md#read-the-timing-estimate).
 
-## When no time is shown
+### When no time is shown
 
 Krellbot never makes up a time. No next check is shown when automatic
 checks are off or cannot be read, when event feeds are offline, or for a
@@ -36,6 +42,25 @@ unknown, never as no runs.
 The freeze panel and the banner show the freeze. When a push sees the
 freeze change, they read it again at once.
 
+## Continuous capture
+
+**Continuous capture**, below **Paper run health**, shows the last capture
+pass: who ran it (the Markets page, the terminal worker, or a single
+`--once` pass of it), when it ended, and the request limits and budgets it
+ran with. For a pass that captured, it also shows what that pass checked,
+captured, recorded as gaps and left due, and any venue paused after provider
+failures. A pass of the terminal worker also shows its observation age. The
+95% figure appears only when every open watched market had an age.
+
+Only a pass writes this record, and reading it changes nothing. It says
+**Last seen**, never that capture runs. When no later pass is seen within
+30 seconds of the last one, it shows only who ran that pass and when. A
+missing, damaged or unreadable record, or one dated after this computer's
+clock, reads as unknown. With no current reading the panel says only that.
+A reading whose paper part cannot be read still shows its capture part. The
+record says nothing about the automatic paper checks, and they say nothing
+about capture. See [ADR 0627](adr/0627-last-capture-pass-in-operations.md).
+
 ## Connection
 
 The page keeps one stream open. The server checks the session before every
@@ -44,6 +69,7 @@ Each stream ends after about ten minutes and the browser opens a new one.
 At most four can be open at once.
 
 While the browser reconnects, the last reading stays, with its time. After
-20 seconds without a push, or when the stream closes, the reading is hidden.
+20 seconds without a push, or when the stream closes, the reading is hidden
+and **Continuous capture** says there is no current reading.
 Choose **Read once** for a dated reading or **Retry updates** to reconnect.
 Only a lost connection is announced to screen readers.

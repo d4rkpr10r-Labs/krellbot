@@ -14,7 +14,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from krellbot import notifications, paths
-from krellbot.application import global_loss, live_gate
+from krellbot.application import global_loss, live_gate, observation_summary
 from krellbot.application.capture import CaptureService, observation_age
 from krellbot.application.markets import PROVIDERS, _provider, prediction_offline
 from krellbot.application.prediction_runs import PredictionRuns, _RunBusy
@@ -37,6 +37,7 @@ OBSERVE_MS = 240_000  # The usual pace for a run that cannot buy.
 MAX_PAUSE_S = 64  # The longest pause after provider failures, even for a longer Retry-After.
 MAX_SPOT = 10  # The most due spot books one pass reads per exchange (ADR 0705).
 SPOT_GAP_S = 1  # The least time between two spot read starts on one exchange, whatever the budget.
+PASS_CAPTURES = 1  # The due watches one pass captures on each venue, from the terminal or the Markets page.
 # While another process holds the alert delivery record, the scheduler's delivery of its watchlist moves tries again
 # this often, then leaves them to a later pass: that process may have read its alerts before the move was recorded.
 DELIVERY_TRIES, DELIVERY_PAUSE_S = 5, 1.0
@@ -422,7 +423,7 @@ class ObservationScheduler:
 
     def step(self, *, check_budgets=None, capture_budgets=None, spot_budgets=None):
         checks = dict.fromkeys(PROVIDERS, 2) if check_budgets is None else check_budgets
-        captures = dict.fromkeys(PROVIDERS, 1) if capture_budgets is None else capture_budgets
+        captures = dict.fromkeys(PROVIDERS, PASS_CAPTURES) if capture_budgets is None else capture_budgets
         for limits in (checks, captures):
             if set(limits) - PROVIDERS.keys() or any(type(n) is not int or n < 0 for n in limits.values()):
                 raise ValueError("Invalid provider work budget.")
@@ -514,8 +515,20 @@ class ObservationScheduler:
             # As in step, with its default capture budget: a paused provider is asked nothing.
             paused = [p for p in PROVIDERS if self.windows[p].paused()]
             service = CaptureService(self.home, reader=self._capture, clock_ms=self.clock)
-            report = service.run_once({p: 0 if p in paused else 1 for p in PROVIDERS})
+            report = service.run_once({p: 0 if p in paused else PASS_CAPTURES for p in PROVIDERS})
             return {**report, "paused": paused}
+
+    def summary(self, report, *, source, once=False, spot_budget=0):
+        """The record of this pass for Operations, with this worker's request limits, or None (ADR 0627)."""
+        return observation_summary.record(
+            report,
+            source=source,
+            at_ms=self.clock(),
+            limits={p: window.limit for p, window in self.windows.items()},
+            budget=dict.fromkeys(PROVIDERS, PASS_CAPTURES),
+            once=once,
+            spot_budget=spot_budget,
+        )
 
     def serve(self, *, wait, emit=None, spot_budgets=None, **options):
         """Run passes one second apart until wait() returns True, holding the terminal worker locks throughout.
@@ -594,8 +607,16 @@ def main(argv=None):
     worker = ObservationScheduler(paths.home(), limits={p: getattr(args, p + "_reads") for p in PROVIDERS})
     spot_budgets = dict.fromkeys(SPOT_PROVIDERS, args.spot_budget) if args.spot_budget else None
 
+    # Operations reads the last pass from a small record (ADR 0627). Only a pass's report, with "runs", writes it,
+    # once printed and before the next pass: one small write, dropped if it fails or meets another write. A refused
+    # start, an error or a wait writes nothing.
     def emit(result):
+        row = None
+        if "runs" in result:
+            row = worker.summary(result, source="terminal", once=args.once, spot_budget=args.spot_budget)
         print(json.dumps(result, sort_keys=True), flush=True)
+        if row is not None:
+            observation_summary.publish(worker.home, row)
 
     try:
         if args.once:

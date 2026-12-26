@@ -3,7 +3,8 @@
 The page asks for one pass at a time while it is open. Each pass captures the due watches as a pass of the terminal
 worker does, through the same request windows, provider pauses, due times and capture lock. It never takes the
 worker lock. While a terminal worker runs in this home, the page has nothing to start and is refused, and a terminal
-worker that starts during a page pass waits for it, so a page never stops a terminal worker.
+worker that starts during a page pass waits for it, so a page never stops a terminal worker. Once a pass has
+answered, the workstation records it for Operations (ADR 0627), so the page never waits for that record.
 """
 
 from __future__ import annotations
@@ -13,8 +14,10 @@ import sqlite3
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
+from krellbot.application import observation_summary
 from krellbot.application.markets import prediction_offline
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.storage.database import StoreError
@@ -45,10 +48,15 @@ def _refused(code):
 
 
 def _pass(state):
-    """The worker's captures with its default budget and request limits, through the workstation's transport."""
+    """The worker's captures with its default budget and request limits, through the workstation's transport.
+
+    Also the pass's record for Operations, dated when the pass ended.
+    """
     from krellbot.application.observation_scheduler import ObservationScheduler
 
-    return ObservationScheduler(state.home, transport=state.prediction_transport).page_pass()
+    worker = ObservationScheduler(state.home, transport=state.prediction_transport)
+    report = worker.page_pass()
+    return report, worker.summary(report, source="page")
 
 
 def register(app: FastAPI) -> None:
@@ -73,7 +81,7 @@ def register(app: FastAPI) -> None:
         from krellbot.application.observation_scheduler import PagePassBusy, TerminalWorkerActive
 
         try:
-            report = await run_in_threadpool(_pass, state)
+            report, row = await run_in_threadpool(_pass, state)
         except TerminalWorkerActive:
             return _refused("terminal_worker_active")
         except PagePassBusy:
@@ -89,4 +97,7 @@ def register(app: FastAPI) -> None:
         except Exception as exc:  # noqa: BLE001 - such as a damaged archive row. Fixed words, and only the class logged.
             logging.getLogger("krellbot.api").warning("observation pass failed: %s", type(exc).__name__)
             return _refused("capture_unavailable")
-        return JSONResponse(report, headers=_NO_STORE)
+        # Written after the answer is sent, and dropped if it cannot be: the page never waits for it.
+        return JSONResponse(
+            report, headers=_NO_STORE, background=BackgroundTask(observation_summary.publish, state.home, row)
+        )
