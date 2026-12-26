@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./NotificationsPanel.signal.css";
+import { chatDestinations, chatNames, type ChatEvents } from "./notificationsClient";
 import type {
   NotificationChannelDelivery,
   NotificationDelivery,
@@ -12,7 +13,7 @@ const LOADING_TEXT = "Loading notification settings…";
 const LOAD_ERROR_PREFIX =
   "Could not load notification settings — check the workstation is running.";
 const HELPER_TEXT =
-  "Opt in to local desktop and/or email alerts. Acknowledgements stay in Operations. Telemetry is a separate opt-in and is not controlled here.";
+  "Choose desktop, email or chat alerts. Acknowledgements stay in Operations. Telemetry is a separate opt-in and is not controlled here.";
 const DESKTOP_LABEL = "Desktop notifications";
 const EMAIL_LABEL = "Email notifications";
 const DESKTOP_HINT = "Local only — no external credentials required.";
@@ -31,6 +32,9 @@ const CHANNEL_ORDER = [
 ] as const;
 // Widest ECMAScript Date range in ms; a larger ts would make toISOString throw.
 const MAX_DATE_MS = 8.64e15;
+// A watchlist move's chat send is noted as started before it begins and never retried.
+const WATCH_KIND = "watchlist_unusual_activity";
+const WATCH_NOT_RETRIED = "Watchlist moves are sent once and not retried.";
 
 export type NotificationsPanelProps = {
   client: NotificationsClient;
@@ -46,6 +50,19 @@ function formatDeliveryTs(ts: number): string {
     return "—";
   }
   return `${new Date(ms).toISOString().replace("T", " ").slice(0, 19)} UTC`;
+}
+
+function failureFollowUp(
+  name: string,
+  kind: string | null,
+  retrySeconds: number,
+  pending: number,
+): string {
+  const chat = (chatNames as string[]).includes(name);
+  if (chat && kind === WATCH_KIND && pending <= 0) {
+    return WATCH_NOT_RETRIED;
+  }
+  return retryText(retrySeconds, pending);
 }
 
 function retryText(retrySeconds: number, pending: number): string {
@@ -91,7 +108,7 @@ function ChannelDelivery({
           : {failure.message}
         </span>
         <span className="kbot-ops__notifications-delivery-text">
-          {retryText(retrySeconds, state.pending)}
+          {failureFollowUp(name, failure.kind, retrySeconds, state.pending)}
         </span>
         {state.last_sent_ts !== null ? (
           <span className="kbot-ops__notifications-delivery-text">
@@ -151,6 +168,7 @@ export function NotificationsPanel({
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [chatEvents, setChatEvents] = useState<ChatEvents>();
   const [desktopEnabled, setDesktopEnabled] = useState(false);
   const [emailEnabled, setEmailEnabled] = useState(false);
   const [emailTo, setEmailTo] = useState("");
@@ -190,6 +208,7 @@ export function NotificationsPanel({
   const applySettings = useCallback((next: NotificationSettings): void => {
     setSettings(next);
     setDesktopEnabled(next.desktop_enabled);
+    setChatEvents(next.chat_events);
     setEmailEnabled(next.email_enabled);
     const email = next.email ?? emptyEmail();
     setEmailTo(email.to);
@@ -240,7 +259,15 @@ export function NotificationsPanel({
     setFeedback(null);
     const portNum = Number.parseInt(smtpPort, 10);
     try {
+      // Membership matters, not checkbox order. A stale panel editing only
+      // desktop or email must never resubmit a previous chat opt-in.
+      const changedChat = chatEvents && chatNames.some((name) => {
+        const before = settings?.chat_events?.[name] ?? [];
+        return before.length !== chatEvents[name].length ||
+          before.some((event) => !chatEvents[name].includes(event));
+      });
       const next = await client.updateNotificationSettings({
+        ...(changedChat ? { chat_events: chatEvents, chat_revision: settings?.chat_revision } : {}),
         desktop_enabled: desktopEnabled,
         email_enabled: emailEnabled,
         email: {
@@ -252,6 +279,7 @@ export function NotificationsPanel({
       });
       applySettings(next);
       setFeedback("Notification settings saved.");
+      void loadDelivery();
     } catch (err) {
       setFeedback(
         `Save failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -262,6 +290,9 @@ export function NotificationsPanel({
     }
   }, [
     applySettings,
+    chatEvents,
+    settings,
+    loadDelivery,
     client,
     desktopEnabled,
     emailEnabled,
@@ -430,6 +461,43 @@ export function NotificationsPanel({
             </div>
           ) : null}
 
+          {chatEvents && settings.chat_event_labels && (
+            <>
+              <p className="kbot-ops__notifications-helper">
+                Chat sends only the selected alert names. Clear all selections and save to disconnect.
+                A watchlist alert means a YES midpoint moved by at least 10 percentage points.
+              </p>
+              {chatNames.map((name) => {
+                const [label, env] = chatDestinations[name];
+                const selected = chatEvents[name];
+                return (
+                  <details key={name}>
+                    <summary>{label} · {selected.length} selected</summary>
+                    <p className="kbot-ops__notifications-helper">
+                      {settings.chat_configured?.[name] ? "Destination configured." : "Set these environment variables before starting Krellbot."}
+                      {" "}<code className="kbot-ops__notifications-env">{env}</code>
+                    </p>
+                    {Object.entries(settings.chat_event_labels ?? {}).map(([kind, title]) => (
+                      <label key={kind} className="kbot-ops__notifications-toggle">
+                        <input
+                          type="checkbox"
+                          aria-label={label + " · " + title}
+                          checked={selected.includes(kind)}
+                          disabled={busy}
+                          onChange={(event) => setChatEvents({
+                            ...chatEvents,
+                            [name]: event.target.checked ? [...selected, kind] : selected.filter((id) => id !== kind),
+                          })}
+                        />
+                        <span className="kbot-ops__notifications-toggle-label">{title}</span>
+                      </label>
+                    ))}
+                  </details>
+                );
+              })}
+            </>
+          )}
+
           <div className="kbot-ops__notifications-actions">
             <button
               type="submit"
@@ -484,6 +552,15 @@ export function NotificationsPanel({
                   name={name}
                   label={label}
                   state={delivery.channels[name]}
+                  retrySeconds={delivery.retry_seconds}
+                />
+              ))}
+              {delivery.chat_channels && chatNames.map((name) => (
+                <ChannelDelivery
+                  key={name}
+                  name={name}
+                  label={chatDestinations[name][0]}
+                  state={delivery.chat_channels![name]}
                   retrySeconds={delivery.retry_seconds}
                 />
               ))}

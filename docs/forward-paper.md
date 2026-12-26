@@ -1,85 +1,385 @@
-# Forward paper
+# Forward paper accounts
 
-The local workstation accepts authenticated, same-origin POST requests with CSRF to
-`/api/v1/strategies/drafts/{revision_id}/forward-paper`. Choose a validated grid revision.
-This paper account has independent quote cash. A single operator step processes one new
-closed observation. No timer, remote venue, keys, or real funds are involved.
+A forward paper account runs one validated grid, basket or isolated margin revision on bars you
+send, one closed bar at a time. It has its own quote cash and holdings, apart from every paper
+wallet and from the paper engine's forward paper ledger. A basket's markets all share that one
+cash balance. A margin account holds at most one short or long position, with its collateral kept
+apart from its cash. There is no timer, venue, key, order or real money: the account moves only
+when you send the next bar. See [ADR 1011](adr/1011-forward-paper.md) for the design. A
+[maker account](#maker-accounts) is the one kind that reads recorded order books instead.
 
-1. Submit `{"action":"start","observation":...}` using the grid recording shape with
-   2–2048 consecutive bars ending at the latest close and at most 1 MiB per request.
-   Cash and fee assumptions are locked. Warm-up bars and any bar already open at start
-   cannot fill. One revision has one account. Fork a distinct revision for another.
-2. Read with `{"action":"read"}`. Keep the returned receipt. Check next_close_ms and
-   submit `{"action":"advance","receipt":"...","observation":...}` once that bar closes.
-   Supply venue, pair, timeframe and frames with just that candle and its aligned book for
-   depth mode. Omit cash and fee_bps. Timestamps are opening milliseconds. Keep the exact
-   interval, even when catching up. Catch-up bars a full interval late allow reductions
-   only. Verify the observations yourself. Other positions never use these marks.
-3. Submit `{"action":"close","receipt":"..."}` to stop future buys and request a sale on
-   the first bar opening at or after the request. Keep advancing until closed. Missing bids can delay a depth sale.
-   A freeze blocks new exposure and preserves exits. A freeze followed by release invalidates
-   the preceding bar's instruction. Reload after a conflict before submitting another step.
+## Review the plan first
 
-Paper risk reports the account separately with observed value, cash and fees, including
-any realized loss after close. Submitted marks expire according to the paper loss policy.
-A stale position under a configured loss limit holds new entries. Positive returns never
-offset losses on other accounts. At 100,000 bars including warm-up, an account automatically starts closing.
-Keep submitting observations until the last reduction fills.
+Open the saved revision in **Strategies**. Below the editor, **What this revision trades** opens
+with **Before this paper run**. For a grid it lists each level's buy, target and share of the
+grid's cash (its `max_account_pct` of the starting cash), how a level fills and its stop.
+For a basket it lists the targets, the drift band and the stops. Both say when an account bar
+may buy and what can be lost. A margin plan, which it does not read, shows **Unknown**, as does
+any plan it cannot state exactly. The review starts nothing: the account still checks the
+revision and every bar. See [ADR 1116](adr/1116-forward-plan-review.md). A
+[maker account](#maker-accounts) starts from a market and its settings, not a revision, so it
+has no plan to review here.
 
-## Basket accounts
+## In the workstation
 
-Start with a basket recording ending at the latest close. Omit frozen_ms. Forward freeze
-decisions always come from the workstation. On each advance, send venue, timeframe and
-series with the exact same pairs and one new closed candle per pair. The entire observation
-must align or the account stays unchanged. All purchases draw from one settlement balance
-after sales and fees. The risk dashboard reports the separate asset holdings in this pool.
+The account panel is on the same page, in the editor. Once a grid, basket or margin revision
+is validated and has no edits since it was saved, **Run this strategy** shows its replay and,
+below it, **Forward paper account**, which reads nothing until you choose **Read
+account**. With no account yet, it offers the start: paste or choose a file holding the
+recording the replay takes, without `frozen_ms`, that ends with the bar that closed most
+recently. Then it shows when the next bar opens and closes. Send that one bar once it has
+closed; **What to send for each bar** lists its fields. The panel cannot say whether a margin
+account's next bar needs a carry rate: work it out from the contract terms you started it with.
+Nothing advances by itself. To close, type `CLOSE`: the account makes no new entry and, from the first
+bar that opens after the request, sells every holding or closes any open margin position. A
+depth-limited grid sells only into recorded bids, so its sale waits while there are none. Keep
+sending bars until it reads closed.
 
-Close requests liquidate all assets at the first opening prices after the request, even during a
-freeze. A freeze by itself keeps stops and overweight sales while blocking new purchases.
+With a paper loss limit in the account's currency and the default price age of 300 seconds, an
+account that holds anything goes stale 5 minutes after each bar closes, so for most of every hour
+on 1-hour bars. The next loss check then freezes every new entry in this home until you send the
+next bar and release the freeze. A longer price age avoids this (see
+[With a paper loss limit](#with-a-paper-loss-limit)).
 
-## Margin accounts
+Each step carries the receipt of the account as you last read it. If no answer arrives, or the
+panel cannot check the one that does, it says it cannot tell whether the step counted and offers
+only a read: it never sends the step again for you. A refusal that means the account changed,
+for example after a step from another window, hides the old account until you read it again. So
+do `forward_replay_changed` and `forward_account_unreadable`, which every later step would get
+too. Paper risk names each account by its kind, its plan's id while it holds something, and the
+start of its revision. A [maker account](#maker-accounts) has no panel yet: its own commands
+start and step it, and paper risk names it by its kind and the start of its account id.
 
-Warm up with public instrument terms, synchronized trade and mark bars, and complete
-rates as in margin replay. Omit frozen_ms. Each subsequent observation supplies venue,
-pair, timeframe, one new trade candle in frames, one aligned mark in marks, and rates
-with the single applicable rate or an empty list between rates. Public terms, initial
-cash and fees are fixed at start. Verify the source yourself. Missing economics block
-the whole step. No order size at the venue is implied.
+## Commands
 
-Paper risk shows direction, absolute units and submitted mark. Open cost means current
-isolated collateral after carrying charges. Observed value includes unrealized movement.
-Free cash excludes both collateral and borrowed proceeds. Freezes still permit funding,
-stops, liquidation and buy-to-cover exits. Liquidation permanently closes this account.
+Send each command as a JSON `POST` of at most 1 MiB to
+`/api/v1/strategies/drafts/{revision_id}/forward-paper`, with the workstation session, its CSRF
+token and its own origin, like every other change. Each command has exactly these fields:
 
-## Workstation
+1. `{"action": "start", "observation": ...}` opens the account on a validated grid, basket or
+   margin revision. For a grid the observation has the grid replay's recording shape: `venue`,
+   `pair`, `timeframe`, `cash`, `fee_bps` and 2 to 2,048 consecutive `frames` that end with the
+   latest closed bar. For a basket it has the [basket replay](basket-replay.md)'s shape without
+   `frozen_ms`: `venue`, `timeframe`, `cash`, `fee_bps` and `series`, with 2 to 2,048 bars of
+   every market at the same times, within the 1 MiB limit. For a margin plan it has the
+   [margin replay](margin-replay.md)'s shape without `frozen_ms`: `venue`, `pair`, `timeframe`,
+   `cash`, `fee_bps`, 2 to 2,048 consecutive trade `frames` that end with the latest closed bar,
+   a mark bar at each of their times in `marks`, the contract terms in `instrument` and one
+   funding or borrow rate for each carry time in `rates`. The account decides which bars are
+   frozen. Cash, fees and contract terms are fixed from then on. None of these bars buys, and
+   neither does the bar open at the start unless you start in its first millisecond. One
+   revision has one account. Starting is refused while entries are frozen.
+2. `{"action": "read"}` returns the account. Keep its `receipt`. `next_close_ms` says when the
+   next bar closes.
+3. `{"action": "advance", "receipt": "...", "observation": ...}` adds that bar once it has
+   closed. For a grid send `venue`, `pair`, `timeframe` and `frames` holding just that bar, with
+   its book for a depth-limited grid. For a basket send `venue`, `timeframe` and `series`, with
+   just that bar of every market, each in a list of one. A basket observation that misses a
+   market, adds one, sends two bars or bars from different times is refused. For a margin plan
+   send `venue`, `pair`, `timeframe`, `frames` and `marks`, each holding just that bar, and
+   `rates`, holding the rate due at that bar's open or nothing when none is due. A missing,
+   early, late, repeated or extra mark or rate is refused, so each carry time is charged once.
+   Times are bar openings in milliseconds.
+4. `{"action": "close", "receipt": "..."}` stops buying. Each holding sells from the first bar
+   that opens after the request. A basket sells every asset at that bar's open, as `manual_exit`,
+   except one that opens at or below its stop, which sells there as `stop`. A margin position
+   pays or receives any carry due at that open, then closes at the trade open as `manual_exit`,
+   buying a short back or selling a long, unless its opening mark liquidates it or the open
+   passes its stop first. Keep sending bars until the account reads `closed`: a depth-limited
+   sale waits for bids that were not there before.
 
-In Strategies, open the exact saved grid, basket or margin revision and validate it.
-Expand **Forward paper account**. Use **Read account** to recover an existing receipt
-after reload. To begin a new account paste the warm-up JSON and select **Start forward
-paper**. Paste the single observation for the displayed UTC close before choosing
-**Process next close**. After a conflict or timeout, read again before repeating a step.
-To stop, type CLOSE and select **Request closure**. Continue until the account says closed.
-Check each holding and the freshness of its submitted close or mark in Paper risk.
-The separate replay control never changes this account.
+Every answer has `revision_id`, `status` (`active`, `closing` or `closed`), `receipt`,
+`next_close_ms`, `blocked` (the last bar could not buy) and `result`, the grid, basket or margin
+replay's result over every bar so far. Until a close sells, a basket's result is exactly the
+basket replay of the account's bars with the bars that could not buy as `frozen_ms`, with `mode`
+reading `forward_paper`. A margin account's result is the margin replay of its bars, marks and
+rates in the same way. A close has no one-shot equivalent: the bar it sells on reads `close`.
+A receipt is good for one change. After a refusal or a conflict, read the account again before
+the next step.
+
+## When a bar may buy
+
+A bar's buys wait from the moment it opens, so a freeze during the bar must stop them even if
+you send the bar later. The account therefore checks the entry freeze when it starts and at
+every step, and records when it looked and the freeze generation it saw. The generation
+changes on every freeze and every release. A new bar may buy only if:
+
+- the newest check taken at or before the bar opened found entries not frozen, and the
+  generation has not changed since;
+- it is the latest closed bar by this computer's clock and no close was requested;
+- with paper loss limits set, every limit stays clear with the bar's sales counted, and, if
+  the account's currency has a limit, the bar closed no longer ago than the price age.
+
+These are checked again when the step is saved. Otherwise the bar still counts and its sales
+and stops still fill, but it buys nothing. In practice:
+
+- The bar open at the start buys only if you started in its first millisecond. The next one
+  can.
+- A freeze engaged and released while a bar is open stops that bar's buys, even if the step
+  for the bar before it was sent after the release.
+- After a release, buying resumes from the first bar that opens after your next step.
+- If you send every bar a minute after it closes, the account still buys. Each bar relies on
+  the check from the step you sent a minute after the bar before it opened, so a freeze engaged
+  and released within one bar's time stops the buys of at most three bars.
+- A bar sent after downtime can only sell.
+
+For a margin plan, these rules decide whether a bar may open a new short or long. Buying a short
+back or selling a long only reduces the position, so carry, liquidation at the mark, the stop,
+the exit signal and a close happen on every bar, frozen, late or closing. Where this guide says a
+bar can only sell, a margin bar can only reduce. A liquidated account stays open, and a later
+entry signal may open a new position under these same rules.
+
+These rules trust this computer's clock. A clock that runs behind lets a bar rely on a check
+taken after it opened, by as much as the clock is behind. A clock set back between steps never
+records a check before an earlier one. A clock set ahead records its checks at the time it
+shows, so once it is corrected the account can only sell until real time passes the last check
+it recorded.
+
+## During an entry freeze
+
+A freeze stops an account's new buys: starting an account is refused, and a bar sent while
+entries are frozen opens nothing new, so a grid's resting buy cannot fill. It closes nothing. On
+each bar you send, a grid's target sales, stops and signal exits still fill, and so do a
+basket's rebalancing sales, stops and signal exits. A margin account's frozen bar opens no new
+short or long, but carry, liquidation, its stop and its exit signal still act. A close request
+is still accepted: from the next bar it sells the holdings, or closes a margin position by
+buying a short back or selling a long, as described under [Commands](#commands). A maker
+account's step during a freeze cancels its bid as `frozen` before reading the book, and its
+offer still sells; a close cancels both quotes, and each later book sells what is held into the
+bids it shows.
+
+The banner's **What continues?** lists each account that holds something or holds cash back for
+a resting buy, under **Forward paper accounts**: its kind, venue, markets, status (`active`
+reads **running**, `closing` reads **close requested**), the exact quantity of each asset it
+holds and the cash held back, in the account's currency. It shows no price, cost or result. The
+list reads every account file whole, as read, advance and close do, but it replays nothing,
+takes no lock and writes nothing. A file that fails the checks those commands make, even one
+that holds nothing, or a folder that cannot be listed makes the whole summary unavailable
+instead of shortening the list. On Windows, a step or close that saves while the list is reading
+that file answers `forward_busy`, or `maker_busy` for a maker account; retry it.
+
+A margin account's row shows the size and side of its position, such as `holds 0.5 BTC short`,
+and no cash held back, since it never holds any. While one is listed, a line adds that a margin
+account opens no new short or long during a freeze and that its stop, exit or close buys a short
+back or sells a long.
+
+A maker account's row shows the units it holds and the cash its resting bid holds back. While
+one is listed, a line adds that a maker account moves only when you step it, on recorded books
+rather than bars, that each step during a freeze cancels its bid while its offer still sells,
+and that a close cancels both quotes, then sells into the bids later books show.
+
+## In paper risk
+
+Paper risk shows each account as its own pool, valued at its own last closed bar, or a maker
+account at the best bid of its last book, under the same age rule as the shared marks. Its bars
+and books never price anything else, and its gains never offset another pool's loss.
+
+A basket is one pool with one position for each asset it holds, showing that asset's open
+amount, each valued at its own market's last close. Open cost is what the units still held
+cost, the oldest sold first, without fees. Every market's bar closes at the same time, so the
+prices go stale together. If any of them is stale or unknown, the whole pool has no value and
+reads stale or unknown: gains in one asset are never counted without the others.
+
+A margin account is one pool with at most one position. Its quantity is the position's size,
+never negative, and its side says which way it faces, such as `BTC short`. Cash is what the
+account holds apart from its collateral, so a short's borrowed proceeds are never cash. Open cost
+is the margin the position posted, without fees. The position is worth its isolated collateral
+at the last mark you sent: what a close there would return before fees. The paper result is
+therefore the account's equity less its starting cash.
+
+A liquidation, or a stop or close filled at a price past the collateral, can leave a loss
+beyond it. That loss shows only in the account's result, as `uncovered`, and never in paper
+risk: the account never pays it, so it is not in cash, the open value or the paper result, as
+in the one-shot replay. The account has then lost the margin the position posted and its
+opening fee. A loss limit in that currency counts this loss less any earlier gain of the same
+account. A gain elsewhere in that currency, such as a paper wallet's, also offsets it, though
+another forward account's gain never does, so the limit trips only if what remains reaches it.
+
+Paper risk reads only an account's first line, its head, and checks it against the file's size.
+If a head cannot be read, paper risk says forward paper accounts are unavailable and every loss
+limit reads as unknown, which freezes new entries while a limit is set. Damage further into the
+file, behind an intact head, shows when a command reads the whole file: read, advance and close
+refuse it with `forward_account_unreadable` (`maker_account_unreadable` for a maker account),
+and the freeze summary is unavailable while entries are frozen. Until you retire that account,
+paper risk keeps showing the pool its head records. The file is never repaired or reset for you.
+
+## With a paper loss limit
+
+A grid, basket or margin account is valued only at the close of the last bar you sent (for a
+maker account, see [Maker accounts](#maker-accounts)). With a paper loss limit in its currency,
+an account that holds anything goes stale once that close is older than the limit's price age:
+300 seconds unless you change it, against a shortest bar of 1 hour. The limit is then stale, and
+the next loss check freezes every new entry in this home, live ones included, until you send the
+next bar and release the freeze in **Operations → Release entry freeze**. A bar you send later
+than the price age after its close buys nothing, and while the account holds it freezes entries
+at once.
+
+To avoid this, set the price age (`max_age_seconds`, see [Global paper loss](global-paper-loss.md))
+longer than one bar plus your usual delay in sending it: for example 4,500 seconds for 1-hour
+bars sent up to 15 minutes late. The price age applies to every paper price, so a longer one
+also lets older spot closes and bids count as current.
+
+## Retiring an account by hand
+
+There is no command to delete an account yet. To retire a stuck or damaged one, stop the
+workstation and delete `run/forward-v1/<revision_id>.json` in the Krellbot home, with any
+`<revision_id>.<random>.tmp` file beside it. This loses the account's bars, fills, holding and
+receipt. Its pool leaves paper risk, so the loss limits stop counting it, including any loss it
+realized. Start the workstation and release the freeze if it is engaged. The revision can then
+start a new, flat account. A maker account's file is `<account_id>.json` instead, named by the
+`account_id` its answers carry, with any `<account_id>.<random>.tmp` file beside it. This loses
+its books, fills, holding and receipt, and its pair can then start a new, flat account.
+
+## Refusals
+
+The grid routes' shared checks answer first, in this order: 403 for a foreign host or origin or
+a missing session or CSRF token; 404 `draft_not_found` for a malformed revision id; 400
+`invalid_request` for query parameters or a body that is not `application/json`; and 413
+`recording_too_large` past 1 MiB. A start also needs the saved revision to be a validated grid,
+basket or margin plan (`draft_not_found`, `grid_not_validated`, `basket_not_validated`,
+`margin_not_validated`, or `grid_revision_unreadable` when the saved revision cannot be read at
+all). A basket must also be one the engine can run, whatever its bars: `forward_plan_refused`
+when its markets, targets and account cap do not fit together. After the start the account keeps
+its own copy of the plan, so editing or deleting the draft changes nothing.
+
+Every refusal leaves the account as it was and carries a fixed code:
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_forward_command` | Not one of the four commands with exactly its fields |
+| 400 | `invalid_forward_observation` | Not a valid recording, the wrong market, not exactly the next bar of every market, a margin bar without exactly its mark and the rate due at its open, not closed yet, a start that does not end at the latest closed bar, or a basket or margin bar whose amounts need more digits than its exact ledger holds |
+| 404 | `forward_account_not_found` | This revision has no account |
+| 409 | `forward_account_exists` | This revision already has one |
+| 409 | `forward_plan_refused` | A basket whose markets, targets and account cap do not fit together: markets in two quote currencies or naming one asset twice, a target with no market, a market with no target, a pair the engine cannot read, or asset weights over the cap |
+| 409 | `forward_entries_frozen` | A start while entries are frozen |
+| 409 | `forward_receipt_stale` | The account changed since that receipt |
+| 409 | `forward_close_requested` | A close was already requested |
+| 409 | `forward_account_closed` | The account is closed |
+| 409 | `forward_history_full` | 100,000 bars of any market, 1,000,000 book rows or 100,000 fills |
+| 409 | `forward_replay_changed` | This version replays the account's bars differently |
+| 409 | `forward_busy` | Another entry change holds the freeze lock, or on Windows a reader holds the file open or the file is read-only; retry after a second |
+| 500 | `forward_account_unreadable` | The account file fails its checks |
+| 500 | `forward_account_unwritable` | The account could not be saved |
+
+An account that comes within 1% of a history limit closes itself: that bar makes no new entry,
+and from the next bar it sells its holdings or closes its margin position, as after a close
+request. A bar that would take the account past these limits, or its file past 128 MiB or its
+head past 64 KiB, is refused and changes nothing. Bars go in order, so if the next bar cannot fit,
+nothing the account still holds, such as a depth-limited sale still waiting for bids, can sell or
+close, and the holding goes stale. With a paper loss limit in its currency that
+freezes new entries: retire the account as described in
+[Retiring an account by hand](#retiring-an-account-by-hand). Each step replays every bar since
+the start, so it takes longer as the account grows (see the ADR).
+
+On Windows a step can save the bar without its buys even when they were allowed: if a reader
+holds the file open when the step's buying version replaces the one that only sells, the
+selling version stays and the answer reads `blocked`. A read-only account file answers
+`forward_busy` to every step until you clear its read-only attribute.
+
+A basket or margin bar whose amounts need more digits than the exact ledger holds is refused.
+Sent again once it is no longer the latest closed bar, it can only sell, or reduce a margin
+position, which may need fewer digits. If it is still refused, the account cannot move past that
+bar: retire it as described in [Retiring an account by hand](#retiring-an-account-by-hand).
 
 ## Maker accounts
 
-POST a JSON object to `/api/v1/paper/forward-maker` through the authenticated local
-session with CSRF. Include venue, pair and action. For `start`, include settings with
-cash, quantity and max_inventory as fixed-point strings, lifetime in observations
-and reprice_bps as integers. The market must be supported by the spot recorder and
-have a known quote currency. A market has one account starting with zero units.
-A close permanently retires that account. Use `read` to recover its latest receipt.
+A maker account rests the [quote replay](maker-replay.md)'s one bid and one offer on a Coinbase
+or Kraken pair, and keeps them from one recorded book to the next, across restarts. The pair must
+be one the local recorder supports and Krellbot reads as one base and quote: a Kraken symbol that
+reads two ways, such as SHIBUSD or XRPRLUSD, has no maker account. Each pair has at most one, and
+on Kraken a legacy key and its short name, such as XXBTZUSD and XBTUSD, are one pair. The account
+keeps the spelling it was started with and reads only the books recorded under it, so keep
+recording that spelling until the account reads `closed`. Its base and quote are read once, at
+the start, so a later version that reads pairs differently still finds and values it as it
+started. It starts flat with the cash you enter and never touches a paper wallet. Its fills are
+estimated from recorded books: they are not real fills, live evidence or a measure of market
+performance. The place in line and the size really available are unknown, and only size a
+recorded book shows can fill a quote. See [ADR 1012](adr/1012-forward-maker.md) for the design.
 
-Use `advance` with that receipt to check the newest fresh local snapshot. Books must
-be less than 30 seconds old. Only a later, distinct book can support a fill. A skipped
-sequence, a recording gap or a 30-second interval cancels both quotes before the next
-match. A freeze cancels bids on the next check. A frozen offer may still sell inventory.
-Risk shows cash, reserves and holdings valued at the last processed bid. Fee assumptions
-use the initial paper venue rate. Global loss checks run during admission and after each
-commit. Positive results cannot offset losses in other pools.
+Send each command as a JSON `POST` of at most 4,096 bytes to `/api/v1/paper/forward-maker`, with
+the workstation session, its CSRF token and its own origin. Each command names the `venue` and
+`pair` and has exactly these fields:
 
-Use `close` with the last receipt to cancel quotes immediately. Supply another check
-to sell existing inventory against observed bids. Keep advancing until the response
-shows closed. Each advance returns only that check's transitions and the current
-balance. The local maker-v1 ledger retains earlier steps and book fingerprints.
+1. `{"action": "start", "venue": ..., "pair": ..., "settings": ...}` opens the account. The
+   settings are the replay's `cash`, `quantity`, `max_inventory`, `lifetime` and `reprice_bps`,
+   with its limits. It needs a book recorded in the last 30 seconds, and that book places
+   nothing. Starting is refused while entries are frozen, and when the pair already has an
+   account under either Kraken spelling, whatever its settings.
+2. `{"action": "read", ...}` returns the account. Keep its `receipt`.
+3. `{"action": "advance", ..., "receipt": "..."}` reads the newest book recorded under the pair
+   the account started with, if it is newer than the last one read. It never takes a book from
+   you.
+4. `{"action": "close", ..., "receipt": "..."}` cancels both quotes at once. Each later book
+   sells what is held into the bids it shows, best first, at their own prices, only size not
+   already taken, and buys nothing. Keep stepping until the account reads `closed`.
+
+Every answer has `account_id`, `status`, `receipt`, the `quotes` resting, `cash`, `inventory`,
+the cash and units the quotes hold back, `open_cost`, `realized_after_fees`, `books_read`, the
+`last_book` and the last `step`, with its book, events and fills. `step.gap` says the book did
+not follow the last one, and `step.blocked` that it could not bid.
+
+Every book needs its own step. A book follows the last one only if it is the next row the
+recorder kept for the pair, is not marked late, came under 30 seconds after it, shows a higher
+exchange sequence on Coinbase, repeats no reply of the last 63 books, across a gap too, and the
+last book is still recorded as it was read. Otherwise, as after a missed book, a gap row, a new
+recorder archive or a pruned or edited recording, both quotes are cancelled as `gap` before the
+book is read, and the book then quotes again under the rules below. A day boundary changes nothing.
+From the start until the first gap or close, the account's books, events, fills and balances
+are exactly the quote replay's over the same books with the books that could not bid as
+`frozen`, apart from the replay's `end_of_window` cancels.
+
+A book may bid under the rules for a bar, with the book's recording time for the bar's open: it
+must be under 30 seconds old, the freeze generation unchanged since a check taken at or before
+it was recorded, no close requested, every paper loss limit clear with its sales counted, and
+the book within the price age of any limit in the account's currency. These are checked again
+when the step is saved. Otherwise the bid is cancelled as `frozen` before the book is read and
+no bid is placed, but the offer still sells.
+
+In paper risk the account is one pool, named by its kind and the start of its `account_id`, and
+valued at the best bid of the last book read (`Bid`) under the same age rule. A stale bid
+refreshes only when a step reads a newer book. Open cost is what the units still held cost,
+oldest first, without fees. A closed account has no position, and its realized result still
+counts in the loss limits. One account's gain never offsets another pool's loss. As with every
+forward account, the paper risk and loss limit rules above apply.
+
+With a paper loss limit in its currency, an account that holds units goes stale once the last
+book it read is older than the limit's price age: 300 seconds unless you change it. The recorder
+keeps a book every 15 seconds, but nothing steps the account for you. The limit is then stale,
+and the next loss check freezes every new entry in this home, live ones included, until a step
+reads a current book and you release the freeze in **Operations → Release entry freeze**. While
+an account holds units, step it at least once per price age, or close it and step it until it
+reads `closed` before you leave it or stop the recorder.
+
+An account reads at most 10,000 books. Within 1% of that it closes itself, cancelling its quotes
+as `history_limit`, and later books sell what it holds. Each step rewrites the whole file, about
+1.1 KB a book, and a step that may bid writes it twice (see the ADR). To change the settings or
+retire an account, stop the workstation and delete `run/forward-v1/<account_id>.json`, with any
+`<account_id>.<random>.tmp` file beside it, as for other accounts. A version of Krellbot without
+maker accounts cannot read their files: paper risk then reports forward accounts unavailable and
+every loss limit unknown, so retire them before going back to one.
+
+On Windows a step can save the book without its bid even when entries were allowed: if a reader
+holds the file open when the version with the bid replaces the one without it, the version
+without the bid stays and the answer reads `blocked`. A read-only account file answers
+`maker_busy` to every step and close until you clear its read-only attribute.
+
+Every refusal leaves the account as it was. The shared checks answer first: 403 for a foreign
+host or origin or a missing session or CSRF token, 400 `invalid_request` for query parameters or
+a body that is not `application/json`, and 413 `maker_request_too_large` past 4,096 bytes.
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_maker_command` | Not one of the four commands with exactly its fields, a pair the recorder does not support, a start on a pair that reads as more than one base and quote (SHIBUSD, XRPRLUSD), or settings outside the replay's limits |
+| 404 | `maker_account_not_found` | This pair has no account |
+| 409 | `maker_account_exists` | This pair already has one, under either Kraken spelling |
+| 409 | `maker_book_unavailable` | The newest row recorded under the pair the account started with (for a start, the pair sent) has no readable book or is stamped ahead of this computer's clock, or a start's book is 30 seconds old or more |
+| 409 | `maker_no_new_book` | Nothing newer than the last book read has been recorded under the pair the account started with |
+| 409 | `maker_entries_frozen` | A start while entries are frozen or a paper loss limit holds them |
+| 409 | `maker_receipt_stale` | The account changed since that receipt |
+| 409 | `maker_close_requested` | A close was already requested |
+| 409 | `maker_account_closed` | The account is closed |
+| 409 | `maker_history_full` | The account has read 10,000 books |
+| 409 | `maker_fill_model_changed` | This version fills the account's quotes differently. While it holds units, a paper loss limit in its currency freezes new entries once its last book goes stale: step or close it with the version that opened it, or retire it as described in [Retiring an account by hand](#retiring-an-account-by-hand) |
+| 409 | `maker_busy` | Another entry change holds the freeze lock, or on Windows a reader holds the file open or the file is read-only; retry after a second |
+| 500 | `maker_account_unreadable` | The account file fails its checks |
+| 500 | `maker_account_unwritable` | The account could not be saved |

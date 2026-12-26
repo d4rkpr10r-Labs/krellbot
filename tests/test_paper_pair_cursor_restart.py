@@ -14,6 +14,7 @@ PROCESS = """
 import json
 import os
 import sys
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
@@ -33,12 +34,15 @@ assert os.environ['PYTHON_KEYRING_BACKEND'] == 'tests.fakes.fake_keyring.FakeKey
 assert type(keyring.get_keyring()).__name__ == 'FakeKeyring'
 home = Path(os.environ['KRELLBOT_HOME'])
 stage, mode = sys.argv[1:]
+# Windows can reuse a PID as soon as a child exits. Identify this interpreter
+# independently, and have the parent check the PID against its actual launch.
+identity = {'pid': os.getpid(), 'parent_pid': os.getppid(), 'interpreter': uuid.uuid4().hex, 'stage': stage}
 if stage == 'legacy':
     markers = {'last_applied_ts': 100} if mode == 'scalar' else {}
     if mode == 'mixed':
         markers = {'last_applied_ts': 100, 'last_applied_ts_by_pair': {PAIRS[0]: 10}}
     legacy_state(home, **markers)
-    print(json.dumps({'pid': os.getpid(), 'stage': stage, 'state': saved(home)}))
+    print(json.dumps({**identity, 'state': saved(home)}))
     sys.exit(0)
 
 bars = {PAIRS[0]: [bar(100), bar(0, '1')], PAIRS[1]: [bar(10), bar(0, '1')]}
@@ -61,7 +65,7 @@ if stage == 'entry':
         venue.place_entry_with_stop('entry-' + pair, Decimal(5), Decimal(8), pair=pair)
 else:
     venue.snapshot()
-print(json.dumps({'pid': os.getpid(), 'stage': stage, 'loaded': loaded, 'state': saved(home)}))
+print(json.dumps({**identity, 'loaded': loaded, 'state': saved(home)}))
 """
 
 
@@ -76,17 +80,32 @@ def run_process(home: Path, stage: str, mode: str, sequence: int) -> dict:
     )
     argv = [sys.executable, "-c", PROCESS, stage, mode]
     cwd = Path(__file__).resolve().parents[1]
-    result = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=30, check=False)
+    with subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
     record = {
         "argv": argv,
         "cwd": str(cwd),
-        "exit": result.returncode,
-        "stdout": result.stdout,
-        "stderr": result.stderr,
+        "exit": process.returncode,
+        "stdout": stdout,
+        "stderr": stderr,
     }
     (home / f"process-{sequence}-{stage}.json").write_text(json.dumps(record, indent=2))
-    assert result.returncode == 0, result.stdout + result.stderr
-    body = json.loads(result.stdout)
+    assert process.returncode == 0, stdout + stderr
+    body = json.loads(stdout)
+    # A Windows venv redirector can be the process launched by Popen and
+    # start the interpreter as its own child. Verify the full direct path
+    # or that single launcher hop while allowing PID reuse between stages.
+    assert body["pid"] != os.getpid()
+    if body["pid"] == process.pid:
+        assert body["parent_pid"] == os.getpid()
+    else:
+        assert body["parent_pid"] == process.pid
+    assert body["stage"] == stage
     print(json.dumps({"mode": mode, **body}))
     return body
 
@@ -122,7 +141,7 @@ def test_ordinary_pair_cursors_survive_distinct_processes_without_skipping_slow_
     assert_sold(filled, {PAIRS[0]: 200, PAIRS[1]: 20}, 2)
     repeated = run_process(tmp_path, "fill", "ordinary", 4)
     assert repeated["state"] == filled["state"]
-    assert len({body["pid"] for body in [entry, restarted, filled, repeated]}) == 4
+    assert len({body["interpreter"] for body in [entry, restarted, filled, repeated]}) == 4
 
 
 @pytest.mark.parametrize(
@@ -146,4 +165,4 @@ def test_legacy_file_migration_then_independent_new_process_restart(tmp_path, mo
     assert_sold(filled, after, 0)
     repeated = run_process(tmp_path, "fill", mode, 5)
     assert repeated["state"] == filled["state"]
-    assert len({body["pid"] for body in [created, migrated, restarted, filled, repeated]}) == 5
+    assert len({body["interpreter"] for body in [created, migrated, restarted, filled, repeated]}) == 5
