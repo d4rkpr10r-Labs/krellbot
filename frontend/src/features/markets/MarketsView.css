@@ -308,6 +308,8 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
 }
 
 .market-watch-row button { min-height: 44px; }
+/* Continuous capture's controls and its last and next pass, in the watchlist panel. */
+.market-continuous { display: grid; gap: var(--space-2); min-width: 0; }
 /* A watched range spans the row under the contract and its Remove button. */
 .market-watch-recording { grid-column: 1 / -1; min-width: 0; }
 /* Names a row's recording controls for a screen reader; the row already shows its title. */

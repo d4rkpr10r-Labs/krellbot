@@ -762,9 +762,10 @@ def register(app: FastAPI) -> None:
                 )
             )
 
-    from krellbot.api import watch_recording
+    from krellbot.api import observation_pass, watch_recording
 
     watch_recording.register(app)
+    observation_pass.register(app)
 
     @app.get("/api/v1/prediction-forecasts")
     def forecast_registry(request: Request):
