@@ -647,44 +647,108 @@ function liveCloseMessage(code: string, message: string): string {
 
 // Navigation can unmount even StatusPanel. Keep only the last operation per
 // market in this tab. A typed confirmation never leaves its session and run.
-type CloseState = { pending: true } | { pending: false; text: string; ok: boolean };
+type CloseState = { pending: true } | { pending: false; text: string; ok: boolean; armRef?: string };
+type EntryAnswer = { ok: boolean; text: string; check?: boolean };
+const entryRequests = new Set<string>();
 const liveCloses = new Map<string, CloseState>();
-const closeListeners = new Set<() => void>();
+const liveListeners = new Set<() => void>();
 
-function subscribeClose(listener: () => void) {
-  closeListeners.add(listener);
-  return () => { closeListeners.delete(listener); };
+function subscribeLive(listener: () => void) {
+  liveListeners.add(listener);
+  return () => { liveListeners.delete(listener); };
 }
 
 function publishClose(market: string, state: CloseState) {
   liveCloses.set(market, state);
-  closeListeners.forEach((notify) => notify());
+  liveListeners.forEach((notify) => notify());
 }
 
-function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopInFlight, renderStop }: {
+function markEntryRequest(ref: string, pending: boolean) {
+  if (pending) entryRequests.add(ref);
+  else entryRequests.delete(ref);
+  liveListeners.forEach((notify) => notify());
+}
+
+function LiveClosePanel({
+  venue, pair, pack, paused, armRef, runRef, operatorHeld, stale, onChanged, onRefresh, stopping, stopInFlight, renderStop,
+}: {
   venue: string;
   pair: string;
   pack: string;
-  paused: boolean;
+  paused?: boolean;
+  armRef?: string;
+  runRef?: string;
+  operatorHeld?: boolean;
+  stale: boolean;
   onChanged: () => void;
+  onRefresh: (changed?: boolean) => Promise<void>;
   stopping: boolean;
   stopInFlight: () => boolean;
   renderStop: (venue: string, closing: boolean) => JSX.Element;
 }) {
   const disclosure = useId();
+  const entryDisclosure = useId();
   const [typed, setTyped] = useState("");
   const market = JSON.stringify([venue, pair]);
-  const operation = useSyncExternalStore(subscribeClose, () => liveCloses.get(market));
+  const operation = useSyncExternalStore(subscribeLive, () => liveCloses.get(market));
   const pending = operation?.pending === true;
-  const answer = operation && !operation.pending ? operation : null;
+  const answer = operation && !operation.pending && operation.armRef === armRef ? operation : null;
+  const changing = useSyncExternalStore(subscribeLive, () => !!armRef && entryRequests.has(armRef));
+  const [entryAnswer, setEntryAnswer] = useState<EntryAnswer | null>(() => changing
+    ? { ok: false, check: true, text: "A request was pending when you opened this run. Refresh status to check new buys." }
+    : null);
+  // A restore or other safety hold alone is never an invitation to resume.
+  const action = armRef && runRef && /^[0-9a-f]{64}$/.test(runRef)
+    ? paused === true && operatorHeld === true ? "resume"
+      : paused === false && operatorHeld === false ? "pause" : null
+    : null;
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
 
+  async function changeEntries() {
+    if (!armRef || !runRef || !action || stale || entryAnswer?.check || stopInFlight() ||
+        entryRequests.has(armRef) || liveCloses.get(market)?.pending) return;
+    markEntryRequest(armRef, true);
+    setTyped("");
+    setEntryAnswer(null);
+    try {
+      const resume = action === "resume";
+      const result = await postLiveControl(venue, pair, {
+        command: resume ? "live.resume_entries" : "live.pause_entries", runRef,
+      });
+      if (!mounted.current) return;
+      if (!result || typeof result.message !== "string" || !result.message.trim() ||
+          typeof result.code !== "string" || !result.code.trim() ||
+          (result.schema_version !== undefined && result.schema_version !== "1")) {
+        throw new Error("Unrecognized answer");
+      }
+      if (result.ok === false && result.effect === "refused") {
+        const check = ["armed_again", "not_armed", "stored_mode_not_live", "live_pause_unavailable"].includes(result.code);
+        setEntryAnswer({ ok: false, text: result.message, check });
+        return;
+      }
+      const changed = result.effect === "changed" && result.code === (resume ? "entries_resumed" : "entries_paused");
+      const unchanged = result.effect === "unchanged" && result.code === (resume ? "already_resumed" : "already_paused");
+      if (result.ok !== true || (!changed && !unchanged)) throw new Error("Unconfirmed change");
+      // Only status decides which control to offer next, including after a Close.
+      await onRefresh(changed);
+      if (mounted.current) setEntryAnswer({ ok: true, text: result.message });
+    } catch {
+      if (mounted.current) setEntryAnswer({
+        ok: false, check: true,
+        text: "Live control outcome unknown. Refresh status before acting on new buys again.",
+      });
+    } finally {
+      markEntryRequest(armRef, false);
+    }
+  }
+
   async function close() {
-    if (stopInFlight() || liveCloses.get(market)?.pending || typed !== pair) return;
+    if (stopInFlight() || liveCloses.get(market)?.pending || (armRef && entryRequests.has(armRef)) || typed !== pair) return;
+    if (!entryAnswer?.check) setEntryAnswer(null);
     publishClose(market, { pending: true });
     let result: PaperCommandResult | null;
     try {
@@ -701,10 +765,10 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopIn
       (result.ok && result.effect !== "changed")
     ) {
       if (mounted.current) setTyped("");
-      publishClose(market, { pending: false, text: LIVE_CLOSE_UNKNOWN, ok: false });
+      publishClose(market, { pending: false, armRef, text: LIVE_CLOSE_UNKNOWN, ok: false });
       return;
     }
-    publishClose(market, { pending: false, text: liveCloseMessage(result.code, result.message), ok: result.ok });
+    publishClose(market, { pending: false, armRef, text: liveCloseMessage(result.code, result.message), ok: result.ok });
     if (mounted.current && result.effect === "changed") {
       setTyped("");
       onChanged();
@@ -716,12 +780,45 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopIn
       <section className="kbot-paper-status" aria-label="Live controls">
         <header className="kbot-paper-status__head">
           <h2 className="kbot-paper-status__title">Live status</h2>
-          <p className="kbot-paper-status__next">Next: close the position, or engage the kill switch in Operations</p>
+          <p className="kbot-paper-status__next">{action
+            ? "Manage new buys, close the position or stop this run."
+            : "Next: close the position, or engage the kill switch in Operations"}</p>
         </header>
         <div className="kbot-paper-status__body">
           <p className="kbot-paper-status__identity">{pack} · {venue} · {pair}</p>
-          {paused && <p>New buys on this run are off.</p>}
-          <p>Krellbot cannot pause or resume a live run yet. The kill switch in Operations stops new buys on every live run.</p>
+          {paused && !changing && !entryAnswer?.check && !stale && <p>New buys on this run are off.</p>}
+          {action ? (
+            <>
+              <button
+                key={action}
+                type="button"
+                className="kbot-paper-status__action kbot-paper-status__action--caution"
+                aria-describedby={entryDisclosure}
+                disabled={pending || stopping || changing || stale || entryAnswer?.check}
+                onClick={() => void changeEntries()}
+              >
+                {action === "pause" ? "Pause new buys" : "Resume new buys"}
+              </button>
+              <p id={entryDisclosure}>{action === "pause"
+                ? "Pause blocks new buys for this run only. Exits, stop repair, reconciliation and Close keep working."
+                : "Resume lifts the Pause or Close hold. This run can buy real coins again only if every safety check passes."}</p>
+            </>
+          ) : (
+            <p>{paused && operatorHeld === false
+              ? "A separate safety hold keeps new buys off. Resume cannot lift it."
+              : "Pause and Resume are unavailable for this run."}</p>
+          )}
+          <p>The kill switch in Operations stops new buys on every live run.</p>
+          {entryAnswer && !changing && !stale && (
+            <>
+              <p role={entryAnswer.ok ? "status" : "alert"}>{entryAnswer.text}</p>
+              {entryAnswer.check && (
+                <button type="button" disabled={pending || stopping || changing} onClick={() => {
+                  void onRefresh().then(() => { if (mounted.current) setEntryAnswer(null); });
+                }}>Refresh status</button>
+              )}
+            </>
+          )}
           <div className="kbot-paper-status__close">
             <label>
               Type {pair} to close the position
@@ -729,7 +826,7 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopIn
                 type="text"
                 autoComplete="off"
                 spellCheck={false}
-                disabled={pending || stopping}
+                disabled={pending || stopping || changing}
                 value={typed}
                 onChange={(event) => setTyped(event.target.value)}
               />
@@ -737,30 +834,36 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopIn
             <button
               type="button"
               className="kbot-paper-status__action kbot-paper-status__action--caution"
-              disabled={pending || stopping || typed !== pair}
+              disabled={pending || stopping || changing || typed !== pair}
               aria-describedby={disclosure}
               onClick={() => void close()}
             >
               {pending ? "Closing…" : "Close position"}
             </button>
-            <p id={disclosure}>{LIVE_CLOSE_POSITION_DISCLOSURE}</p>
+            <p id={disclosure}>{LIVE_CLOSE_POSITION_DISCLOSURE} {runRef
+              ? "After a close, new buys stay off until you choose Resume new buys and all safety checks pass."
+              : "After a close this run buys nothing more until it is stopped and armed again."}</p>
           </div>
           {answer && <p role={answer.ok ? "status" : "alert"}>{answer.text}</p>}
         </div>
       </section>
-      {renderStop(venue, pending)}
+      {renderStop(venue, pending || changing)}
     </>
   );
 }
 
 /**
- * POST ``live.disarm``, Run's Stop on a live arm, the same way as
+ * POST one explicit live control, the same way as
  * ``postClosePosition`` (not a PaperClient method). The engine reads the
  * stored record, so only a live run is stopped; refusals arrive as HTTP 200
  * ``ok: false`` bodies. A non-2xx response is a transport failure and maps to
  * the unknown-outcome path. Never retried.
  */
-async function postLiveDisarm(venue: string, pair: string): Promise<PaperCommandResult> {
+async function postLiveControl(
+  venue: string, pair: string,
+  control: { command: "live.disarm" } | { command: "live.pause_entries" | "live.resume_entries"; runRef: string },
+): Promise<PaperCommandResult> {
+  const { command } = control;
   const response = await fetch("/api/v1/commands", {
     method: "POST",
     credentials: "include",
@@ -770,12 +873,12 @@ async function postLiveDisarm(venue: string, pair: string): Promise<PaperCommand
     },
     body: JSON.stringify({
       schema_version: "1",
-      command: "live.disarm",
-      payload: { venue, pair },
+      command,
+      payload: control.command === "live.disarm" ? { venue, pair } : { venue, pair, live_run_ref: control.runRef },
     }),
   });
   if (!response.ok) {
-    throw new Error(`live.disarm failed: ${response.status}`);
+    throw new Error(`${command} failed: ${response.status}`);
   }
   return (await response.json()) as PaperCommandResult;
 }
@@ -3166,16 +3269,18 @@ function ClientStatusPanel({
     if (
       !current?.armed || current.mode !== "live" || !current.venue || !current.pair ||
       (statusSelect && (current.venue !== statusSelect.venue || current.pair !== statusSelect.pair)) ||
+      (current.live_arm_ref && entryRequests.has(current.live_arm_ref)) ||
       liveCloses.get(JSON.stringify([current.venue, current.pair]))?.pending
     ) return;
     if (inFlightRef.current || liveStopInFlight.current) return;
+    const { venue, pair } = current;
     const focusFrom = watchStopFocus(document);
     liveStopInFlight.current = true;
     try {
       let confirmed = false;
       await runCommand(
         "stop_live",
-        () => postLiveDisarm(current?.venue ?? "", current?.pair ?? ""),
+        () => postLiveControl(venue, pair, { command: "live.disarm" }),
         () => {
           confirmed = true;
           // The backend confirmed the stop of this live run.
@@ -3352,11 +3457,20 @@ function ClientStatusPanel({
     liveSectionPosture(null, release) === "live_allowed"
   ) ? (
       <LiveClosePanel
-        key={JSON.stringify([release.session, live.venue, live.pair, live.pack_id])}
+        key={JSON.stringify([release.session, live.venue, live.pair, live.pack_id, live.live_arm_ref])}
         venue={live.venue}
         pair={live.pair}
         pack={live.pack_id}
-        paused={live.entries_paused === true}
+        paused={live.entries_paused}
+        armRef={live.live_arm_ref}
+        runRef={live.live_run_ref}
+        operatorHeld={live.live_operator_held}
+        stale={state.statusOutOfDate !== null || state.unknownOutcome !== null}
+        onRefresh={(changed) => {
+          if (changed) onStatusMutated?.();
+          // Queue the read if a pre-command status request is still outstanding.
+          return refreshStatus("manual");
+        }}
         stopping={busy}
         stopInFlight={() => liveStopInFlight.current}
         renderStop={(venue, closing) => (

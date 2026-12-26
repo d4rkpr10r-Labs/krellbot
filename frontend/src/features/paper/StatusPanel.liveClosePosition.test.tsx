@@ -56,9 +56,17 @@ it("shows the run and real-sale disclosure with Stop and without paper informati
   expect(disclosure).toContain("this run buys nothing more until it is stopped and armed again");
 });
 
-it("says Krellbot cannot pause or resume a live run yet", async () => {
-  render(setup().panel());
-  expect(await screen.findByText("Krellbot cannot pause or resume a live run yet. The kill switch in Operations stops new buys on every live run.")).toBeDefined();
+it("offers a separate Pause for this live run and keeps the global kill switch disclosure", async () => {
+  const { client, panel, post } = setup();
+  vi.mocked(client.getStatus).mockResolvedValue({
+    schema_version: "1", mode: "live", armed: true, entries_paused: false,
+    venue: "kraken", pair: "SUIUSD", pack_id: "trend-follow",
+    live_arm_ref: "1".repeat(64), live_run_ref: "a".repeat(64), live_operator_held: false,
+  });
+  render(panel());
+  expect(await screen.findByRole("button", { name: "Pause new buys" })).toBeDefined();
+  expect(screen.getByText("The kill switch in Operations stops new buys on every live run.")).toBeDefined();
+  expect(post).not.toHaveBeenCalled();
   expect(screen.queryByText("New buys on this run are off.")).toBeNull();
 });
 
