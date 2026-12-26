@@ -73,9 +73,10 @@ def _mark_path(home, key):
 def record_mark(home, venue, market, side, price, stamp, *, hours=None):
     """Only validated book bids or closed spot candles enter this cache.
 
-    An event bid comes with its market's trading hours, ``(opened, closed)`` with the close exclusive, and was read
-    within them (ADR 1173). In the same lock hold, a cached bid read outside them loses its price and keeps its time,
-    unless this read replaces it. With ``stamp`` None the call only withdraws, and takes the lock only to do so.
+    An event bid comes with its market's trading hours, ``(opened, closed)`` with the close exclusive or ``math.inf``,
+    and was read within them (ADR 1173). In the same lock hold, a cached bid read outside them loses its price and
+    keeps its time, unless this read replaces it. With ``stamp`` None the call only withdraws, and takes the lock only
+    to do so.
     """
     key = [venue, market, side]
     path = _mark_path(home, key)

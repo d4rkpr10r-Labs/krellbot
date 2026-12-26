@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import time
@@ -12,7 +13,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
-from krellbot.application import global_loss, live_gate
+from krellbot.application import global_loss, live_gate, prediction_identity
 from krellbot.domain.event_contract import (
     LOCAL_PAPER,
     PRODUCTION,
@@ -133,12 +134,22 @@ def _record_bid(home, run, market, book, stamp, side, trace=None):
         coordinate = native.payout - price if run["provider"] == "kalshi" and side == "no" else price
         if not market.price_grid.check(coordinate).ok:
             price = None
-    # A listing can still say open after its close or before a postponed opening (ADR 1173). A book read outside this
-    # record's trading hours never renews a price, but one without a usable bid still records an unknown price.
-    inside = market.open_ts_ms <= min(market.observed_at_ms, stamp) and stamp < market.close_ts_ms
-    if price is not None and not inside:
+    # A listing can still say open outside its trading hours (ADR 1173). A book read outside them never renews a
+    # price, but one without a usable bid still records an unknown price.
+    opened, closed = _bid_hours(market)
+    if price is not None and not (opened <= min(market.observed_at_ms, stamp) and stamp < closed):
         price = stamp = None
     _save_mark(home, run, market, side, price, stamp)
+
+
+def _bid_hours(market):
+    """The trading hours a held or entry bid must be read in: from this record's opening up to its close (ADR 1173).
+
+    Kalshi's close is when trading ends, though its listing can still say open after it. Polymarket trades until it
+    stops accepting orders, which this record already says, so its ``endDate`` never ends a bid. Buys still stop there.
+    """
+    close = math.inf if market.id.provider == "polymarket" else market.close_ts_ms
+    return market.open_ts_ms, close
 
 
 def _save_mark(home, run, market, side, price=None, stamp=None):
@@ -147,9 +158,8 @@ def _save_mark(home, run, market, side, price=None, stamp=None):
     Without a read (``stamp`` None) it only withdraws. Without a loss limit the mark only values the display, which
     then reads stale or unknown.
     """
-    hours = (market.open_ts_ms, market.close_ts_ms)
     try:
-        global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp, hours=hours)
+        global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp, hours=_bid_hours(market))
     except OSError as exc:
         if global_loss.enabled(home):
             raise ValueError("paper_mark_unavailable") from exc
@@ -404,6 +414,17 @@ class PredictionRuns:
         if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
             raise ValueError("stale_market")
         observe_market(trace, market, native_ids)
+        # A check acts only on a listing of the pair its run keeps (ADR 0619). A client that reads no token pair keeps
+        # none, and a run that keeps a pair needs one on every read.
+        if run["provider"] == "polymarket" and (native_ids is not None or "native_sha256" in run):
+            refused = prediction_identity.check(ledger, run, native_ids, self._save)
+            if refused:
+                # Its waiting decision goes, and each side it holds reads unknown, as under another outcome token.
+                run.pop("signal", None)
+                for held in ledger.snapshot(owner)["positions"]:
+                    if Decimal(held["quantity"]):
+                        prediction_identity.withdraw(self.home, run["market_id"], held["leg"], self.now())
+                return refused
         from krellbot.application.forecasts import note_market
 
         # Best effort. Evidence that the event was undecided never changes this tick.
@@ -426,6 +447,8 @@ class PredictionRuns:
                     except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
                         pass  # A failed, stale or malformed read observed nothing.
                 if read is not None:
+                    # A holding whose buying recorded no pair keeps the first one a valuation read confirms.
+                    prediction_identity.keep(ledger.store, run, check.get("native_sha256"), self._save)
                     # A book that was read without a usable bid records an unknown price.
                     _record_bid(self.home, run, market, *read, position["leg"], check)
                 else:
@@ -484,6 +507,8 @@ class PredictionRuns:
             # A lapsed decision is dropped without a refusal, and this check decides again.
             dropped = None
         book, stamp = _book(client, run, self.now, trace)
+        # The pair this read confirmed is kept before any decision or order it supports.
+        prediction_identity.keep(ledger.store, run, trace.get("native_sha256"), self._save)
         account = ledger.snapshot(owner)
         if account["orders"] and any(o["status"] in ("reserved", "needs_reconcile") for o in account["orders"]):
             return {"status": "refused", "reason": "previous_order_needs_reconciliation"}

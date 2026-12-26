@@ -1,6 +1,10 @@
-"""A held event position takes its value only from a bid read during the contract's trading hours (ADR 1173)."""
+"""A held event position takes its value only from a bid read during its trading hours (ADR 1173).
+
+On Kalshi they end at the close time. On Polymarket they last while the market accepts orders, also after ``endDate``.
+"""
 
 import json
+import math
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -16,6 +20,7 @@ from tests.test_paper_global_loss import PATH, call, policy
 
 workstation = pm.workstation
 venues = pytest.mark.parametrize(("provider", "unit", "side"), [("kalshi", "USD", "yes"), ("polymarket", "pUSD", "no")])
+kalshi = pytest.mark.parametrize(("provider", "unit", "side"), [("kalshi", "USD", "yes")])
 AGE_MS = 120_000  # The age policy() saves.
 # The fixture adds a second to its clock per request. A holding check's book carries a time this much past the clock
 # the check starts from, and its market record an earlier one: Kalshi makes one request for each, Polymarket two.
@@ -82,9 +87,9 @@ def _unwritable(path, data, mode=0o600):
     raise PermissionError("read-only marks")
 
 
-def _begin(workstation, provider, unit):
+def _begin(workstation, provider, unit, limit="8"):
     app, headers, _ = workstation
-    policy(app, headers, {unit: "8"})
+    policy(app, headers, {unit: limit})
     config = pm.config(provider)
     pm.command(app, headers, "arm", **config)
 
@@ -120,7 +125,7 @@ def _settles(workstation, provider, tick, account):
     assert tick("repeat")["account"]["cash"] == paid["account"]["cash"]
 
 
-@venues
+@kalshi
 def test_a_listing_still_open_after_its_close_cannot_renew_the_held_bid(workstation, provider, unit, side):
     _, _, fixture = workstation
     tick, account, last = _begin(workstation, provider, unit)
@@ -152,7 +157,7 @@ def test_after_the_close_a_book_without_a_usable_bid_makes_the_holding_unknown(w
     _settles(workstation, provider, tick, account)
 
 
-@venues
+@kalshi
 def test_a_book_read_exactly_at_the_close_cannot_renew_the_held_bid(workstation, provider, unit, side):
     _, _, fixture = workstation
     tick, _, last = _begin(workstation, provider, unit)
@@ -209,7 +214,7 @@ def test_a_check_after_a_later_opening_replaces_the_held_bid_without_an_unknown_
     assert _loss(workstation, unit) == ("clear", False)
 
 
-@venues
+@kalshi
 @pytest.mark.parametrize("check", ["open", "closed", "failed_read"])
 def test_a_cached_bid_read_at_the_close_reads_unknown_after_the_next_check(
     workstation, tmp_path, provider, unit, side, check
@@ -239,7 +244,7 @@ def test_a_cached_bid_read_at_the_close_reads_unknown_after_the_next_check(
     _settles(workstation, provider, tick, account)
 
 
-@venues
+@kalshi
 def test_an_earlier_close_reported_as_closed_withdraws_the_bid_read_at_or_after_it(workstation, provider, unit, side):
     _, _, fixture = workstation
     tick, account, last = _begin(workstation, provider, unit)
@@ -250,6 +255,79 @@ def test_an_earlier_close_reported_as_closed_withdraws_the_bid_read_at_or_after_
     assert (value["state"], value["price"], value["observed_ms"]) == ("unknown", None, None)
     assert _loss(workstation, unit) == ("unknown", True)
     _settles(workstation, provider, tick, account)
+
+
+def test_a_polymarket_bid_read_after_end_date_renews_while_the_market_accepts_orders(workstation, tmp_path):
+    app, headers, fixture = workstation
+    tick, _, last = _begin(workstation, "polymarket", "pUSD")
+    end = fixture.ms + 1000
+    _clock(fixture, "polymarket", "close", end)
+    # Every later check reads after endDate, and the market still accepts orders.
+    assert tick("after-end")["last_decision"]["status"] == "holding"
+    value = _valuation(workstation)
+    assert value["state"] == "fresh" and value["observed_ms"] > end
+    # Past the age the bid read before endDate would have reached, the holding is still priced.
+    fixture.ms = last["observed_ms"] + AGE_MS + 1000
+    assert tick("past-age")["last_decision"]["status"] == "holding"
+    value = _valuation(workstation)
+    assert value["state"] == "fresh" and value["observed_ms"] > last["observed_ms"] + AGE_MS
+    assert _loss(workstation, "pUSD") == ("clear", False)
+    assert not live_gate.freeze_state(tmp_path).engaged
+    # Under the limit, entries stay open: another run still buys.
+    other = pm.config("kalshi")
+    pm.command(app, headers, "arm", **other)
+    bought = pm.command(app, headers, "tick", run_id=other["run_id"], request_id="other")
+    assert bought["last_decision"]["status"] == "filled"
+
+
+def test_a_polymarket_bid_that_collapses_after_end_date_breaches_the_loss_limit(workstation, tmp_path):
+    _, _, fixture = workstation
+    tick, _, _ = _begin(workstation, "polymarket", "pUSD", limit="1")
+    _clock(fixture, "polymarket", "close", fixture.ms + 1000)
+    fixture.poly.no["bids"] = [{"price": "0.05", "size": "1"}]
+    assert tick("collapsed")["last_decision"]["status"] == "holding"
+    value = _valuation(workstation)
+    assert (value["state"], value["price"]) == ("fresh", "0.05")
+    assert _loss(workstation, "pUSD") == ("breach", True)
+    assert live_gate.freeze_state(tmp_path).engaged
+
+
+def test_once_a_polymarket_market_stops_accepting_orders_its_last_bid_ages_out(workstation):
+    _, _, fixture = workstation
+    tick, account, _ = _begin(workstation, "polymarket", "pUSD")
+    end = fixture.ms + 1000
+    _clock(fixture, "polymarket", "close", end)
+    assert tick("after-end")["last_decision"]["status"] == "holding"
+    renewed = _valuation(workstation)
+    assert renewed["state"] == "fresh" and renewed["observed_ms"] > end
+    # No book is read once orders stop, and the bid read after endDate stays until it ages out (ADR 0606).
+    fixture.poly.row["acceptingOrders"] = False
+    assert tick("stopped")["last_decision"]["status"] == "pending"
+    value = _valuation(workstation)
+    assert (value["state"], value["price"], value["observed_ms"]) == ("fresh", renewed["price"], renewed["observed_ms"])
+    assert _loss(workstation, "pUSD") == ("clear", False)
+    fixture.ms = renewed["observed_ms"] + AGE_MS + 1000
+    assert tick("aged")["last_decision"]["status"] == "pending"
+    assert _valuation(workstation)["state"] == "stale"
+    assert _loss(workstation, "pUSD") == ("stale", True)
+    _settles(workstation, "polymarket", tick, account)
+
+
+@pytest.mark.parametrize("check", ["not_accepting_orders", "closed", "failed_read"])
+def test_an_earlier_polymarket_end_date_never_withdraws_the_bid_saved_at_the_fill(workstation, check):
+    _, _, fixture = workstation
+    tick, _, last = _begin(workstation, "polymarket", "pUSD")
+    _clock(fixture, "polymarket", "close", last["observed_ms"])
+    if check == "not_accepting_orders":
+        fixture.poly.row["acceptingOrders"] = False
+    elif check == "closed":
+        _close_listing(fixture, "polymarket")
+    else:
+        _fail_book_reads(fixture)
+    assert tick("recheck")["last_decision"]["status"] == ("holding" if check == "failed_read" else "pending")
+    value = _valuation(workstation)
+    assert (value["state"], value["price"], value["observed_ms"]) == ("fresh", last["price"], last["observed_ms"])
+    assert _loss(workstation, "pUSD") == ("clear", False)
 
 
 @venues
@@ -328,19 +406,19 @@ def test_a_check_takes_the_mark_lock_once_to_save_a_bid_and_not_when_nothing_cha
     assert holds == [True]
 
 
-@pytest.mark.parametrize("stamp", [100, 110])
-def test_withdrawing_keeps_a_bid_read_within_the_hours_byte_for_byte(tmp_path, stamp):
+@pytest.mark.parametrize(("stamp", "hours"), [(100, HOURS), (110, HOURS), (10**13, (100, math.inf))])
+def test_withdrawing_keeps_a_bid_read_within_the_hours_byte_for_byte(tmp_path, stamp, hours):
     global_loss.record_mark(tmp_path, *KEY, Decimal("0.310"), stamp)
     path = global_loss._mark_path(tmp_path, list(KEY))
-    global_loss.record_mark(tmp_path, *KEY, None, None, hours=HOURS)
+    global_loss.record_mark(tmp_path, *KEY, None, None, hours=hours)
     assert path.read_bytes() == b'{"at_ms": %d, "key": ["kalshi", "M", "yes"], "price": "0.310"}' % stamp
-    assert global_loss.read_mark(tmp_path, *KEY, now_ms=160, age=300) == ("fresh", Decimal("0.310"), stamp)
+    assert global_loss.read_mark(tmp_path, *KEY, now_ms=stamp + 10, age=300) == ("fresh", Decimal("0.310"), stamp)
 
 
-@pytest.mark.parametrize("stamp", [99, 150, 151])
-def test_a_withdrawn_bid_comes_back_only_with_a_read_at_its_time_or_later(tmp_path, stamp):
+@pytest.mark.parametrize(("stamp", "hours"), [(99, HOURS), (150, HOURS), (151, HOURS), (99, (100, math.inf))])
+def test_a_withdrawn_bid_comes_back_only_with_a_read_at_its_time_or_later(tmp_path, stamp, hours):
     global_loss.record_mark(tmp_path, *KEY, Decimal("0.31"), stamp)
-    global_loss.record_mark(tmp_path, *KEY, None, None, hours=HOURS)
+    global_loss.record_mark(tmp_path, *KEY, None, None, hours=hours)
     assert global_loss.read_mark(tmp_path, *KEY, now_ms=200, age=300) == ("unknown", None, None)
     global_loss.record_mark(tmp_path, *KEY, Decimal("0.32"), stamp - 1)
     assert global_loss.read_mark(tmp_path, *KEY, now_ms=200, age=300) == ("unknown", None, None)
