@@ -107,9 +107,16 @@ from krellbot.application.research_portfolio import portfolio_request_refusal
 from krellbot.application.research_sweep import optimizer_refusal, sweep_request_refusal
 from krellbot.application.research_walk_forward import walk_forward_request_refusal
 from krellbot.application.strategy import (
+    MAX_REVISION_BYTES,
     NOT_A_SAVED_REVISION,
+    REVISION_CHANGED,
+    REVISION_TOO_LARGE_FOR_PAPER,
+    REVISION_TOO_LARGE_FOR_PAPER_MESSAGE,
+    REVISION_UNREADABLE,
     DraftNotRunnable,
+    RevisionChanged,
     RevisionNotFound,
+    RevisionUnreadable,
     StrategyDraftService,
     StrategyIdMismatch,
 )
@@ -218,6 +225,55 @@ def _draft_service(s: _AppState) -> StrategyDraftService:
     if s.draft_service is None:
         s.draft_service = StrategyDraftService(home=s.home)
     return s.draft_service
+
+
+def _revision_changed(exc: RevisionChanged) -> JSONResponse:
+    """409 for a saved revision whose file no longer holds the bytes its id names (``RevisionChanged``)."""
+
+    return JSONResponse(
+        {"schema_version": SCHEMA_VERSION, "code": REVISION_CHANGED, "message": exc.message},
+        status_code=409,
+    )
+
+
+def _revision_unreadable(exc: RevisionUnreadable) -> JSONResponse:
+    """409 for a saved revision whose file is there but cannot be read (``RevisionUnreadable``)."""
+
+    return JSONResponse(
+        {"schema_version": SCHEMA_VERSION, "code": REVISION_UNREADABLE, "message": exc.message},
+        status_code=409,
+    )
+
+
+# A paper start whose copy of the checked revision bytes could not be written (``snapshot_pack``).
+PACK_COPY_FAILED = "pack_copy_failed"
+
+
+def _pack_copy_failed_message(revision_id: str) -> str:
+    """Why a paper start stopped when its copy of the checked bytes, named by the revision id, could not be saved."""
+
+    return (
+        "Krellbot couldn't save the copy of this revision that a paper run starts from, so nothing was started. "
+        f"If the agent-packs folder in the Krellbot home holds {revision_id}.json, move it out of that folder. "
+        "Check that the folder can be written to, then start again."
+    )
+
+
+def _arm_refused(status: int, code: str, message: str) -> JSONResponse:
+    """A ``paper.arm`` refusal before any config byte changes, in that command's refusal shape."""
+
+    return JSONResponse(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "code": code,
+            "ok": False,
+            "message": message,
+            "effect": "refused",
+            "revision_before": None,
+            "revision_after": None,
+        },
+        status_code=status,
+    )
 
 
 def _paper_service(s: _AppState):
@@ -1907,6 +1963,17 @@ def create_app(
             if revision_id:
                 try:
                     _trusted, pack_for_rails = _draft_service(s).pack_for_arm(revision_id)
+                except RevisionChanged as exc:
+                    return JSONResponse(
+                        {
+                            "schema_version": SCHEMA_VERSION,
+                            "code": REVISION_CHANGED,
+                            "ok": False,
+                            "effect": "refused",
+                            "message": exc.message,
+                        },
+                        status_code=409,
+                    )
                 except RevisionNotFound:
                     return JSONResponse(
                         {
@@ -2003,6 +2070,8 @@ def create_app(
                     return None
                 try:
                     return drafts.pack_for_arm(revision)[1]
+                except RevisionChanged as exc:
+                    raise PreflightBlockedError(exc.message) from None
                 except (RevisionNotFound, DraftNotRunnable):
                     raise PreflightBlockedError(
                         "Select a saved, validated strategy revision to check this order."
@@ -2352,6 +2421,18 @@ def create_app(
                     draft = _draft_service(s)
                     # Server-owned draft path + pack bytes; never from client path.
                     trusted_pack, pack_data = draft.pack_for_arm(revision_id)
+                except RevisionChanged as exc:
+                    return JSONResponse(
+                        {
+                            "schema_version": SCHEMA_VERSION,
+                            "code": REVISION_CHANGED,
+                            "ok": False,
+                            "message": exc.message,
+                            "effect": "refused",
+                            "detail": exc.message,
+                        },
+                        status_code=409,
+                    )
                 except RevisionNotFound:
                     return JSONResponse(
                         {
@@ -2561,12 +2642,32 @@ def create_app(
             # byte changes.
             pack_path = inner.get("pack_path")
             revision_id = inner.get("revision_id")
+            source_path: Path | None = None
             if not pack_path and not revision_id:
                 return JSONResponse({"detail": "invalid body"}, status_code=400)
             if revision_id:
                 try:
+                    if not isinstance(revision_id, str) or _SIZE_PREVIEW_REVISION.fullmatch(revision_id) is None:
+                        # Only a digest names a saved revision: no path is built from any other id.
+                        raise RevisionNotFound(revision_id)
                     draft = _draft_service(s)
-                    pack_path, _pack = draft.pack_for_arm(revision_id)
+                    source_path, _pack = draft.pack_for_arm(revision_id)
+                    # The arm reads a content-addressed copy of the bytes checked against the id, as Krell's and
+                    # TradingView's arms do, so a draft file replaced after this check is never what arms.
+                    from krellbot.agent.arm_registry import snapshot_pack
+
+                    checked = draft.checked_revision(revision_id)[1]
+                    if len(checked) > MAX_REVISION_BYTES:
+                        # A paper run could not read it back (run.arm_pack refuses it); say why, as a refusal.
+                        return _arm_refused(200, REVISION_TOO_LARGE_FOR_PAPER, REVISION_TOO_LARGE_FOR_PAPER_MESSAGE)
+                    try:
+                        pack_path = snapshot_pack(s.home, checked)
+                    except OSError:
+                        return _arm_refused(409, PACK_COPY_FAILED, _pack_copy_failed_message(revision_id))
+                except RevisionChanged as exc:
+                    return _arm_refused(409, REVISION_CHANGED, exc.message)
+                except RevisionUnreadable as exc:
+                    return _arm_refused(409, REVISION_UNREADABLE, exc.message)
                 except RevisionNotFound:
                     return JSONResponse(
                         {
@@ -2629,6 +2730,7 @@ def create_app(
                 mode=inner.get("mode", "paper"),
                 paper_balance=Decimal(inner["paper_balance"]),
                 correlation_id=correlation_id,
+                source_path=source_path,
             )
             if result.ok:
                 # Funnel arm event: pack id stem only — never strategy source.
@@ -4729,6 +4831,16 @@ def create_app(
         if revision_id:
             try:
                 _trusted, pack_for_rails = _draft_service(s).pack_for_arm(revision_id)
+            except RevisionChanged as exc:
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "code": REVISION_CHANGED,
+                        "ok": False,
+                        "message": exc.message,
+                    },
+                    status_code=409,
+                )
             except RevisionNotFound:
                 return JSONResponse(
                     {
@@ -5678,15 +5790,24 @@ def create_app(
             # A filename and validation metadata alone cannot identify it.
             path = draft.revision_path(revision_id)
             if draft.running_revision_id(path, revision_id) is None:
+                if draft.too_large_for_paper(revision_id):
+                    return None
                 raise DraftNotRunnable(revision_id, reason="saved revision changed")
             return draft.pack_for_arm(revision_id)
 
         try:
-            pack_path, _pack = await asyncio.to_thread(confirmed_draft)
+            confirmed = await asyncio.to_thread(confirmed_draft)
+        except RevisionChanged:
+            # Changed after the check above: refused as that check refuses it.
+            return failed(403, "draft_not_runnable", "that revision is not validated to run")
         except RevisionNotFound:
             return failed(404, "draft_not_found", "no saved revision has that id")
         except (DraftNotRunnable, ValueError, RecursionError):
             return failed(403, "draft_not_runnable", "that revision is not validated to run")
+        if confirmed is None:
+            # Its own bytes, and it would arm, but a paper run reads at most MAX_REVISION_BYTES of it on each check.
+            return failed(403, REVISION_TOO_LARGE_FOR_PAPER, REVISION_TOO_LARGE_FOR_PAPER_MESSAGE)
+        pack_path, _pack = confirmed
         try:
             result = await asyncio.to_thread(
                 _paper_service(s).apply_revision,
@@ -5789,6 +5910,8 @@ def create_app(
             return refused("invalid_balance", "paper_balance must be a plain decimal above 0, e.g. 1000")
         try:
             _path, pack = _draft_service(s).pack_for_arm(revision_id)
+        except RevisionChanged as exc:
+            return refused(REVISION_CHANGED, exc.message)
         except RevisionNotFound:
             return refused("draft_not_found", "no saved strategy has this revision id")
         except DraftNotRunnable:
@@ -7970,6 +8093,10 @@ def create_app(
 
         try:
             summary = _draft_service(s).create(pack)
+        except RevisionChanged as exc:
+            return _revision_changed(exc)
+        except RevisionUnreadable as exc:
+            return _revision_unreadable(exc)
         except ValueError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
         return JSONResponse(summary, status_code=200)
@@ -7991,6 +8118,10 @@ def create_app(
 
         try:
             summary = _draft_service(s).edit(revision_id, pack)
+        except RevisionChanged as exc:
+            return _revision_changed(exc)
+        except RevisionUnreadable as exc:
+            return _revision_unreadable(exc)
         except RevisionNotFound:
             return JSONResponse(
                 {
@@ -8032,6 +8163,10 @@ def create_app(
 
         try:
             summary = _draft_service(s).validate(revision_id)
+        except RevisionChanged as exc:
+            return _revision_changed(exc)
+        except RevisionUnreadable as exc:
+            return _revision_unreadable(exc)
         except RevisionNotFound:
             return JSONResponse(
                 {
@@ -8049,7 +8184,12 @@ def create_app(
         denied = _gate_get(request, s)
         if denied is not None:
             return denied
-        summary = _draft_service(s).get(revision_id)
+        try:
+            summary = _draft_service(s).get(revision_id, checked=True)
+        except RevisionChanged as exc:
+            return _revision_changed(exc)
+        except RevisionUnreadable as exc:
+            return _revision_unreadable(exc)
         if summary is None:
             return JSONResponse(
                 {
@@ -8075,6 +8215,10 @@ def create_app(
             return JSONResponse({"detail": "invalid body"}, status_code=400)
         try:
             summary = _draft_service(s).save_editor(revision_id, payload["editor"])
+        except RevisionChanged as exc:
+            return _revision_changed(exc)
+        except RevisionUnreadable as exc:
+            return _revision_unreadable(exc)
         except RevisionNotFound:
             return JSONResponse(
                 {

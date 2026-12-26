@@ -268,6 +268,11 @@ _SWEEP_MESSAGES: dict[str, str] = {
     "invalid_pack": "The strategy's pack or its declared parameters did not pass validation, so no trial ran.",
     "legacy_pack_not_runnable": "Legacy packs cannot run in research, so no trial ran.",
     "not_found": "The strategy revision was not found, so no trial ran.",
+    "revision_changed": (
+        "The saved revision's file has changed since it was saved, so no trial ran. Move <revision SHA-256>.json out "
+        "of the drafts folder in the Krellbot home (keep it if you want to look at it), then save it again as a new "
+        "draft and run that."
+    ),
     "pack_has_no_market": "The strategy has no market for this venue and pair, so no trial ran.",
     "pack_has_several_markets": "The strategy trades on several markets; name one. No trial ran.",
     "invalid_dataset": "The dataset could not be found or read, so no trial ran.",
