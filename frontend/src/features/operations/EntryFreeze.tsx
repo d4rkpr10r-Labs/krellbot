@@ -1,14 +1,22 @@
 import {
-  createContext, useCallback, useContext, useEffect, useState, type ReactNode,
+  createContext, useCallback, useContext, useEffect, useId, useState, type ReactNode,
 } from "react";
 import "./EntryFreeze.css";
 
 type Snapshot = { generation: number | null; engaged: boolean };
 type Freeze = { state: Snapshot | undefined; stale: boolean; refresh: () => void };
+type Holding = { market: string; asset: string; quantity: string };
+/** A forward paper account that holds something or holds cash back. Any kind of account reads the same way. */
+type ForwardAccount = {
+  kind: string; venue: string; markets: string[]; status: string;
+  holdings: Holding[]; currency: string; reserved: string;
+};
 type Report = {
   generation: number;
   arms: number;
   markets: { venue: string; market: string; buy_fills: number }[];
+  // Present only while a forward paper account holds something or holds cash back.
+  forward?: ForwardAccount[];
 };
 const Context = createContext<Freeze | null>(null);
 const endpoint = "/api/v1/operations/entry-freeze";
@@ -78,17 +86,44 @@ export function EntryFreezeProvider({ sessionReady, children }: {
   return <Context.Provider value={{state, stale, refresh}}>{children}</Context.Provider>;
 }
 
+/** An exact amount as the account records it: never negative, never rounded here. */
+const AMOUNT = /^(0|[1-9]\d*)(\.\d+)?$/;
+const named = (value: unknown) => typeof value === "string" && value !== "";
+const amount = (value: unknown) => typeof value === "string" && AMOUNT.test(value);
+
+function readableAccount(row: ForwardAccount) {
+  return named(row?.kind) && named(row.venue) && named(row.status) && named(row.currency) &&
+    amount(row.reserved) && Array.isArray(row.markets) && row.markets.length > 0 && row.markets.every(named) &&
+    Array.isArray(row.holdings) && row.holdings.every(held =>
+      named(held?.market) && named(held.asset) && amount(held.quantity));
+}
+
 /** A report of this generation whose every count and row can be shown as it is. */
 function readable(next: unknown, generation: number): next is Report {
   const report = next as Partial<Report> | null;
   return report?.generation === generation && Number.isSafeInteger(report.arms) && report.arms! >= 0 &&
     Array.isArray(report.markets) && report.markets.every(row =>
       typeof row?.venue === "string" && typeof row.market === "string" &&
-      Number.isSafeInteger(row.buy_fills) && row.buy_fills >= 0);
+      Number.isSafeInteger(row.buy_fills) && row.buy_fills >= 0) &&
+    (report.forward === undefined || (Array.isArray(report.forward) && report.forward.every(readableAccount)));
+}
+
+// Another status, from another kind of account, shows as the account states it.
+const STATUS = new Map([["active", "running"], ["closing", "close requested"]]);
+
+/** One account in plain words: what it is, where, what it holds and the cash its resting buy holds back. */
+function describe(row: ForwardAccount) {
+  const held = row.holdings.length
+    ? "holds " + row.holdings.map(held => held.quantity + " " + held.asset).join(", ")
+    : "holds nothing";
+  const parts = [row.kind, row.venue, row.markets.join(", "), STATUS.get(row.status) ?? row.status, held];
+  if (!/^0(\.0+)?$/.test(row.reserved)) parts.push(row.reserved + " " + row.currency + " held back for a resting buy");
+  return parts.join(" · ");
 }
 
 function Committed({ generation }: { generation: number }) {
   const [report, setReport] = useState<Report | null>();
+  const accounts = useId();
   useEffect(() => {
     const controller = new AbortController();
     const deadline = window.setTimeout(() => controller.abort(), 8_000);
@@ -100,13 +135,22 @@ function Committed({ generation }: { generation: number }) {
   return <>
     <strong>Committed before freeze</strong>
     {report === undefined ? <p>Reading local receipts…</p> : report === null ?
-      <p>Receipts unavailable. Review the run history before taking action.</p> :
+      <><p>Receipts unavailable. Review the run history before taking action.</p>
+        <p>A forward paper account file that cannot be read also causes this.</p></> :
       <>
         <p>{report.arms} paper {report.arms === 1 ? "arm" : "arms"} still registered. Earlier buys stand. Counts span retained history, including closed positions. Spot counts include every buy fill each paper wallet has recorded.</p>
         {report.markets.length > 0 && <ul>{report.markets.map(row =>
           <li key={row.venue + "/" + row.market}>
             {row.venue} · {row.market} · {row.buy_fills} recorded buy {row.buy_fills === 1 ? "fill" : "fills"}
           </li>)}</ul>}
+        {!!report.forward?.length && <>
+          <strong id={accounts}>Forward paper accounts</strong>
+          <p>These hold something now or hold cash back for a resting buy. A freeze stops their new buys, so a
+            resting buy cannot fill while it lasts. It does not close what they hold: their sales, stops and exits
+            continue on each bar you send, and a close still sells their holdings from the next bar.</p>
+          <ul aria-labelledby={accounts}>{report.forward.map((row, index) =>
+            <li key={index}>{describe(row)}</li>)}</ul>
+        </>}
       </>}
   </>;
 }

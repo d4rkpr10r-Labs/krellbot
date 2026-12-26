@@ -131,11 +131,35 @@ describe("Plan examples", () => {
         expect(example.does).toContain(execution.margin.side === "short" ? "short" : "buys");
         expect(example.does).toContain(execution.margin.product === "linear_perpetual" ? "perpetual" : "borrows");
       }
-      if (replay !== null || example.key === "recurring") {
-        expect(example.does).toContain(`${risk.stop.pct}% stop`);
+      // Where the stop sits, and whether it moves, as the engine and its replays place it.
+      const stop = risk.stop.pct;
+      if (replay === null) {
+        // Raised to the rule at each close where the entry rule holds, which in these examples is every close.
+        expect(example.does).toMatch(new RegExp(`${stop}% below each (later )?close where the entry rule holds`));
+        expect(example.does).toContain("It never moves down.");
+      } else if (replay === "Grid") {
+        expect(example.does).toContain(`stop sits ${stop}% below its buy price and does not move`);
+      } else if (replay === "Basket") {
+        expect(example.does).toContain(`stop sits ${stop}% below the highest price it was bought at`);
+      } else {
+        const side = execution.margin!.side === "short" ? "above" : "below";
+        expect(example.does).toContain(`a stop ${stop}% ${side} the entry price, which does not move`);
       }
     },
   );
+
+  it("gives every example the rules its shared note describes", async () => {
+    const section = await open();
+    const note = within(section).getByText(/^In every example the entry rule/).textContent ?? "";
+    expect(note).toContain("the average of the last two hourly closes is above zero");
+    expect(note).toContain("a close at or below zero");
+    for (const example of PLAN_EXAMPLES) {
+      expect(example.pack.timeframe, example.title).toBe("1h");
+      expect(example.pack.indicators, example.title).toEqual({ mean: { fn: "sma", src: "close", len: 2 } });
+      expect(example.pack.entry, example.title).toEqual(["mean", ">", 0]);
+      expect(example.pack.exit, example.title).toEqual(["close", "<=", 0]);
+    }
+  });
 
   it("makes no performance claim, gives no advice and never reads as a catalogue starter", async () => {
     const section = await open();

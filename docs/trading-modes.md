@@ -120,7 +120,10 @@ Save and validate, then open in Run. A closed bar sets the schedule when
 first observed. With an eligible entry every two bars, this example allocates
 25, 25 and 10 quote units. The original account cap can reduce this total.
 The wallet charges the actual fill plus fees, keeping rounding dust in cash.
-Each buy adds to one protected position. A lower price cannot lower its stop.
+Each buy adds to one position, and one stop covers it. The stop starts at the
+pack's stop rule applied to the close of the bar that buys. It rises to the
+same rule at each later close where a buy fills or the entry rule holds, also
+after the cap is reached, and never moves down.
 
 See **Operations → Journal** for each installment or skip. Missed intervals,
 paused or frozen entries, insufficient cash, minimums and false signals

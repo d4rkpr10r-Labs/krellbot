@@ -426,6 +426,16 @@ include earlier runs and settled contracts. Counts span
 generations and do not measure current holdings. The summary omits the freeze
 reason, forecasts and paths. A changed generation invalidates the read.
 
+Below the counts, **Forward paper accounts** lists each
+[forward paper account](forward-paper.md#during-an-entry-freeze) that holds
+something now or holds cash back for a resting buy: its kind, venue, markets
+and status, the exact amount of each asset it holds and the cash held back. It
+shows no price, cost or result. A freeze stops these accounts' new buys but
+closes nothing they hold. An account file that cannot be read makes the whole
+summary unavailable, as a damaged arm or wallet does. Without such an account
+the list and the `forward` field of
+`GET /api/v1/operations/entry-freeze/committed` are left out.
+
 **Release entry freeze** in Operations allows fresh decisions. It does not
 resume paused runs. A busy or damaged gate reports a control error separately
 from an invalid reason. Check the current state before retrying.

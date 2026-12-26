@@ -1,22 +1,64 @@
-"""Summarize currently registered arms and retained buys across generations."""
+"""Summarize currently registered arms, retained buys across generations and what forward accounts hold now."""
 
 from __future__ import annotations
 
 import json
+import os
 from collections import Counter
+from decimal import Decimal
 from pathlib import Path
 
 from krellbot.config import load_config
 from krellbot.domain.event_prices import intent_is_buy
 from krellbot.pack.venue_registry import paper_venues
 
-from . import live_gate, paper
+from . import forward, live_gate, paper
 from .exposure import event_allocations
 from .strategy import _read_regular_file
 
 
+def _forward_accounts(home: Path) -> list[dict]:
+    """Each forward paper account that still holds something or holds cash back for a resting buy.
+
+    Every account file is read as the account's own commands read it, with no lock and no replay. One that fails
+    any check fails the report: it never counts as an account that holds nothing. Its amounts are the exact strings
+    its head records for paper risk. Prices, costs and results are left out.
+    """
+    root = home / "run" / "forward-v1"
+    try:
+        names = sorted(os.listdir(root))
+    except FileNotFoundError:
+        return []
+    rows = []
+    for name in names:
+        if not forward._NAME.fullmatch(name):
+            continue  # A step's candidate and other files beside the accounts are no accounts.
+        try:
+            head, body = forward._load(home, name[: -len(".json")])
+        except forward.Refusal as exc:
+            raise ValueError("unreadable_forward_account") from exc
+        pool = head["pool"]
+        if not pool["positions"] and not Decimal(pool["reserved"]):
+            continue
+        rows.append(
+            {
+                "kind": head["kind"],
+                "venue": pool["venue"],
+                "markets": sorted(forward._markets(body["tape"])),
+                "status": forward._status(body, pool),
+                "holdings": [
+                    {"market": row["market"], "asset": row["side"], "quantity": row["quantity"]}
+                    for row in pool["positions"]
+                ],
+                "currency": pool["currency"],
+                "reserved": pool["reserved"],
+            }
+        )
+    return rows
+
+
 def committed(home: Path) -> dict:
-    """Include active paper arms and known buys only. Never query providers.
+    """Include active paper arms, known buys and forward accounts with something committed. Never query providers.
 
     Check the generation on both sides of the read instead of blocking a
     release on ledger I/O. A release, even followed by another freeze, makes
@@ -66,12 +108,17 @@ def committed(home: Path) -> dict:
         buys = sum(len(order["fills"]) for order in allocation["orders"] if intent_is_buy(order["intent"]))
         if buys or active:
             counts[run["provider"], run["market_id"]] += buys
+    accounts = _forward_accounts(home)
     if live_gate.freeze_state(home) != freeze:
         raise live_gate.EntryFrozen("freeze_changed")
-    return {
+    report = {
         "generation": freeze.generation,
         "arms": arms,
         "markets": [
             {"venue": venue, "market": market, "buy_fills": count} for (venue, market), count in sorted(counts.items())
         ],
     }
+    # Without such an account the answer is exactly the one before forward accounts existed.
+    if accounts:
+        report["forward"] = accounts
+    return report
