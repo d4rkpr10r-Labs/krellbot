@@ -1,8 +1,9 @@
 import { EventWaitGuide, WaitingCondition } from "./EventWaitGuide";
-import { forecastWindow, hasScheduledWork, observationAge, rotation, type Slot } from "./predictionFreshness";
+import { entryGate, forecastWindow, hasScheduledWork, observationAge, rotation, type EntryGate, type Slot } from "./predictionFreshness";
 import coverage from "../paper/paperCoverage.json";
 import { EventContract, useCapabilities } from "../paper/PaperContract";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEntryFreeze } from "../operations/EntryFreeze";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { EventSummary } from "../paper/RunSummary";
@@ -24,7 +25,7 @@ type Run = {
     status: string; reason?: string; decision_book_ms?: number;
     order?: { book_observed_ms?: number };
   } | null;
-  signal?: { created_ms: number };
+  signal?: { created_ms: number; freeze_generation?: number | null };
   account: Account;
 };
 type Command = "arm" | "tick" | "pause" | "resume" | "stop";
@@ -87,6 +88,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
   canArm: boolean;
   refresh?: () => void;
 }) {
+  const frozen = useEntryFreeze()?.state?.engaged === true;
   const id = useId();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -106,7 +108,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending.current || !canArm) return;
+    if (pending.current || frozen || !canArm) return;
     const form = new FormData(event.currentTarget);
     const value = (field: string) => String(form.get(field) ?? "").trim();
     const observed = new Date(value("observed")).getTime();
@@ -150,7 +152,8 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
             <option value="manual">Enter a forecast</option><option value="pack">Import a strategy pack</option>
           </select>
         </label>
-        {setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm} arm={async pack => {
+        {setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm}
+          blockedBy={frozen ? id + "-frozen" : undefined} arm={async pack => {
           setBusy(true);
           try { await startRun(pack.id, { pack }); }
           finally { setBusy(false); }
@@ -182,8 +185,10 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
               per_run_capital: preview.capital, max_loss: preview.capital,
             }} />}
           {message && <p role="alert">{message}</p>}
-          <button className="market-arm--primary" type="submit" disabled={busy || !canArm}>{busy ? "Starting…" : "Start paper run"}</button>
+          <button className="market-arm--primary" type="submit" disabled={busy || frozen || !canArm}
+            aria-describedby={frozen ? id + "-frozen" : undefined}>{busy ? "Starting…" : "Start paper run"}</button>
         </form>
+        {frozen && <p id={id + "-frozen"} className="market-caution">New entries are frozen. Release the freeze in Operations to start a paper run.</p>}
         {!canArm && <div className="market-controls">
           <p className="market-caution" role="status">Refresh the market to confirm it is open and eligible. Your inputs are kept here.</p>
           {refresh && <button type="button" onClick={refresh} disabled={busy}>Refresh contract details</button>}
@@ -204,7 +209,7 @@ function tickKey(id: string): string {
   return token;
 }
 
-function RunTiming({ run, now, slot }: { run: Run; now: number; slot?: Slot }) {
+function RunTiming({ run, now, slot, gate }: { run: Run; now: number; slot?: Slot; gate: EntryGate }) {
   const book = run.last_decision?.order?.book_observed_ms ?? run.last_decision?.decision_book_ms;
   const age = observationAge(book, now);
   const maxAge = coverage.events[run.provider].max_age_ms;
@@ -212,15 +217,15 @@ function RunTiming({ run, now, slot }: { run: Run; now: number; slot?: Slot }) {
   const holding = run.account.positions.length > 0;
   const idle = !hasScheduledWork(run);
   return <div className="market-note">
-    <p>Last checked · {run.last_check_ms > 0 && run.last_check_ms <= now
-      ? plainTime(run.last_check_ms).text : "unknown"}</p>
+    <p>Last checked · {run.last_check_ms === 0 ? "not yet"
+      : run.last_check_ms > 0 && run.last_check_ms <= now ? plainTime(run.last_check_ms).text : "unknown"}</p>
     <p>Book observation · {age}{book && now - book > maxAge ? " · stale" : ""}</p>
     {idle ? <p>No scheduled work for this run.</p> : slot ? (
       <p>Estimated next check · {plainTime(slot.nextMs).text} · Rotation up to {cycle} {cycle === 1 ? "hour" : "hours"}
-        {" "}if the queue stays unchanged. Busy providers can delay checks.</p>
+        {" "}if the queue stays unchanged. Busy providers can delay checks. An observation worker, if running, checks sooner.</p>
     ) : <p>Next check unknown. Refresh runs to check scheduling.</p>}
     {holding ? <p>Checks can still observe settlement.</p> : run.state === "armed" && (
-      <p>{forecastWindow(now, run.expires_at_ms, slot?.nextMs ?? null, run.signal?.created_ms, maxAge)}</p>
+      <p>{forecastWindow(now, run.expires_at_ms, slot?.nextMs ?? null, run.signal?.created_ms, maxAge, gate)}</p>
     )}
   </div>;
 }
@@ -233,6 +238,9 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
   const pending = useRef(false);
   const armInFlight = useSyncExternalStore(subscribeArming, () => arming.has(run.run_id));
   const waiting = !!action || armInFlight;
+  const freeze = useEntryFreeze();
+  const frozen = freeze?.state?.engaged === true;
+  const gate = entryGate(freeze, run.signal);
   async function command(next: Command) {
     if (pending.current || arming.has(run.run_id)) return;
     pending.current = true; count(commanding, run.run_id, 1); setAction(next); setError("");
@@ -259,8 +267,9 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
       ? <>Last decision · {run.last_decision.status.replaceAll("_", " ")}{run.last_decision.reason && " · " + run.last_decision.reason.replaceAll("_", " ")}</>
       : "Waiting for the first paper check."}</p>
     <WaitingCondition provider={run.provider} state={run.state} status={run.last_decision?.status}
-      reason={run.last_decision?.reason} expired={now >= run.expires_at_ms} />
-    <RunTiming run={run} now={now} slot={slot} />
+      reason={run.last_decision?.reason} expired={now >= run.expires_at_ms} gate={gate}
+      created={run.signal?.created_ms} now={now} maxAge={coverage.events[run.provider].max_age_ms} />
+    <RunTiming run={run} now={now} slot={slot} gate={gate} />
     <dl className="market-facts market-balance">
       {[["Paper cash", run.account.cash], ["Available", run.account.available], ["Reserved", run.account.reserved], ["Fees", run.account.fees], ["Realized P&L", run.account.realized_pnl]].map(([label, amount]) =>
         <div key={label}><dt>{label}</dt><dd title={amount}>{formatQuantity(amount)}</dd></div>)}
@@ -300,7 +309,7 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
     <div className="market-controls">
       <button type="button" disabled={waiting} onClick={() => void command("tick")}>Check market now</button>
       {run.state !== "stopped" && <>
-        <button type="button" disabled={waiting} onClick={() => void command(run.state === "armed" ? "pause" : "resume")}>{run.state === "armed" ? "Pause entries" : "Resume entries"}</button>
+        <button type="button" disabled={waiting || (frozen && run.state === "paused")} onClick={() => void command(run.state === "armed" ? "pause" : "resume")}>{run.state === "armed" ? "Pause entries" : "Resume entries"}</button>
         <button type="button" className="market-stop--danger" aria-expanded={confirmStop} disabled={waiting} onClick={() => setConfirmStop(!confirmStop)}>Stop run</button>
       </>}
     </div>
@@ -356,7 +365,7 @@ export function PredictionRunsPanel({ initiallyOpen = false, onBrowseMarkets }: 
   const region = useRef<HTMLElement>(null);
   const bodyId = useId();
   useEffect(() => { if (initiallyOpen) region.current?.focus(); }, [initiallyOpen]);
-  return <section className="market-panel market-paper" aria-label="Prediction paper runs" ref={region} tabIndex={-1}>
+  return <section className="market-panel market-paper" aria-label="Prediction paper runs" data-market-tool="runs" ref={region} tabIndex={-1}>
     <div className="market-heading">
       <h2><button type="button" aria-controls={bodyId} aria-expanded={open} onClick={() => setOpen(!open)}>Prediction paper runs</button></h2>
       {onBrowseMarkets && <button type="button" onClick={onBrowseMarkets}>Browse markets</button>}

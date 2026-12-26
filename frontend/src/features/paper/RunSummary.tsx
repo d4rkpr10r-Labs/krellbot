@@ -5,6 +5,8 @@ import type { PredictionPack } from "../markets/PredictionPack";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import type { OwnedRevisionBytes } from "../strategies/libraryClient";
 import { paperCoverage } from "./marketAvailability";
+import { forwardSummary } from "./forwardSummary";
+import { scheduledSummary } from "./scheduledSummary";
 import "./RunSummary.css";
 
 type Market = { venue: string; pair: string };
@@ -14,25 +16,31 @@ const unavailable: Summary = {
   blocks: "The rules could not be verified. Check this saved revision and its market before starting.",
 };
 
+// A callout inside a host panel. Not a `kbot-` section, which the shell paints
+// as a nested panel (shell.css). "Most you can lose" leaves a pack's own
+// "Maximum loss" fact, its max_loss field, the only term of that name.
 function SummaryRows({ summary }: { summary: Summary }) {
-  return <section className="kbot-run-summary" aria-label="Before this paper run" data-testid="paper-run-summary">
+  return <div className="kbot-run-summary" role="region" aria-label="Before this paper run" data-testid="paper-run-summary">
     <h4>Before this paper run</h4>
     <dl>
       <div><dt>Market</dt><dd>{summary.market}</dd></div>
       <div><dt>Trigger</dt><dd>{summary.trigger}</dd></div>
       <div><dt>Order size</dt><dd>{summary.size}</dd></div>
-      <div><dt>Maximum loss</dt><dd>{summary.loss}</dd></div>
+      <div><dt>Most you can lose</dt><dd>{summary.loss}</dd></div>
       <div><dt>What can block a trade</dt><dd>{summary.blocks}</dd></div>
     </dl>
-  </section>;
+  </div>;
 }
 
-/** Read only declared rules. Titles and catalogue IDs cannot supply missing values. */
-export function spotSummary(bytes: string, market?: Market): Summary {
+/**
+ * Read only declared rules. Titles and catalogue IDs cannot supply missing values.
+ * `balance` is the paper balance typed for this start; a scheduled plan's cap reads it.
+ */
+export function spotSummary(bytes: string, market?: Market, balance?: string): Summary {
   const rules = explainPack(bytes, null);
   if (!rules.parsed) return unavailable;
   const pack = JSON.parse(bytes);
-  if (pack.schema_version !== 1) return unavailable;
+  if (pack.schema_version !== 1 && pack.schema_version !== 1.1) return unavailable;
   const markets = rules.markets.filter(m => m.supported &&
     (!market || (m.venue === market.venue && m.pair === market.pair)));
   if (market && !markets.length) return { ...unavailable, blocks: "The revision does not name this market." };
@@ -46,6 +54,25 @@ export function spotSummary(bytes: string, market?: Market): Summary {
   const coverage = markets.map(m => paperCoverage(m.venue, m.pair, pack.timeframe));
   const source = !markets.length || coverage.includes(null) ? "Scheduled coverage is unknown. "
     : coverage.some(m => m?.file_only) ? "File-only markets need an offline replay. " : "";
+  if (pack.schema_version === 1.1) {
+    if (rules.hasUnknowns || !labels || "venue_registry_version" in pack) return unavailable;
+    return scheduledSummary(pack.execution, pack.risk.protections, {
+      market: labels + " · " + rules.timeframe.text,
+      entryRule: words(rules.entry),
+      exitRule: words(rules.exit),
+      stop: rules.stop.text,
+      source,
+      pct: pack.risk.max_account_pct,
+      balance,
+    }) ?? forwardSummary(pack, {
+      // A basket trades every market it names together; a grid trades the one chosen at its start.
+      markets: rules.markets,
+      chosen: market,
+      timeframe: rules.timeframe.text,
+      entryRule: words(rules.entry),
+      exitRule: words(rules.exit),
+    }) ?? unavailable;
+  }
   const stop = rules.stop.supported
     ? rules.stop.text.replace(/^a/, "A").replace("entry price", "signal bar’s close")
     : "An unknown stop";
@@ -59,18 +86,19 @@ export function spotSummary(bytes: string, market?: Market): Summary {
   };
 }
 
-export function SpotSummary({ bytes, market }: { bytes?: string; market?: Market }) {
-  return <SummaryRows summary={bytes ? spotSummary(bytes, market) : unavailable} />;
+export function SpotSummary({ bytes, market, balance }: { bytes?: string; market?: Market; balance?: string }) {
+  return <SummaryRows summary={bytes ? spotSummary(bytes, market, balance) : unavailable} />;
 }
 
 type ReadRevision = (id: string) => Promise<OwnedRevisionBytes>;
 
 /** Resume from the saved bytes even after the starter catalogue changes. */
-export function SavedRunSummary({ read, revisionId, market, validated }: {
+export function SavedRunSummary({ read, revisionId, market, validated, balance }: {
   read?: ReadRevision;
   revisionId: string;
   market?: Market;
   validated?: OwnedRevisionBytes;
+  balance?: string;
 }) {
   const [loaded, setLoaded] = useState<OwnedRevisionBytes>();
   const local = validated?.revision_id === revisionId ? validated : undefined;
@@ -86,7 +114,7 @@ export function SavedRunSummary({ read, revisionId, market, validated }: {
   const revision = local ?? loaded;
   const ready = revision?.revision_id === revisionId &&
     (revision.state === "validated" || revision.state === "deployed");
-  return <SpotSummary bytes={ready ? revision.bytes : undefined} market={market} />;
+  return <SpotSummary bytes={ready ? revision.bytes : undefined} market={market} balance={balance} />;
 }
 
 type Risk = Omit<PredictionPack["risk"], "max_open_markets">;
