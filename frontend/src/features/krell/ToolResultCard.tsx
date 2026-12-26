@@ -203,6 +203,13 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
       next: "Ask Krell to try again. If it keeps happening, prepare a diagnostic report in Settings → This computer.",
     },
   ],
+  [
+    "revision_too_large_for_paper",
+    {
+      why: "This saved revision's file is larger than 1 MiB, the most a paper run reads on each check, so nothing was armed.",
+      next: "Ask Krell to save a smaller version of the strategy as a new revision, then arm that.",
+    },
+  ],
   ["agent_confirm_required", { why: "This needs your confirm, and Krellbot had no way to ask you here, so it didn't run.", next: ASK_AGAIN }],
   [
     "agent_confirm_unknown",
@@ -387,6 +394,13 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
     {
       why: "With your other paper runs, this would set aside more cash than the paper account holds.",
       next: "Stop paper runs you no longer need in Run to free their cash, then ask Krell again.",
+    },
+  ],
+  [
+    "venue_mode_conflict",
+    {
+      why: "Paper and live runs cannot share an exchange, even on different pairs.",
+      next: "Open Details to see what to check in your saved runs.",
     },
   ],
   ["already_armed", { why: "A strategy is already armed on that venue and pair.", next: "If it's a paper run, stop it in Run first, or ask Krell for another pair." }],

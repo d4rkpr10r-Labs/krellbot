@@ -20,6 +20,7 @@
   padding: 10px;
   background: var(--navy);
   border: 1px solid var(--line);
+  font-family: var(--font-mono);
   resize: vertical;
 }
 .kbot-grid-replay :is(button, summary) {
@@ -32,30 +33,25 @@
   border-top: 1px solid var(--line);
 }
 .kbot-grid-replay [role="alert"] { color: var(--danger-text); }
-.kbot-forward {
-  min-width: 0;
-  border-block: 1px solid var(--line);
-  padding: 8px 0;
+.kbot-grid-replay h4 {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-title);
 }
-.kbot-forward summary { cursor: pointer; font-weight: 600; }
-.kbot-forward :is(button, input) { margin-block: 6px; }
-.kbot-forward input { background: var(--navy); border: 1px solid var(--line); }
-.kbot-observation {
-  min-width: 0;
-  border: 1px solid var(--line);
-  margin-inline: 0;
+.kbot-grid-replay h5 {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-title);
 }
-.kbot-observation legend { max-width: 100%; }
-.kbot-observation__fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
-  gap: 8px;
+/* Replay keeps focus while busy, so it looks turned off without the disabled attribute. */
+.kbot-grid-replay button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
-.kbot-observation input { padding-inline: 8px; }
-.kbot-observation select {
-  min-width: 44px;
-  min-height: 44px;
-  max-width: 100%;
+/* Cancel the primary action's hover and press effects on the busy button. */
+.kbot-shell .kbot-strategy-editor .kbot-grid-replay button[aria-disabled="true"]:is(:hover, :active) {
+  background: var(--sage);
+  border-color: var(--sage);
+  transform: none;
+  filter: none;
 }
-.kbot-observation .kbot-observation__confirm { grid-template-columns: 44px 1fr; align-items: center; }
-.kbot-observation__confirm input { width: 44px; height: 44px; margin: 0; }
+/* The status region stays mounted so a change of its text is announced. Empty, it leaves the grid and adds no gap. */
+.kbot-grid-replay > [role="status"]:empty { position: absolute; }

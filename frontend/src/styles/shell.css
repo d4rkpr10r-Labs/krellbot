@@ -330,7 +330,16 @@
   padding: 0 var(--space-page-x, 22px);
 }
 
-.kbot-shell__main:is([data-page="workstation"], [data-page="strategies"], [data-page="packs"]) {
+/* Calm views share one content column (docs/design-system.md, Width).
+   Research, Studio, Operations and Deploy may use the full width. */
+.kbot-shell__main:is(
+    [data-page="home"],
+    [data-page="workstation"],
+    [data-page="strategies"],
+    [data-page="packs"],
+    [data-page="settings"],
+    [data-page="krell"]
+  ) {
   width: min(100%, calc(var(--page-column-max) + 2 * var(--space-page-x)));
   margin-inline: auto;
 }
@@ -402,32 +411,7 @@
   margin-top: var(--space-stack, 12px);
 }
 
-.kbot-shell__pagehead {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin: 0;
-}
-
-.kbot-shell__pagehead-copy {
-  min-width: 0;
-}
-
-.kbot-shell__heading {
-  font-size: clamp(var(--font-size-xl), 2.6vw, var(--font-size-2xl));
-  letter-spacing: -0.55px;
-  font-weight: 700;
-  margin: 0;
-}
-
-.kbot-shell__pagehead .kbot-shell__pagesub {
-  margin: var(--space-2) 0 0;
-  color: var(--muted);
-  font-size: var(--font-size-md);
-  max-width: 66ch;
-}
+/* The page header is components/page/PageHeader (PageHeader.signal.css). */
 
 /* Strategies' Library toggle is a pill beside the page, not a full-width bar. */
 .kbot-shell__library-toggle {
@@ -974,12 +958,6 @@
   display: grid;
   gap: 14px;
   align-content: start;
-}
-
-.kbot-ops__head {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
 }
 
 .kbot-ops__title {

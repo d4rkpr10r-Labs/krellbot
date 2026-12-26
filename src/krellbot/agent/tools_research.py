@@ -43,6 +43,7 @@ keep the whole result.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -69,7 +70,7 @@ from krellbot.agent.core import (
 from krellbot.api.jobs import JOB_STATE_SUCCEEDED, build_run_record, receipt_canonical_sha256
 from krellbot.application import research
 from krellbot.application.research import ResearchRequest, ResearchService
-from krellbot.application.strategy import RevisionNotFound, StrategyDraftService
+from krellbot.application.strategy import RevisionNotFound, StrategyDraftService, revision_changed_message
 from krellbot.data import cache as candle_cache
 from krellbot.data.candles import TF_MS, drop_forming
 from krellbot.data.gaps import dedupe
@@ -345,21 +346,23 @@ def _run_inputs(tool: str, params: dict) -> RunInputs | dict:
 
 
 def _revision_bytes(ctx: ToolContext, tool: str, revision_id: str) -> bytes | dict:
-    """The stored pack bytes of a draft revision (its id is checked by the core), or a refusal."""
+    """The stored pack bytes of a draft revision (its id is checked by the core), or a refusal.
+
+    The bytes are read once and used only while they hash to the revision's
+    id, as the draft store checks a revision it reads
+    (``StrategyDraftService.checked_revision``): a file changed since it was
+    saved is refused, never scored under the revision's id.
+    """
     try:
         path = StrategyDraftService(ctx.home, clock=ctx.clock).revision_path(revision_id)
     except RevisionNotFound:
         return invalid_request(tool, f"revision not found: {revision_id}").to_dict()
     raw = read_pack_input(ctx.home, path)
-    metadata = read_pack_input(ctx.home, path.with_suffix(".meta.json"))
-    if raw is not None and metadata is not None:
-        try:
-            StrategyDraftService.checked_record(path.parent.name, revision_id, raw, metadata)
-        except RevisionNotFound:
-            pass
-        else:
-            return raw
-    return invalid_request(tool, MESSAGE_REVISION_UNREADABLE).to_dict()
+    if raw is None:
+        return invalid_request(tool, MESSAGE_REVISION_UNREADABLE).to_dict()
+    if hashlib.sha256(raw).hexdigest() != revision_id:
+        return invalid_request(tool, revision_changed_message(revision_id)).to_dict()
+    return raw
 
 
 def _pack_bytes(ctx: ToolContext, tool: str, params: dict) -> bytes | dict:

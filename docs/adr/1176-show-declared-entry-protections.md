@@ -1,26 +1,33 @@
-# 1176 Show declared entry protections before starting a spot run
+# 1176 · Name a single-order strategy's entry protections before Start
 
 ## Context
 
-A single-order pack can delay buys after a closed trade. Its review
-previously listed only generic reasons for a pause. A user could not tell
-whether the selected revision included a cooldown or a loss guard.
+A scheduled plan's review in **Before this paper run** already named its
+cooldown, stop-loss guard, drawdown lock and low-profit lock with their
+lengths in bars. A single-order strategy with the same settings showed only
+the general reasons a buy can be held, although the paper tick holds its new
+buys under them too ([ADR 0603](0603-closed-trade-protections.md)).
 
-## Options and decision
+## Options
 
-Reading an account would describe a particular position and could leave
-the review showing stale lock times after a change of revision. Instead,
-use the same declared settings for the single-order and scheduled reviews.
-Show the conditions and lock lengths from the revision under **What can
-block a trade**. Check the version, allowed fields and bounds as a unit.
-Report unknown settings if any part is unsupported or contradictory.
-Keep the existing wording when the pack declares no protections.
+Read the account's current lock state, or word the saved settings. A lock
+state describes one moment of one run and would go stale on a change of
+revision. A second wording for single orders would let the two reviews drift.
 
-## Consequences and reversal
+## Decision
 
-The review describes possible pauses. It cannot assert that an account is
-locked or predict its unlock time. The execution engine and recorded
-evidence still determine each decision as in
-[ADR 0603](0603-closed-trade-protections.md). No pack, digest or order
-changes. If the protection contract changes, select the matching wording
-by version or show unknown until the review supports that version.
+The single-order review appends the sentence the scheduled review builds,
+from the same function: "Its cooldown (2 bars) and stop-loss guard (4 bars)
+can hold new buys after a closed trade." Settings it cannot read give that
+function's "Its protection settings could not be read: check them before
+starting." A strategy without protections reads as before.
+
+## Consequences
+
+The review states settings, never that a lock holds now. **Spot entry
+protections** in the paper risk dashboard shows the last check. The engine,
+packs, digests and orders do not change.
+
+## Reversal
+
+Drop the call from the single-order review. Nothing saved needs a change.
