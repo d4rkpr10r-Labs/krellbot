@@ -773,7 +773,9 @@ function Evaluation() {
         <h3 id={id + "-check"}>2 · Check outcomes</h3>
         {split.state === "unlocked"
           ? <p>Check outcome reads the named contract from its provider. It never takes a typed result. A forecast scores
-            only if a reading showed its market still open after you declared it. Check pending outcomes before you lock.</p>
+            only if a reading showed its market still open after you declared it. A check reads every horizon of the
+            contract. A reading that contradicts a settled result marks it Disputed, and it is never scored. Check
+            pending outcomes before you lock.</p>
           : <p>The split is frozen. Later outcome checks do not change it.</p>}
       </section>
 

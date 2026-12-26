@@ -17,7 +17,9 @@ from krellbot.domain.event_contract import (
     DETERMINED,
     DISPUTED,
     FINALIZED,
+    KALSHI,
     OPEN,
+    POLYMARKET,
     PRODUCTION,
     SettlementPayout,
     settlement_payout,
@@ -209,6 +211,20 @@ def _events(old, market):
         raise TypeError("Unreadable forecast events.")
     outcome = [old["event_ticker"]] if "event_ticker" in old else []
     return sorted({*named, *outcome, market.event_ticker})
+
+
+def _contradicts(old, market):
+    """A reading stamped after a settled outcome's that the result cannot stand beside (ADR 1204).
+
+    It shows the market trading again or names another event. A moved close alone is not one: a close at or before
+    the proof already makes the forecast late, so another outcome. Nor is a settlement dated after the reading, which
+    ADR 0914 reads as the clocks disagreeing. Late, void and unresolved outcomes have no target to contradict. An
+    outcome stored without its time is not compared, nor one stored without its event on the event.
+    """
+    at, event = old.get("outcome_ms"), old.get("event_ticker")
+    if old.get("outcome") != "settled" or type(at) is not int or market.observed_at_ms <= at:
+        return False
+    return market.lifecycle == OPEN or (isinstance(event, str) and market.event_ticker != event)
 
 
 def _proven(declared, horizon, evidence, market):
@@ -469,6 +485,13 @@ class ForecastRegistry:
                             new = kept
                         else:
                             new.update(outcome="disputed", target_yes=None)
+                # Only a reading known to be of the record's own listing can contradict it: any Kalshi reading, or one
+                # of the pair a Polymarket forecast keeps. A Polymarket outcome recorded without a pair has none.
+                own = key in pairs if market.id.provider == POLYMARKET else market.id.provider == KALSHI
+                if new["outcome"] == old["outcome"] and same and own and _contradicts(old, market):
+                    # The result stood, yet this reading contradicts it. Only the outcome and its target change: the
+                    # record keeps the first outcome's time, close, event and evidence.
+                    new = {**new, "outcome": "disputed", "target_yes": None}
                 if new == old:
                     continue
                 db.execute(
