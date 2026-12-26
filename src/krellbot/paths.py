@@ -24,10 +24,7 @@ def home() -> Path:
         path = Path(base)
     else:
         path = Path.home() / ".krellbot"
-    # Recheck on every visit. Creating an existing directory incurs a
-    # failing system call before pathlib can check its type.
-    if not path.is_dir():
-        path.mkdir(parents=True, exist_ok=True)
+    path.mkdir(parents=True, exist_ok=True)
     if not _IS_WINDOWS:
         os.chmod(path, 0o700)
     return path
@@ -38,8 +35,7 @@ def ensure_layout() -> Path:
     root = home()
     for name in _LAYOUT_DIRS:
         sub = root / name
-        if not sub.is_dir():
-            sub.mkdir(parents=True, exist_ok=True)
+        sub.mkdir(parents=True, exist_ok=True)
         if not _IS_WINDOWS:
             os.chmod(sub, 0o700)
     return root
