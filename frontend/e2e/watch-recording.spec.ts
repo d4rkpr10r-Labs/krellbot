@@ -36,9 +36,9 @@ for(const provider of ["kalshi","polymarket"] as const) {
         });
       }
       await capture.click();
-      await expect(list).toContainText("1 attempted · 1 captured · gaps 0");
+      await expect(list).toContainText(venue+" · 1 checked · 1 captured · 0 gaps recorded");
       await coverage.click();
-      await expect(list).toContainText("Sequence "+i+" · captured");
+      await expect(list).toContainText("Latest sequence "+i+" · captured");
     }
     await list.getByRole("button",{name:"Review range"}).click();
     const preview=list.getByRole("region",{name:"Recording preview"});
@@ -52,6 +52,10 @@ for(const provider of ["kalshi","polymarket"] as const) {
     expect(createHash("sha256").update(raw).digest("hex")).toBe(digest);
     expect(JSON.parse(raw.toString())).toMatchObject({provider,market_id});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    // Every control of the watched range stays a 44 px touch target on a 390 px screen.
+    for(const control of await list.locator("button, summary, input").all()) {
+      if(await control.isVisible()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    }
 
     await watch.click();
     const pack=JSON.parse(readFileSync(join(REPO_ROOT,"tests/fixtures/predictions/probability-edge-v2.json"),"utf8"));
@@ -80,7 +84,7 @@ for(const provider of ["kalshi","polymarket"] as const) {
         await run.getByRole("button",{name:"Clear recording"}).click();
         await run.getByText("Watched recording").click();
         await run.getByRole("button",{name:"Review range"}).click();
-        await run.getByRole("button",{name:"Use in replay"}).click();
+        await run.getByRole("button",{name:"Use in paper replay"}).click();
         await expect(run.getByLabel(/Expected recording SHA/)).toHaveValue(digest);
       }
       await run.getByRole("button",{name:"Replay recording"}).click();

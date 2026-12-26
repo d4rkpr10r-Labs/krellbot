@@ -75,7 +75,8 @@ export function ModePackPicker({
       <div>
         <h2 className="kbot-mode-pack-picker__eyebrow">Built-in modes</h2>
         <p className="kbot-mode-pack-picker__hint">
-          Choose a mode to create a local draft and inspect its rules.
+          Each example trades one position. Recurring buys and partial profit sales need a 1.1 plan with a
+          budget schedule. Validate it in Strategies to see whether it opens in Run. Grid and basket plans do not open in Run.
         </p>
       </div>
       {busy ? (
@@ -107,7 +108,7 @@ export function ModePackPicker({
                   onPick(row.pack);
                 }}
               >
-                {row.label}
+                {STRUGGLE_COPY[row.id]?.title ?? row.label}
               </button>
             </li>
           ))}
