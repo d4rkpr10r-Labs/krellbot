@@ -3,18 +3,37 @@
 from __future__ import annotations
 
 import json
+import math
 import re
+import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 from krellbot.application.markets import _MARKET_IDS
-from krellbot.domain.event_contract import PRODUCTION, SettlementPayout, settlement_payout
-from krellbot.storage.database import OperationalStore
+from krellbot.domain.event_contract import (
+    AMENDED,
+    DETERMINED,
+    DISPUTED,
+    FINALIZED,
+    OPEN,
+    PRODUCTION,
+    SettlementPayout,
+    settlement_payout,
+)
+from krellbot.predictions.public_http import PredictionReadError
+from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
 
 FIELDS = {"provider", "market_id", "horizon", "probability_yes", "source", "input_version", "as_of_ms", "expires_at_ms"}
 HORIZONS = {"resolution": 0, "1h": 3_600_000, "24h": 86_400_000, "7d": 604_800_000}
+# Proof that the event was still undecided after registration. Neither a close
+# nor a settlement time can supply it: a result can be public before either.
+# decided_ms is the earliest stored reading that showed an outcome.
+EVIDENCE = {"undecided_ms": None, "not_open_ms": None, "decided_ms": None}
+_DECIDED = frozenset({DETERMINED, DISPUTED, AMENDED, FINALIZED})
+# A YES probability as a plain decimal from 0 to 1 with at most 18 places.
+PROBABILITY = re.compile(r"(0(\.[0-9]{1,18})?|1(\.0{1,18})?)")
 
 
 def _valid(item, now):
@@ -45,11 +64,7 @@ def _valid(item, now):
             and isinstance(item["skip_reason"], str)
             and bool(re.fullmatch("[a-z_]{1,64}", item["skip_reason"]))
         )
-    return (
-        item.keys() == FIELDS
-        and isinstance(value, str)
-        and bool(re.fullmatch(r"(0(\.[0-9]{1,18})?|1(\.0{1,18})?)", value))
-    )
+    return item.keys() == FIELDS and isinstance(value, str) and bool(PROBABILITY.fullmatch(value))
 
 
 def _create(db):
@@ -61,13 +76,19 @@ def _create(db):
 
 def _insert(db, item, now, *, run_id=None, revision=None):
     _create(db)
-    known = db.execute(
-        "SELECT outcome FROM forecast_v1 WHERE provider=? AND market=?", (item["provider"], item["market_id"])
-    )
-    if any(json.loads(row[0])["outcome"] != "pending" for row in known):
+    pair = item["provider"], item["market_id"]
+    known = [
+        _stored(row[0]) for row in _fetch(db, "SELECT outcome FROM forecast_v1 WHERE provider=? AND market=?", pair)
+    ]
+    if any(row["outcome"] != "pending" for row in known):
         return False
     data = {**item, "declared_ms": now, "run_id": run_id, "pack_revision": revision}
-    result = {"outcome": "pending", "outcome_ms": None, "target_yes": None}
+    result = {"outcome": "pending", "outcome_ms": None, "target_yes": None, **EVIDENCE}
+    # A stored reading already showed an outcome, so this forecast can never get
+    # a binary target. A clock that stepped back cannot place that reading after it.
+    decided = [ms for ms in map(_decided_ms, known) if ms is not None]
+    if decided:
+        result["decided_ms"] = min(*decided, now)
     cursor = db.execute(
         """INSERT INTO forecast_v1 VALUES (?,?,?,?,?)
         ON CONFLICT(provider,market,horizon) DO NOTHING""",
@@ -82,42 +103,256 @@ def declare_arm(db, run, now):
     return _insert(db, item, now, run_id=run["run_id"], revision=run["pack_revision"])
 
 
+def _undecided(market):
+    """The provider shows the market trading before its close, with no result or settlement."""
+    return (
+        market.lifecycle == OPEN
+        and market.result == ""
+        and market.settlement_value is None
+        and market.settled_ts_ms is None
+        and market.observed_at_ms < market.close_ts_ms
+    )
+
+
+def _shows_outcome(market):
+    """The provider shows a result, a settlement value or time, or a decided status."""
+    return (
+        market.result != ""
+        or market.settlement_value is not None
+        or market.settled_ts_ms is not None
+        or market.lifecycle in _DECIDED
+    )
+
+
+def _decided_ms(row):
+    """The earliest stored reading that showed an outcome.
+
+    A row stored before this field existed cannot tell an outcome from a pause,
+    so its first reading that was not open counts as one.
+    """
+    return row["decided_ms"] if "decided_ms" in row else row.get("not_open_ms")
+
+
+def _evidence(old, declared, market):
+    """Fold one provider reading into a row's proof that the event was undecided.
+
+    Only an open reading after registration and later than the current proof
+    extends it. The first reading in any other state freezes the proof. A
+    reading in another state stamped at or before the proof conflicts with it,
+    so the proof is discarded. A reading stamped before registration counts only
+    if it shows an outcome. A row stored without these fields is unproven.
+    """
+    at = market.observed_at_ms
+    proof, stop, decided = old.get("undecided_ms"), old.get("not_open_ms"), _decided_ms(old)
+    if _shows_outcome(market):
+        decided = at if decided is None else min(decided, at)
+    if _undecided(market):
+        if stop is None and at > declared and (proof is None or at > proof):
+            proof = at
+    elif at >= declared:
+        if proof is not None and at <= proof:
+            proof = None
+        stop = at if stop is None else min(stop, at)
+    return {"undecided_ms": proof, "not_open_ms": stop, "decided_ms": decided}
+
+
+def _events(old, market):
+    """Every event a reading has named for this market. A provider can move a market to another event."""
+    named = old.get("events", [])
+    if not isinstance(named, list):
+        raise TypeError("Unreadable forecast events.")
+    outcome = [old["event_ticker"]] if "event_ticker" in old else []
+    return sorted({*named, *outcome, market.event_ticker})
+
+
+def _proven(declared, horizon, evidence, market):
+    """The whole lead time after registration must be covered by an undecided reading.
+
+    No stored reading may have shown an outcome at or before registration.
+    """
+    proof, decided = evidence["undecided_ms"], evidence["decided_ms"]
+    if decided is not None and decided <= declared:
+        return False
+    if proof is None or proof >= market.close_ts_ms:
+        return False
+    if market.settled_ts_ms is not None and proof >= market.settled_ts_ms:
+        return False
+    return declared < proof and declared + HORIZONS[horizon] <= proof
+
+
+def _pending_updates(db, pair, market):
+    rows = db.execute("SELECT horizon,declaration,outcome FROM forecast_v1 WHERE provider=? AND market=?", pair)
+    updates = []
+    for horizon, declaration, prior in rows.fetchall():
+        declared = json.loads(declaration)["declared_ms"]
+        old = json.loads(prior)
+        new = {**old, "events": _events(old, market)}
+        if old["outcome"] == "pending":
+            new.update(_evidence(old, declared, market))
+        if new != old:
+            updates.append((json.dumps(new, sort_keys=True), *pair, horizon))
+    return updates
+
+
+def note_market(store, market, now):
+    """Record a paper tick's own fresh market reading as evidence for pending forecasts.
+
+    It also keeps the reading's event for every forecast of the market, settled or not.
+
+    Best effort: it never changes the tick. A reading that is not recorded only
+    leaves a forecast unproven, so it can never create a binary target. The
+    tick's ledger reuses this connection, so the evidence is written only
+    outside any open transaction and its own transaction never stays open.
+    """
+    if market.id.environment != PRODUCTION or market.observed_at_ms > now:
+        return
+    pair = market.id.provider, market.id.market_ticker
+    db = None
+    try:
+        db = store.connect()
+        if db.in_transaction:
+            return
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
+            return
+        if not _pending_updates(db, pair, market):
+            return
+        with store.transaction() as tx:
+            tx.executemany(
+                "UPDATE forecast_v1 SET outcome=? WHERE provider=? AND market=? AND horizon=?",
+                _pending_updates(tx, pair, market),
+            )
+    except (StoreError, sqlite3.Error, OSError, ValueError, KeyError, TypeError, RecursionError):
+        # SQLite can keep a transaction open after a failed COMMIT. It began
+        # here, so end it before the tick's next ledger transaction.
+        with suppress(sqlite3.Error):
+            if db is not None and db.in_transaction:
+                db.execute("ROLLBACK")
+
+
+class _Unreadable(ValueError):
+    """A stored record that does not parse: bad JSON, text that is not UTF-8, or a number too long or out of range."""
+
+
+# Damage found while reading a stored record. The transaction that found it rolls back, so nothing is written.
+_DAMAGED = (_Unreadable, TypeError, KeyError, AttributeError, RecursionError)
+
+
+def _unavailable():
+    """The list's answer for a record it cannot read."""
+    return PredictionReadError(503, "forecasts_unavailable", "The local forecast records could not be read.")
+
+
+def _not_json(constant):
+    raise ValueError("NaN and Infinity are not JSON.")
+
+
+def _finite(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("A number out of range.")
+    return value
+
+
+def _stored(text):
+    """One stored record. A parse failure is damage to the store, never a bad request.
+
+    The list cannot show NaN or an infinite number, so a record holding one is damaged too.
+    """
+    try:
+        return json.loads(text, parse_constant=_not_json, parse_float=_finite)
+    except ValueError as exc:
+        raise _Unreadable("Unreadable forecast record.") from exc
+
+
+def _decoded(raw):
+    """Stored text, decoded as SQLite's default reader does, except that text that is not UTF-8 is a damaged record."""
+    try:
+        return raw.decode()
+    except UnicodeDecodeError as exc:
+        raise _Unreadable("Unreadable forecast record.") from exc
+
+
+def _fetch(db, sql, params):
+    """Registry rows, where text that is not UTF-8 raises _Unreadable rather than a store fault.
+
+    A busy or corrupt store still raises its own error. The connection may be the caller's, so its reader is restored.
+    """
+    previous, db.text_factory = db.text_factory, _decoded
+    try:
+        return db.execute(sql, params).fetchall()
+    finally:
+        db.text_factory = previous
+
+
+def _declared(db, provider, market):
+    """A forecast is stored for this contract, whatever the holdout may withhold."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
+        return False
+    found = db.execute("SELECT 1 FROM forecast_v1 WHERE provider=? AND market=?", (provider, market)).fetchone()
+    return found is not None
+
+
+def _records(db):
+    """Every registry record as stored, with evidence fields that older rows lack."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
+        return []
+    rows = []
+    for declaration, outcome in db.execute(
+        "SELECT declaration,outcome FROM forecast_v1 ORDER BY provider,market,horizon"
+    ):
+        result = json.loads(outcome)
+        rows.append({**EVIDENCE, **json.loads(declaration), **result, "decided_ms": _decided_ms(result)})
+    return rows
+
+
 class ForecastRegistry:
     def __init__(self, home, *, clock_ms=None):
         self.path = Path(home) / "ops.sqlite"
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
 
-    def declare(self, item, *, require_unlocked=False):
+    def declare(self, item):
         now = self.clock()
         if not _valid(item, now):
             raise ValueError("Invalid forecast declaration.")
         store = OperationalStore(self.path)
-        with closing(store.connect()), store.transaction() as db:
-            if require_unlocked:
-                from krellbot.application.forecast_split import _read
-
-                if _read(db) is not None:
-                    raise ValueError("The forecast sample is frozen.")
-            return _insert(db, item, now)
+        try:
+            with closing(store.connect()), store.transaction() as db:
+                return _insert(db, item, now)
+        except _DAMAGED as exc:
+            # A record of this contract is damaged, so nothing was registered.
+            raise _unavailable() from exc
 
     def rows(self):
-        from krellbot.application.forecast_split import _snapshot, mask
+        from krellbot.application.forecast_split import mask
 
-        def read(db):
-            return mask(db, _snapshot(db))
-
-        return read_sqlite_snapshot(self.path, read, missing=[])
+        return read_sqlite_snapshot(self.path, lambda db: mask(db, _records(db)), missing=[])
 
     def refresh(self, providers, body):
         if set(body) != {"provider", "market_id"}:
             raise ValueError("Outcome inputs are not accepted.")
         provider, market = body["provider"], body["market_id"]
-        if not any(row["provider"] == provider and row["market_id"] == market for row in self.rows()):
+        # The holdout masks only the list. A damaged holdout record must not
+        # stop an open reading from being recorded, so look the record up as stored.
+        if not (
+            isinstance(provider, str)
+            and isinstance(market, str)
+            and read_sqlite_snapshot(self.path, lambda db: _declared(db, provider, market), missing=False)
+        ):
             raise ValueError("Unknown forecast.")
-        current = providers[provider].get_paper_market(market)
-        if (current.id.provider, current.id.market_ticker) != (provider, market):
-            raise ValueError("Wrong contract.")
-        self.observe(current)
+        client = providers[provider]
+        try:
+            current = client.get_paper_market(market)
+            if (current.id.provider, current.id.market_ticker) != (provider, market):
+                raise ValueError("unexpected market identity")
+        except (ValueError, TypeError, KeyError, OverflowError, ArithmeticError, RecursionError) as exc:
+            raise PredictionReadError(
+                502, "prediction_bad_response", "The provider returned invalid market data."
+            ) from exc
+        try:
+            self.observe(current)
+        except _DAMAGED as exc:
+            # A stored record is damaged, so no horizon recorded this reading.
+            raise _unavailable() from exc
 
     def observe(self, market):
         """Only a local provider adapter passes a domain market. No caller-supplied outcomes."""
@@ -139,33 +374,37 @@ class ForecastRegistry:
         store = OperationalStore(self.path)
         with closing(store.connect()), store.transaction() as db:
             _create(db)
-            rows = db.execute(
-                "SELECT horizon,declaration,outcome FROM forecast_v1 WHERE provider=? AND market=?", pair
-            ).fetchall()
+            rows = _fetch(db, "SELECT horizon,declaration,outcome FROM forecast_v1 WHERE provider=? AND market=?", pair)
             if not rows:
                 raise ValueError("No declared event.")
             for horizon, declaration, prior in rows:
-                entry = json.loads(declaration)
-                old = json.loads(prior)
-                declared = entry["declared_ms"]
-                if market.observed_at_ms < declared:
-                    raise ValueError("Outcome precedes forecast.")
-                if status == "pending":
+                declared = _stored(declaration)["declared_ms"]
+                old = _stored(prior)
+                # Every reading keeps its event, even after the outcome is recorded.
+                kept = {**old, "events": _events(old, market)}
+                if status == "pending" or market.observed_at_ms < declared:
+                    # Evidence stops accumulating once an outcome is recorded. A
+                    # reading stamped before registration never sets the outcome.
+                    new = {**kept, **_evidence(old, declared, market)} if old["outcome"] == "pending" else kept
+                else:
+                    new = {
+                        "outcome": status,
+                        "outcome_ms": market.observed_at_ms,
+                        "target_yes": target,
+                        "close_ms": market.close_ts_ms,
+                        "event_ticker": market.event_ticker,
+                        "events": kept["events"],
+                        **_evidence(old, declared, market),
+                    }
+                    if target is not None and not _proven(declared, horizon, new, market):
+                        new.update(outcome="late", target_yes=None)
+                    if old["outcome"] != "pending":
+                        if (old["outcome"], old["target_yes"]) == (new["outcome"], new["target_yes"]):
+                            new = kept
+                        else:
+                            new.update(outcome="disputed", target_yes=None)
+                if new == old:
                     continue
-                new = {
-                    "outcome": status,
-                    "outcome_ms": market.observed_at_ms,
-                    "target_yes": target,
-                    "close_ms": market.close_ts_ms,
-                    "event_ticker": market.event_ticker,
-                }
-                cutoff = min(market.observed_at_ms, market.close_ts_ms, market.settled_ts_ms or market.close_ts_ms)
-                if declared >= cutoff or declared + HORIZONS[horizon] > cutoff:
-                    new.update(outcome="late", target_yes=None)
-                if old["outcome"] != "pending":
-                    if (old["outcome"], old["target_yes"]) == (new["outcome"], new["target_yes"]):
-                        continue
-                    new.update(outcome="disputed", target_yes=None)
                 db.execute(
                     "UPDATE forecast_v1 SET outcome=? WHERE provider=? AND market=? AND horizon=?",
                     (json.dumps(new, sort_keys=True), *pair, horizon),

@@ -1,16 +1,18 @@
-import { WatchRecording } from "./WatchRecording";
 import { RecordingPreview, inspect, type Preview } from "./RecordingPreview";
 import { RecordingCoverage } from "./PriceWindow";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { MAX_IMPORT_BYTES, replayRequest } from "./replayRequest";
 import { PROVIDERS, readJson, type Provider } from "./client";
 
 import { EventDifference } from "./EventDifference";
 import { ReplayHashes, VariantFields, type ReplayEvidence } from "./ReplayEvidence";
 import { PackFacts, type PredictionPack } from "./PredictionPack";
+import { WatchRecording } from "./WatchRecording";
 
 const FORMAT = "krellbot.prediction-recording.v1";
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const PAGE = 100;
+const COUNT = new Intl.NumberFormat("en-US");
 type Observation = { captured_at_ms: number };
 type Recording = {
   format: string;
@@ -62,7 +64,24 @@ export function PredictionReplay({ provider, market_id, saved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
+  const range = useRef<HTMLSpanElement>(null);
+  const previewButton = useRef<HTMLButtonElement>(null);
+  const summary = useRef<HTMLElement>(null);
+  const reveal = useRef(false);
+  // Whether the page filled in `expected` itself, from a watched recording.
+  const filled = useRef(false);
   useEffect(() => () => { request.current?.abort(); }, []);
+  // A layout effect, so focus is on the checked summary in the commit that shows it.
+  useLayoutEffect(() => {
+    if (!reveal.current || !summary.current) return;
+    reveal.current = false;
+    summary.current.focus();
+  });
+  function turn(to: number) {
+    setStart(to);
+    // As in the market list, focus moves to the new page. A pressed button can become disabled.
+    range.current?.focus();
+  }
   async function act(work: (signal: AbortSignal) => Promise<void>) {
     if (request.current) return;
     const ctl = new AbortController();
@@ -88,8 +107,25 @@ export function PredictionReplay({ provider, market_id, saved }: {
       if (!signal.aborted) { setRecording({...next, observations}); setResult(null); }
     });
   }
+  // A digest the page filled in belongs to the watched recording another file replaces. One the person typed stays.
+  function forget() {
+    if (filled.current) setExpected("");
+    filled.current = false;
+  }
   function load(file: File) {
+    // A large file is not read here, so nothing is busy and its replay can start at once.
+    if (!request.current && file.size > MAX_FILE_BYTES - 65536 && file.size <= MAX_IMPORT_BYTES) {
+      forget();
+      setError("");
+      setRecording(null);
+      setImported(file);
+      setPreview(null);
+      setResult(null);
+      return;
+    }
     void act(async signal => {
+      // Another file replaces the last one and its check, even if it cannot be used.
+      forget();
       setPreview(null);
       setResult(null);
       if (imported !== null) {
@@ -97,17 +133,12 @@ export function PredictionReplay({ provider, market_id, saved }: {
         setRecording(null);
       }
       if (file.size > MAX_IMPORT_BYTES) throw new Error("Choose a smaller recording. The request limit is 256 MiB including settings.");
-      if (file.size > MAX_FILE_BYTES - 65536) {
-        setRecording(null);
-        setImported(file);
-        setResult(null);
-        return;
-      }
       let contents: string;
       let parsed: unknown;
       try {
+        // Strict UTF-8, as the workstation reads a large file, so the text sent is the file's own bytes.
         contents = typeof file.arrayBuffer === "function"
-          ? new TextDecoder("utf-8", {fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer())
+          ? new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer())
           : await file.text();
         parsed = JSON.parse(contents);
       }
@@ -124,12 +155,17 @@ export function PredictionReplay({ provider, market_id, saved }: {
     });
   }
   function checkFile() {
-    if (!imported) return;
+    const file = imported;
+    if (!file) return;
     void act(async signal => {
       setPreview(null);
       setResult(null);
-      const data = await inspect(imported, signal, saved?.pack.market);
-      if (!signal.aborted) setPreview(data);
+      const data = await inspect(file, signal, saved?.pack.market);
+      if (signal.aborted) return;
+      // The pressed button is disabled during the check. Focus left with it, or still on it, moves to the summary.
+      const at = document.activeElement;
+      reveal.current = at === null || at === document.body || at === previewButton.current;
+      setPreview(data);
     });
   }
   function download() {
@@ -150,6 +186,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
     }
     void act(async signal => {
       setResult(null);
+      // A checked file replays only with the digest it was checked with, so a file changed since is refused.
       if (preview && expected && expected !== preview.sha256)
         throw new Error("Recording SHA-256 does not match. Check the selected file.");
       const digest = expected || preview?.sha256;
@@ -160,50 +197,52 @@ export function PredictionReplay({ provider, market_id, saved }: {
       });
       setStart(0);
       const response = await replayRequest(imported ?? JSON.stringify(recording), payload, signal);
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
+      // A long import answers 200 before it ends, so a refusal can also arrive in a 200 body.
+      const body = await response.json().catch(() => null);
+      if (!response.ok || !body || body.error)
         throw new Error(body?.error?.message ?? "Replay could not run. Check the recording and forecast.");
-      }
-      const body: ReplayResult = await response.json();
-      if (!signal.aborted) setResult(body);
+      if (!signal.aborted) setResult(body as ReplayResult);
     });
   }
   const count = recording?.observations.length ?? preview?.observation_count ?? 0;
   const content = <>
     {saved && <>
-      <p className="market-note">Using the exact saved pack. The smallest capital or loss limit bounds this simulation.
-        The forecast must have been current at the first observation.</p>
+      <p className="market-note">{variant ? "Using a variant of the saved pack." : "Using the exact saved pack."} The smallest
+        capital or loss limit bounds this simulation. The forecast must have been current at the first observation.</p>
       <PackFacts pack={saved.pack} />
       <p>Saved pack SHA-256 <code>{saved.pack_revision}</code></p>
     </>}
     <p className="market-note">Capture at least two observations at different times, or import up to 10,000 observations. The request limit is 256 MiB including settings. Replay uses a separate simulated balance.</p>
     {saved && !busy && !recording && !imported &&
-      <WatchRecording key={provider+":"+market_id} provider={provider} market_id={market_id}
-        onUse={(file,meta)=>{
-          if(request.current) return;
+      <WatchRecording key={provider + ":" + market_id} provider={provider} market_id={market_id}
+        onUse={(file, meta) => {
+          // Shown only while nothing else runs: other work unmounts it, which stops its download before this call.
+          // The received bytes carry the reviewed digest, so the replay checks that digest again. Focus moves to the
+          // checked summary, as after a file preview.
+          reveal.current = true;
+          filled.current = true;
           setError(""); setImported(file); setPreview(meta); setExpected(meta.sha256); setResult(null);
-        }}/>}
+        }} />}
     <div className="market-controls market-recording">
       <button type="button" disabled={busy || imported !== null || count >= 100} onClick={capture}>Capture observation</button>
       <label className="market-field">Import recording <input type="file" accept=".json,application/json" disabled={busy}
         onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) load(file); }} /></label>
-      {imported && <button type="button" disabled={busy} onClick={checkFile}>Preview recording</button>}
+      {imported && <button type="button" ref={previewButton} disabled={busy} onClick={checkFile}>Preview recording</button>}
       {(recording || large) && <>{!imported && <button type="button" onClick={download} disabled={busy}>Export recording</button>}
         <button type="button" disabled={busy} onClick={() => { setRecording(null); setResult(null); setImported(null); setPreview(null); setExpected(""); setError(""); }}>Clear recording</button></>}
     </div>
     {busy && <p role="status">Processing observations…</p>}
     {error && <p role="alert">{error}</p>}
     {recording && <p role="status">{imported ? "Imported file · declared source " : "Captured source "}{recording.source} · {PROVIDERS[recording.provider]} · {recording.market_id} · {count} observation{count===1?"":"s"} · {timeLabel(recording.observations[0].captured_at_ms)} – {timeLabel(recording.observations[count-1].captured_at_ms)}</p>}
-    {!preview && recording && typeof imported === "string" &&
-      <RecordingCoverage raw={imported} frames={recording.observations} />}
-    {preview && <RecordingPreview data={preview} />}
+    {!preview && recording && typeof imported === "string" && <RecordingCoverage raw={imported} frames={recording.observations} />}
+    {preview && <RecordingPreview ref={summary} data={preview} />}
     {count === 1 && <p className="market-note">{imported ? "Import a recording with at least two observations to run a replay." : "Capture a newer observation to unlock the replay form."}</p>}
-    {large && !preview && <p role="status">{imported.name} · {(imported.size/1024/1024).toFixed(2)} MiB · {result
-      ? result.source + " · " + result.provider + " · " + result.market_id
-      : "Preview the market, UTC times and coverage before replay. Large files can take several minutes."}</p>}
+    {large && <p role="status">{imported.name} · {(imported.size/1024/1024).toFixed(2)} MiB · {result
+      ? result.source + " · " + PROVIDERS[result.provider] + " · " + result.market_id
+      : "The market and recording are checked during replay. 10,000 observations can take about half an hour. Keep this page open until the replay ends."}</p>}
     {(count >= 2 || (large && !preview)) && <form className="market-arm" onChange={() => setResult(null)} onSubmit={run}>
       <label>Expected recording SHA-256 (optional)
-        <input value={expected} onChange={event => setExpected(event.target.value.trim().toLowerCase())}
+        <input value={expected} onChange={event => { filled.current = false; setExpected(event.target.value.trim().toLowerCase()); }}
           disabled={busy} autoComplete="off" maxLength={64} pattern="[0-9a-f]{64}" />
       </label>
       <p className="market-note">Paste the recording hash from earlier evidence to detect changes.
@@ -229,10 +268,14 @@ export function PredictionReplay({ provider, market_id, saved }: {
         <label className="market-replay-variant"><input type="checkbox" checked={!!execution}
           onChange={e => setExecution(e.target.checked ? {ahead:"0", latency:"0"} : null)} /> Simulate queue and latency</label>
         {execution && <>
-          <p className="market-note">The first eligible later book loses the selected number of contracts
-            from its best prices before matching. Actual queue priority and latency are unknown.</p>
+          <p className="market-note">Competing orders take the selected number of contracts from the best
+            prices. A delayed order can take only depth shown by both the first later book and the book it
+            arrives at. An order the default replay fills can still be refused. A decision never gets more
+            contracts or better prices than in the default replay. This holds for each decision, not the whole
+            run. A missed entry can lead to a cheaper later fill, and filling less can end with more cash. The
+            real queue position and latency are unknown.</p>
           <label>Contracts ahead<input inputMode="decimal" required maxLength={10}
-            pattern="(0|[1-9][0-9]{0,5}|1000000)([.][0-9]{1,2})?" value={execution.ahead}
+            pattern="(0|[1-9][0-9]{0,5})([.][0-9]{1,2})?|1000000([.]0{1,2})?" value={execution.ahead}
             onChange={e => setExecution({...execution, ahead:e.target.value})} /></label>
           <label>Order latency (ms)<input type="number" required min="0" max="60000" step="1" value={execution.latency}
             onChange={e => setExecution({...execution, latency:e.target.value})} /></label>
@@ -252,16 +295,16 @@ export function PredictionReplay({ provider, market_id, saved }: {
       {result.fee_input === "recorded" && <p>Recorded fee model · {result.recorded_fee_model}</p>}
       {result.fee_input === "missing" && <p>Fee model unknown. No schedule was recorded.</p>}
       {result.pending_at_end && <p>An entry was waiting for a newer book when the recording ended.</p>}
-      {result.events.length > 100 && <div className="market-controls">
-        <button type="button" disabled={start === 0} onClick={() => setStart(start-100)}>Previous decisions</button>
-        <span>Indices {start}–{Math.min(start+99, result.events.length-1)}</span>
-        <button type="button" disabled={start+100 >= result.events.length} onClick={() => setStart(start+100)}>Next decisions</button>
+      {result.events.length > PAGE && <div className="market-controls market-pagination">
+        <button type="button" disabled={start === 0} onClick={() => turn(start - PAGE)}>Previous decisions</button>
+        <span ref={range} tabIndex={-1}>Decisions {COUNT.format(start + 1)}–{COUNT.format(Math.min(start + PAGE, result.events.length))} of {COUNT.format(result.events.length)}</span>
+        <button type="button" disabled={start + PAGE >= result.events.length} onClick={() => turn(start + PAGE)}>Next decisions</button>
       </div>}
-      <ol className="market-events" start={start}>{result.events.slice(start,start+100).map(e => <li key={e.at_ms}>{timeLabel(e.at_ms)} · {e.status.replaceAll("_", " ")} · {e.reason.replaceAll("_"," ")}{e.order && " · filled " + e.order.filled}</li>)}</ol>
+      <ol className="market-events" start={start + 1}>{result.events.slice(start, start + PAGE).map(e => <li key={e.at_ms}>{timeLabel(e.at_ms)} · {e.status.replaceAll("_", " ")} · {e.reason.replaceAll("_"," ")}{e.order && " · filled " + e.order.filled}</li>)}</ol>
       <p>{result.fill_model} · {result.fee_model}</p>
       <ReplayHashes evidence={result.evidence} compare={evidence =>
         saved && evidence.pack_sha256 === saved.pack_revision && (recording || large) &&
-          <EventDifference evidence={evidence} recording={imported ?? JSON.stringify(recording)}
+          <EventDifference key={evidence.scenario_sha256} evidence={evidence} recording={imported ?? JSON.stringify(recording)}
             strategy={variant ? {...saved, changes} : saved} />} />
     </section>}
   </>;

@@ -15,6 +15,7 @@
   min-width: 0;
   gap: var(--space-4);
 }
+.market-result > a[download] { justify-self: start; }
 
 .market-view {
   width: 100%;
@@ -284,6 +285,7 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
   .market-panel .market-pagination { gap: var(--space-2); }
   .market-pagination span { order: -1; width: 100%; text-align: center; }
   .market-view .market-quotes :is(td, th) { padding-inline: var(--space-1); }
+  .market-result > a[download] { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -306,6 +308,20 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
 }
 
 .market-watch-row button { min-height: 44px; }
+/* A watched range spans the row under the contract and its Remove button. */
+.market-watch-recording { grid-column: 1 / -1; min-width: 0; }
+/* Names a row's recording controls for a screen reader; the row already shows its title. */
+.market-watch-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 
 .market-arm label.market-replay-variant {
   display: flex;
@@ -315,14 +331,74 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
 .kbot-shell .market-arm .market-replay-variant input[type="checkbox"] { width: auto; }
 .market-result code { overflow-wrap: anywhere; }
 
-.forecast-report { margin-block: 1rem; }
+/* Why different? inside a replay result. Paper and replay sit side by side when they fit. */
+.market-compare { display: grid; gap: var(--space-3); min-width: 0; }
+.market-compare > button { justify-self: start; }
+.market-compare :is(h4, h5) { margin: 0; font-size: var(--font-size-md); font-weight: var(--font-weight-title); }
+.market-compare-sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: var(--space-4);
+}
+
+/* Why is the paper run waiting? Made-up examples replayed offline. */
+.market-wait-guide { max-width: 68ch; }
+.market-wait-guide .market-field { max-width: 24rem; }
+.market-wait-guide button[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+/* It stays focusable while busy, so cancel the shell's hover and press effects. */
+.kbot-shell .market-wait-guide button[aria-disabled="true"]:is(:hover, :active) {
+  border-color: var(--line);
+  transform: none;
+  filter: none;
+}
+
+/* Forecast evaluation. It opens on demand, as Prediction paper runs does. */
+.market-panel.market-forecast { padding-block: var(--space-2); }
+.market-forecast h2 { flex: 1 1 auto; }
+.market-forecast h2 > button { width: 100%; justify-content: flex-start; }
+.market-forecast-body:not([hidden]) { padding-bottom: var(--space-3); }
+.market-forecast-content,
+.forecast-step,
+.forecast-report,
+.forecast-confirm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.market-forecast-content { gap: var(--space-4); }
+.forecast-step, .forecast-report { border-top: 1px solid var(--line); padding-top: var(--space-4); }
 .forecast-grids {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-  gap: 1rem;
+  gap: var(--space-4);
   align-items: start;
-  overflow-x: auto;
-  font-variant-numeric: tabular-nums;
+  min-width: 0;
 }
-.forecast-grids th { white-space: normal; }
-.market-note code { overflow-wrap: anywhere; }
+.forecast-lock {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: end;
+  gap: var(--space-3);
+}
+.forecast-lock > p { grid-column: 1 / -1; }
+.forecast-lock > button, .forecast-step > button { justify-self: start; }
+.market-forecast code { font-family: var(--font-mono); overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .market-forecast-body:not([hidden]) {
+    animation: kbot-shell-view-fade var(--motion-duration-view) var(--motion-ease-site) backwards;
+  }
+}
+
+/* Jumps to the panels below the contract. They are the shared ghost pills; the shell gives each
+   target its focus ring and the scroll margin that keeps it below the sticky header. */
+.market-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+@media (max-width: 720px) {
+  .market-shortcuts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

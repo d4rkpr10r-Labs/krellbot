@@ -1,8 +1,0 @@
-.kbot-experiment { overflow-wrap: anywhere; }
-.kbot-experiment fieldset { display: grid; gap: 0.85rem; min-width: 0; border: 0; padding: 0.8rem 0; }
-.kbot-experiment label { display: grid; gap: 0.35rem; min-width: 0; }
-.kbot-experiment :is(input, select, button) { max-width: 100%; min-height: 2.5rem; box-sizing: border-box; }
-.kbot-experiment button { justify-self: start; }
-.kbot-experiment pre { white-space: pre-wrap; }
-.kbot-experiment .experiment-row { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
-.kbot-experiment .experiment-row > div { flex: 1 1 16rem; min-width: 0; }

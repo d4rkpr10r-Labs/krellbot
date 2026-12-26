@@ -135,15 +135,14 @@
   color: color-mix(in srgb, var(--muted, #abc4d8) 92%, transparent);
 }
 
-/* --- metadata --- */
+/* --- metadata ---
+ *
+ * The card is the one panel (docs/design-system.md, Surfaces): the stored
+ * details group under their heading with spacing, not inside a box. */
 
 .kbot-feature__strategy-explanation-metadata {
   display: grid;
   gap: 5px;
-  padding: 11px 13px;
-  background: color-mix(in srgb, var(--navy, #0e1c29) 55%, var(--surface, #14222e));
-  border: 1px solid color-mix(in srgb, var(--line, #22465d) 55%, transparent);
-  border-radius: 9px;
 }
 
 .kbot-feature__strategy-explanation-metadata p {
@@ -160,6 +159,7 @@
   display: grid;
   gap: 6px;
   min-width: 0;
+  padding-left: 0;
 }
 
 .kbot-feature__strategy-explanation-list--conditions {
@@ -177,19 +177,17 @@
 /* --- nested boolean condition groups ---
  *
  * Every all/any group owns one labelled <li> whose nested <ul> holds only
- * that group's children. The group reads as a contained block: a
- * navy-tinted box with a line border for the outer scope, a panel-tinted
- * box for subgroups inside it, and disc → circle → square markers for the
+ * that group's children. The card is the one panel, so a group is not a
+ * box: a `--line` rule on its left marks the outer scope, a lighter rule
+ * marks subgroups inside it, and disc → circle → square markers follow the
  * DSL's three supported group levels. Ownership stays visible on narrow
- * layouts; long leaf text wraps inside the boxes instead of widening. */
+ * layouts; long leaf text wraps beside the rule instead of widening. */
 
 .kbot-feature__strategy-explanation-condition-group {
   min-width: 0;
   max-width: 100%;
-  padding: 7px 10px 8px;
-  background: color-mix(in srgb, var(--navy, #0e1c29) 50%, var(--surface, #14222e));
-  border: 1px solid color-mix(in srgb, var(--line, #22465d) 65%, transparent);
-  border-radius: 7px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-2);
+  border-left: 2px solid var(--line, #22465d);
 }
 
 .kbot-feature__strategy-explanation-condition-group-label {
@@ -217,23 +215,27 @@
 
 .kbot-feature__strategy-explanation-condition-group
   .kbot-feature__strategy-explanation-condition-group {
-  background: color-mix(in srgb, var(--panel, #18354a) 24%, var(--surface, #14222e));
+  border-left-color: color-mix(in srgb, var(--muted, #abc4d8) 40%, var(--panel, #18354a));
 }
 
+/* Indicator and market rows: hairline dividers between rows, no boxes. */
 .kbot-feature__strategy-explanation-list-item {
-  padding: 6px 10px;
+  padding: var(--space-2) 0;
   font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
-  background: color-mix(in srgb, var(--panel, #18354a) 22%, var(--surface, #14222e));
-  border: 1px solid color-mix(in srgb, var(--line, #22465d) 45%, transparent);
-  border-radius: 7px;
   overflow-wrap: anywhere;
 }
 
-/* Unsupported rows stay visibly unknown, never success-colored. */
+.kbot-feature__strategy-explanation-list-item + .kbot-feature__strategy-explanation-list-item {
+  border-top: 1px solid color-mix(in srgb, var(--line, #22465d) 60%, var(--navy, #0e1c29));
+}
+
+/* Unsupported rows stay visibly unknown, never success-colored: a coral
+ * rule on the left, the callout form inside a panel. */
 .kbot-feature__strategy-explanation-list-item[data-supported="0"] {
-  border-color: color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
+  padding-left: var(--space-2);
+  border-left: 2px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   color: color-mix(in srgb, var(--muted, #abc4d8) 85%, var(--text, #e9f0f5));
 }
 
@@ -303,14 +305,13 @@
   color: var(--muted, #abc4d8);
 }
 
+/* Caution callouts inside the card: a coral rule on the left, not a box. */
 .kbot-feature__strategy-explanation-unparsed,
 .kbot-feature__strategy-explanation-unknowns {
-  padding: 12px 14px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   font-size: var(--font-size-md);
   line-height: 1.65;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--coral, #cc9689) 10%, var(--surface, #14222e));
-  border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
+  border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   color: var(--text, #e9f0f5);
 }
 
@@ -343,7 +344,7 @@
   }
 
   .kbot-feature__strategy-explanation-condition-group {
-    padding: 6px 8px 7px;
+    padding: 0 0 0 var(--space-2);
   }
 
   .kbot-feature__strategy-explanation-condition-group-list {

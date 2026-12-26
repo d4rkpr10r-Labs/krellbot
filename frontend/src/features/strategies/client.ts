@@ -12,6 +12,7 @@ export type Pack = Record<string, unknown>;
 export type DraftOutcome = "created" | "unchanged" | "existing";
 
 export type DraftSummary = {
+  runnable?: boolean;
   revision_id: string;
   state: DraftState;
   pack: Pack;
@@ -62,6 +63,7 @@ function adapt(raw: RawSummary): DraftSummary {
       ? stateRaw
       : "draft";
   return {
+    ...(raw.pack?.schema_version === 1.1 ? { runnable: raw.runnable === true } : {}),
     revision_id: String(raw.revision_id ?? ""),
     state,
     pack: (raw.pack ?? {}) as Pack,
@@ -114,6 +116,29 @@ function isJsonObject(body: unknown): body is Record<string, unknown> {
   return typeof body === "object" && body !== null && !Array.isArray(body);
 }
 
+// Why the engine refuses to use a saved revision's file (ADR 0719): it changed since it was saved, or it cannot
+// be read. Each comes with plain words.
+const SAVED_REVISION_REFUSALS: ReadonlySet<string> = new Set(["revision_changed", "revision_unreadable"]);
+
+/**
+ * The error for a draft read or save the engine refused over the saved
+ * revision's file (`revision_changed`, `revision_unreadable`; ADR 0719): the
+ * engine's plain words alone, with no status or code. `null` for any other
+ * answer, so the caller keeps its own message.
+ */
+export async function savedRevisionRefusal(response: Response): Promise<Error | null> {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return null;
+  }
+  if (!isJsonObject(body) || typeof body.code !== "string" || !SAVED_REVISION_REFUSALS.has(body.code)) {
+    return null;
+  }
+  return typeof body.message === "string" && body.message !== "" ? new Error(body.message) : null;
+}
+
 async function adaptHttpError(response: Response): Promise<Error> {
   let code: string | undefined;
   let message: string | undefined;
@@ -132,6 +157,9 @@ async function adaptHttpError(response: Response): Promise<Error> {
           : undefined;
   } catch {
     return new Error(`request failed: ${response.status}`);
+  }
+  if (code !== undefined && SAVED_REVISION_REFUSALS.has(code) && message) {
+    return new Error(message);
   }
   const status = response.status;
   const head = message ? `${status} ${code ?? ""} ${message}`.trim() : `request failed: ${status}`;
@@ -227,7 +255,7 @@ export function createHttpClient(): StrategyClient {
         },
       );
       if (!response.ok) {
-        throw new Error(`editor save failed: ${response.status}`);
+        throw (await savedRevisionRefusal(response)) ?? new Error(`editor save failed: ${response.status}`);
       }
     },
     async loadEditor(revisionId: string): Promise<Record<string, unknown>> {

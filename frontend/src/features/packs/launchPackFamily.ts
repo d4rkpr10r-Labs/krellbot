@@ -10,7 +10,7 @@ export const LAUNCH_PACK_FAMILY_LABEL = "DCA mode pack family";
 
 /** Helper copy shown on the signed catalogue when the launch SKU is present. */
 export const LAUNCH_PACK_FAMILY_HONESTY =
-  "Launch pack family (DCA): tools only — not personalized advice. Fixture and backtest results stay labeled; no returns promises. Installed bytes must match the signed catalogue pack_sha256.";
+  "Launch pack family (DCA) · Buy and hold with a stop. No recurring purchases. Tools only — not personalized advice. Fixture and backtest results stay labeled; no returns promises. Installed bytes must match the signed catalogue pack_sha256.";
 
 export const LAUNCH_PACK_FAMILY_REQUIRED_PHRASES = [
   "not personalized advice",
