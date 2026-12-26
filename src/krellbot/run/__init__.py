@@ -3,7 +3,8 @@
 `tick` is the only function that talks to a venue. It:
     1. Acquires `$KRELLBOT_HOME/run/<venue>.lock`. If held, exit 0 silently
        with `another tick running` on stdout.
-    2. Loads the license cache + armed packs config.
+    2. Loads the armed packs config, then the license cache and the content
+       of the packs installed from the paid catalogue.
     3. Snapshots the venue and settles, from its evidence, the unresolved
        intents of the tick's mode (``_resolve_obligations``): those whose
        Outbox record stores the mode its arms share. Another mode's intent
@@ -28,6 +29,14 @@
        entry signal the sizing gates refuse (cash or the pair's minimums)
        adds ``entry_skipped`` and the figures compared to that record.
     8. If entries are blocked by the license gate, print the lapsed message.
+       The gate judges an arm by its record, where its file resolves and the
+       pack the tick loaded for it (``entitlements.EntryGate.blocks_arm``):
+       an installed paid pack, or an unchanged copy of it (a draft, an
+       agent's snapshot, a copy under any file name), is held however it was
+       armed. An edited copy is not, nor one renamed to another pack id, nor
+       one in ``packs/community/`` whose record lacks ``requires_license``,
+       nor, on a tick whose listing of the installed packs fails, a run that
+       only its content ties to one. The gate is not copy protection.
 
 `close_position` runs the tick's exit on request (``positions.close``, the
 pair typed back): under the same lock and without waiting for a bar, it
@@ -391,13 +400,21 @@ def armed_record(
     requires_license: bool,
     armed_at_ts: int,
     pack_bytes: bytes | None = None,
+    home: Path | None = None,
 ) -> kb_config.ArmedPack:
     """The record an arm of ``pack_path`` saves: the sha256 of its bytes, ``terms``, and a new arm number.
 
     ``save_config`` gives the arm its number (``NEW_ARM_ID``), so it is another
     run than any earlier arm here, even within the same second.
     """
-    sha = hashlib.sha256(pack_path.read_bytes() if pack_bytes is None else pack_bytes).hexdigest()
+    raw = pack_path.read_bytes() if pack_bytes is None else pack_bytes
+    sha = hashlib.sha256(raw).hexdigest()
+    if not requires_license and home is not None and not kb_catalog.is_community(pack_path, home):
+        verified_paid = kb_entitlements.verified_paid_packs(home)
+        if verified_paid:
+            requires_license = kb_entitlements.matches_verified_paid_pack(
+                kb_entitlements.pack_from_bytes(raw), verified_paid
+            )
     return kb_config.ArmedPack(
         pack_path=str(pack_path),
         pack_sha256=sha,
@@ -573,6 +590,7 @@ def arm_pack(
         requires_license=bool(requires_license),
         armed_at_ts=int(_now_seconds()),
         pack_bytes=pack_bytes,
+        home=home,
     )
     if mode == "live":
         # The marker names the build that may manage this arm before the arm
@@ -1006,6 +1024,28 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
 # ---- tick ----------------------------------------------------------------
 
 
+def _backfill_paid_arms(
+    home: Path, arms: list[kb_config.ArmedPack], gate: kb_entitlements.EntryGate
+) -> set[tuple[str, str]]:
+    """Save verified legacy provenance before buying, or return the markets still held."""
+    verified: dict[tuple[str, str], kb_config.ArmedPack] = {}
+    for arm in arms:
+        if arm.requires_license:
+            continue
+        kept = _kept_copy(home, arm) if _is_digest(arm.pack_sha256) else None
+        if gate.can_backfill(arm, kept):
+            verified[arm.venue, arm.pair] = arm
+    if not verified:
+        return set()
+    try:
+        saved = kb_config.save_paid_provenance(home, list(verified.values()))
+    except (OSError, ValueError, TypeError, ArithmeticError, RecursionError):
+        saved = set()
+    for market in saved:
+        verified[market].requires_license = True
+    return verified.keys() - saved
+
+
 @tick_store_scope()
 def tick(
     *,
@@ -1151,7 +1191,12 @@ def tick(
             print("tick refused: unknown or conflicting venue mode", flush=True)
             return 0 if mode is None and tick_lock is None else 1
 
+        # The license cache and the installed paid packs' content, read once
+        # before any venue call (``application.entitlements``).
         license_gate = kb_entitlements.entry_gate(home, now=now)
+        provenance_held = _backfill_paid_arms(home, armed_for_venue, license_gate)
+        if provenance_held:
+            print("Paid pack identity not saved: entries off, exits on", flush=True)
 
         snap = venue_obj.snapshot()
         # Settle durable intents from venue evidence before any new decision,
@@ -1193,6 +1238,10 @@ def tick(
             # armed with and holds new buys (``tick_rules``). Live arms read as before.
             _keep_missing_copy(home, armed)
             pack, rules_held = tick_rules(home, armed)
+            # Holds new entries only, for an arm the gate judges a run of an
+            # installed paid pack (by its record, its file, or the content
+            # loaded just above). Stops and exits never ask.
+            blocked = license_gate.blocks_arm(armed, pack)
             schedule = None
             plan_refused: str | None = None
             if isinstance(pack, dict) and pack.get("schema_version") == 1.1:
@@ -1208,10 +1257,11 @@ def tick(
                 else:
                     plan_refused = PLAN_REFUSED
                 pack = signal_rules(pack)
-            blocked = license_gate.blocks_entries(armed.requires_license)
             if blocked and not warned:
                 print("License lapsed or unreachable: entries off, exits on", flush=True)
                 warned = True
+
+            blocked = blocked or (armed.venue, armed.pair) in provenance_held
 
             candles = list(reader(venue, armed.pair) or [])
             latest = candles[-1] if candles else None
