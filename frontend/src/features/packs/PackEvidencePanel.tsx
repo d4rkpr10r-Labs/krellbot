@@ -14,6 +14,7 @@ import {
   roundHalfEven,
 } from "../../components/format/decimalFormat";
 import { plainTime, plainTimeFromSeconds, type PlainTime } from "../../components/format/timeFormat";
+import { summarizeJobsKind } from "../../shell/jobsKindLabel";
 import { researchCoverageLine } from "../research/client";
 import {
   PackLibraryHttpError,
@@ -341,6 +342,37 @@ function RefusedRun({ refusal }: { refusal: PackEvidenceRefusal }): JSX.Element 
   );
 }
 
+function LinkedResearch({ historical }: { historical: PackEvidenceHistorical }): JSX.Element | null {
+  const jobs = historical.linked_jobs;
+  if (!jobs) return null;
+  return (
+    <div className="kbot-pack-evidence__group" data-testid="pack-evidence-linked-jobs">
+      <h4 className="kbot-pack-evidence__subheading">Related research ({jobs.length})</h4>
+      <p className="kbot-pack-evidence__note">
+        These jobs include strategy variants and shared capital. Their results stay separate from pack validation.
+      </p>
+      {jobs.map((job) => (
+        <details key={job.job_id}>
+          <summary>{summarizeJobsKind(job.kind).label} · {job.state} · {countWords(job.runs.length, "run", "runs")}</summary>
+          <p className="kbot-pack-evidence__line">Job <code>{job.job_id}</code></p>
+          <ol>
+            {job.runs.map((run, index) => (
+              <li key={index}>
+                <Digest value={run.run_id} /> · {run.state} · {run.matches_pack ? "same pack bytes" : "other variant"}
+              </li>
+            ))}
+          </ol>
+        </details>
+      ))}
+      {historical.unverifiable_jobs !== 0 ? (
+        <p className="kbot-pack-evidence__note">
+          Jobs on this machine with unverifiable links · {historical.unverifiable_jobs ?? UNAVAILABLE}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function HistoricalSection({
   historical,
   methodology,
@@ -385,6 +417,7 @@ function HistoricalSection({
           </p>
         )}
       </div>
+      <LinkedResearch historical={historical} />
       {historical.refused.length > 0 ? (
         <div className="kbot-pack-evidence__group" data-testid="pack-evidence-refused">
           <h4 className="kbot-pack-evidence__subheading">Refused ({historical.refused.length})</h4>
@@ -430,6 +463,41 @@ function paperFills(run: PackEvidencePaperRun): string {
   return `${countWords(run.joined_fill_count, "fill", "fills")} joined: ${entries}, ${stops}`;
 }
 
+function PaperFigures({ ledger }: Pick<PackEvidencePaperRun, "ledger">): JSX.Element | null {
+  if (ledger === undefined) return null;
+  if (!ledger) return <Fact term="Ownership ledger" testId="paper-figures">{UNAVAILABLE}</Fact>;
+  const amount = (value: string | null, unit = ledger.quote) =>
+    value && /^-?\d+(?:\.\d+)?$/.test(value) && unit
+      ? [value.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1"), unit].join(" ")
+      : UNAVAILABLE;
+  return (
+    <>
+      <Fact term="Ownership ledger" testId="paper-figures">
+        Paper activity for this pack ID and market across all revisions.{" "}
+        {ledger.status ?? UNAVAILABLE} · Checks {ledger.checks ?? UNAVAILABLE}
+      </Fact>
+      <Fact term="Bought / sold / held" testId="paper-quantities">
+        {amount(ledger.bought_qty, ledger.base)} / {amount(ledger.sold_qty, ledger.base)} / {amount(ledger.owned_qty, ledger.base)}
+      </Fact>
+      <Fact term="Average buy / sell" testId="paper-prices">
+        {amount(ledger.average_buy)} / {amount(ledger.average_sell)}
+      </Fact>
+      <Fact term="Last paper fill on pair" testId="paper-mark">
+        {ledger.mark_source === "last_paper_fill" ? amount(ledger.mark_price) : UNAVAILABLE}
+      </Fact>
+      <Fact term="Realized / unrealized P&L before fees" testId="paper-gross-pnl">
+        {amount(ledger.realized_pnl)} / {amount(ledger.unrealized_pnl)}
+      </Fact>
+      <Fact term="Fees" testId="paper-fees">{amount(ledger.fees)} · {ledger.fee_source ?? UNAVAILABLE}</Fact>
+      <Fact term="Net paper P&L" testId="paper-net-pnl">
+        {ledger.checks === "matches"
+          ? (ledger.status === "complete" ? amount(ledger.net_pnl) : UNAVAILABLE)
+          : "Net unavailable until quantities reconcile"}
+      </Fact>
+    </>
+  );
+}
+
 function PaperRun({ run }: { run: PackEvidencePaperRun }): JSX.Element {
   return (
     <li className="kbot-pack-evidence__run" data-testid="pack-evidence-paper-run">
@@ -446,6 +514,7 @@ function PaperRun({ run }: { run: PackEvidencePaperRun }): JSX.Element {
         <Fact term="Fills" testId="pack-evidence-paper-fills">
           {paperFills(run)}
         </Fact>
+        <PaperFigures ledger={run.ledger} />
         <Fact term="Fees and slippage" testId="pack-evidence-run-costs">
           {costsWords(run.costs)}
         </Fact>
@@ -601,6 +670,7 @@ function EvidenceRecord({
   const { historical, forward_paper: paper, live } = record.results;
   const noEvidence =
     historical.runs.length === 0 &&
+    !historical.linked_jobs?.length && !historical.unverifiable_jobs &&
     historical.refused.length === 0 &&
     paper.runs === null &&
     live.result_count === 0 &&

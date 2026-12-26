@@ -7,6 +7,7 @@ it, stores it or returns it, and every error is a fixed string.
 
 * OpenAI-compatible presets: ``GET {base}/models`` (``data[].id``). OpenRouter's
   ``context_length`` and other servers' ``context_window`` are read when present.
+  A keyless preset (Ollama) is asked with no key and no keychain read.
 * Anthropic: ``GET {base}/v1/models`` (``data[].id``, ``display_name``,
   ``max_input_tokens``), following ``has_more`` / ``last_id`` up to a page cap.
 * ChatGPT sign-in: the same models endpoint with the sign-in token. A refusal of
