@@ -20,6 +20,26 @@ _SCHEMA = """CREATE TABLE observation_v1 (
     PRIMARY KEY(provider,market_id,sequence),
     UNIQUE(provider,market_id,observed_ms)
 ) WITHOUT ROWID"""
+# A series' newest row, through the primary key.
+_NEWEST = " FROM observation_v1 WHERE provider=? AND market_id=? ORDER BY sequence DESC LIMIT 1"
+# A row's observation as bytes, so text that is not UTF-8 cannot fail the statement. Only text of at most ? bytes,
+# the type ``append`` writes, is returned. SQLite reads a larger value to measure it, but never returns it.
+_BOUNDED = "CASE WHEN typeof(sample)='text' AND length(CAST(sample AS BLOB)) <= ? THEN CAST(sample AS BLOB) END"
+_LATEST_ROW = "SELECT sequence,observed_ms,next_due_ms,expires_ms,rules_digest,gap," + _BOUNDED + " AS sample" + _NEWEST
+
+
+def _encoded(sample):
+    """The exact text ``append`` stores for an observation."""
+    return json.dumps(sample, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def _parsed(data):
+    """A stored observation, or None unless its bytes are exactly the text ``append`` writes for what they hold."""
+    try:
+        sample = json.loads(data.decode()) if data else None
+        return sample if sample is None or _encoded(sample).encode() == data else None
+    except (ValueError, RecursionError):
+        return None
 
 
 class ObservationStore:
@@ -108,9 +128,7 @@ class ObservationStore:
             raise ValueError("Invalid observation identity.")
         if sample is None and not gap:
             raise ValueError("An absent observation requires a gap reason.")
-        data = (
-            json.dumps(sample, sort_keys=True, allow_nan=False, separators=(",", ":")) if sample is not None else None
-        )
+        data = _encoded(sample) if sample is not None else None
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             previous = self._last(conn, provider, market_id)
@@ -163,18 +181,25 @@ class ObservationStore:
             return None
         return {**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None}
 
-    def latest_samples(self, keys):
+    def latest_samples(self, keys, *, limit):
+        """Each key's newest row: its time, gap and observation, in one short statement per key.
+
+        The observation reads as None when the row holds none, holds more than ``limit`` bytes, which Python never
+        receives, or holds anything but the text ``append`` writes. Such an observation never stops the other keys.
+        """
         with closing(self._connect()) as conn:
             for key in keys:
-                row = conn.execute(
-                    "SELECT observed_ms,sample FROM observation_v1 WHERE provider=? AND market_id=? ORDER BY sequence DESC LIMIT 1",
-                    key,
-                ).fetchone()
-                try:
-                    payload = json.loads(row[1]) if row and row[1] else None
-                except (ValueError, RecursionError):
-                    payload = None
-                yield key, row[0] if row else None, payload
+                rows = conn.execute("SELECT observed_ms,gap," + _BOUNDED + _NEWEST, (limit, *key)).fetchall()
+                observed, gap, data = rows[0] if rows else (None, None, None)
+                yield key, observed, gap, _parsed(data)
+
+    def latest_rows(self, keys, *, limit):
+        """Each key's newest row, None for an empty series: the columns ``heads`` reads and the observation as
+        ``latest_samples`` reads it, all from one statement, so a row added meanwhile never mixes in."""
+        with closing(self._connect()) as conn:
+            for key in keys:
+                rows = conn.execute(_LATEST_ROW, (limit, *key)).fetchall()
+                yield key, {**rows[0], "sample": _parsed(rows[0]["sample"])} if rows else None
 
     def history(self, provider, market_id, *, limit=None, samples_only=False):
         """Read the latest N in chronological order. Default to all observations, including gaps."""

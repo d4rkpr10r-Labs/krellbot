@@ -190,10 +190,14 @@ async function coverage(signal:AbortSignal, key:Key) {
   if(!isObject(row)) return "This market is not on the watchlist. Watch it under Markets to check its coverage.";
   if(row.latest===null) return "No capture of this market is archived in this home, so its coverage is unknown. Capture its venue to start.";
   const latest = isObject(row.latest) ? row.latest : {};
-  const {sequence, observed_ms, next_due_ms, gap} = latest;
+  const {sequence, observed_ms, next_due_ms, gap, verified} = latest;
   if(!count(sequence) || !sequence || !count(observed_ms) || !count(next_due_ms) || next_due_ms<observed_ms
-    || ![null,"read_failed","missed_interval"].includes(gap as string|null)) throw new Refused(UNKNOWN);
-  const state = gap==="read_failed" ? "the read failed" : gap==="missed_interval" ? "captured late, after a missed interval" : "captured";
+    || ![null,"read_failed","missed_interval"].includes(gap as string|null)
+    || ![undefined,true,false].includes(verified as boolean|undefined) || (gap==="read_failed" && verified===true))
+    throw new Refused(UNKNOWN);
+  // A stored observation that is not verifiably this market's own never shows as captured (ADR 1172).
+  const state = gap==="read_failed" ? "the read failed" : verified===false ? "the recorded evidence could not be verified"
+    : gap==="missed_interval" ? "captured late, after a missed interval" : "captured";
   return "Latest sequence "+sequence+" · "+state+" · "+time(observed_ms)+" · next due "+time(next_due_ms);
 }
 
