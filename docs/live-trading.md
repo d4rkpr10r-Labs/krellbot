@@ -149,16 +149,35 @@ stricter than the kill switch:
 - Only **Release kill switch** lifts the fence. Releasing it is not a live
   grant: the run still needs `KRELLBOT_ENABLE_LIVE=1` and an unexpired grant
   for that exchange and pair, or every order stays refused.
-- After the release, exits and stops run again, but the run's new buys stay
-  paused, and the workstation cannot resume a live run. If you turn the kill
-  switch on again while that pause stands, the fence comes back: Krellbot
-  again sends nothing on that exchange, exits and stops included.
+- After the release, the run's exits and stops wait until the exchange
+  agrees with the restored records, and its new buys stay paused until you
+  confirm the account and the records in More → Operations → **Restored
+  home**. Confirming is the only way to resume a restored live run's buys.
+- A kill switch you turn on after that release stops new buys only, as it
+  does anywhere else, with two exceptions. One whose reason starts with
+  "home restored" brings the fence back. And for a run whose buys the
+  restore still pauses, the fence comes back when Krellbot cannot show from
+  its records that the restore's kill switch was released: for example, an
+  older Krellbot restored the home from a backup (a backup leaves those
+  records out) or released its kill switch, or the record of the restore
+  cannot be read.
 
-**Pause new buys** works on paper runs only. It refuses a live run. To stop
-a live run's buys, use the kill switch.
+**Pause new buys** holds new buys for the selected live run, including after a
+restart. Exits, protective stops and order reconciliation continue. Use
+**Resume new buys** to release that run's Pause or Close hold. Resume checks
+the live authorization and independent holds. The next check still applies
+the normal entry checks. The emergency kill switch controls all live runs.
 
-**Close position** works on paper runs only in the workstation today. A live
-run leaves a position when its strategy exits or its protective stop fills.
+**Close position** appears under **Live status** when this session confirms
+the build allows live trading. Check the strategy and exchange, then type
+the pair exactly. This sells real coins. Krellbot cancels the run's own
+stop first, then sends a market sell for only the quantity the strategy
+owns on that pair. Other holdings of the coin stay untouched. If the
+exchange refuses the sell, the position has no stop. Krellbot tries to
+replace it at the next check. Verify protection at the exchange. After a
+close, new buys stay off until you choose **Resume new buys** and the safety
+checks pass, or replace the run. **Stop live run** leaves any position and any
+resting exchange stop in place and ends Krellbot's management of the position.
 
 **If you sell on the exchange yourself,** Krellbot cannot link that sale to
 its own order. It then holds that run's exits until you resolve the sale in
@@ -200,9 +219,10 @@ To size an entry, Krellbot assumes a taker fee plus 0.05% for slippage:
 | Kraken | 0.40% |
 | Coinbase | 1.20% |
 
-Your real fee tier may differ. Krellbot does not record the fee the exchange
-actually charged on a live fill. Your exchange's trade history is the record
-of what you paid.
+Your real fee tier may differ. For each live fill Krellbot can link to a
+saved order, the journal records the fill ID, price, quantity and the fee
+and fee currency reported by the exchange. Missing values stay unknown.
+The sizing assumptions above never stand in for a fee you paid.
 
 ## Exporting records
 
@@ -215,8 +235,10 @@ In More → Operations:
 - **Alerts:** **Export CSV**.
 - **Deployments:** **Export deployments**.
 
-There is no export of live fills yet. Use your exchange's own trade-history
-export as the record of your live trades.
+Download the home backup to export the journal, including its `live_fill`
+records. Compare them with your exchange's trade history. A fill may be
+missing if Krellbot could not identify its order or the fill left the
+exchange's recent history while Krellbot was offline.
 
 ## The risks
 
@@ -228,10 +250,9 @@ export as the record of your live trades.
   order when it triggers. A Coinbase stop is a stop-limit with its limit
   0.5% below the trigger, so if the price gaps through, it may not fill at
   all.
-- **Keep your own orders off the pairs a live run trades.** When a live run
-  exits, it cancels every stop resting on that pair, including ones you
-  placed yourself. On Coinbase, raising the run's stop moves every stop on
-  the pair.
+- **Keep your own orders off the pairs a live run trades.** A stop you
+  placed yourself on such a pair can keep the run from putting its own
+  stop back if that one goes missing.
 - **An expired grant leaves a position unmanaged.** Only the stop already
   resting at the exchange protects it until you grant again.
 - **There is no daily-loss limit on a live run.**

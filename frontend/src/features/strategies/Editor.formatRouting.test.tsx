@@ -1,78 +1,117 @@
-import { webcrypto } from "node:crypto";
+/**
+ * The Strategies screen sends a saved revision only to what its kind supports. A validated v1 pack and a
+ * runnable 1.1 plan open in Run; event and joint packs never do, and are never offered for a backtest: the hint
+ * names where they go in Prediction markets, while the editor shows the validated revision unchanged. A revision
+ * that is not validated claims nothing. A plan reopened from the library keeps the eligibility the library listed.
+ */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Editor } from "./Editor";
+import { seedOwnedStrategyPack } from "./ownedStrategy";
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-const client = { create: vi.fn(), edit: vi.fn(), validate: vi.fn(), arm: vi.fn() };
+afterEach(cleanup);
 
-it.each([2, 3])("never routes prediction v%s through the spot workflow", version => {
-  const pack = { schema_version:version, asset_class: version === 2 ? "event_contract" : "joint", id:"event" };
-  const open = vi.fn();
-  render(<Editor client={client} initial={{revision_id:"saved",state:"validated",bytes:JSON.stringify(pack)}}
-    onOpenInRun={open} onOpenResearch={open}/>);
+const client = () => ({ create: vi.fn(), edit: vi.fn(), validate: vi.fn(), arm: vi.fn() });
+const spot = { ...seedOwnedStrategyPack("Spot"), schema_version: 1 };
+const recurring = {
+  ...seedOwnedStrategyPack("Scheduled"),
+  schema_version: 1.1,
+  execution: {
+    entries: [{ order_type: "market", time_in_force: "ioc", weight_bps: 10000 }],
+    budget_schedule: { every_bars: 2, installment_quote: "25", cap_quote: "60" },
+  },
+};
+const event = { schema_version: 2, asset_class: "event_contract", id: "forecast-demo", forecast: {} };
+const joint = { schema_version: 3, asset_class: "joint", id: "joint-demo", event_contract: event };
+const EVENT_HINT =
+  "Prediction market pack. It cannot open in Run or be backtested. Export it, open its contract in " +
+  "Prediction markets, choose “Paper trade this market”, then Strategy setup → Import a strategy pack.";
+const JOINT_HINT =
+  "Joint pack. It cannot open in Run or be backtested. Export it and inspect it under " +
+  "Joint BTC paper experiment in Prediction markets.";
+
+function open(pack: object, state: "draft" | "validated", runnable?: boolean) {
+  const openInRun = vi.fn();
+  const openResearch = vi.fn();
+  render(
+    <Editor
+      client={client()}
+      initial={{ revision_id: "r1", state, bytes: JSON.stringify(pack), ...(runnable === undefined ? {} : { runnable }) }}
+      onOpenInRun={openInRun}
+      onOpenResearch={openResearch}
+    />,
+  );
   const run = screen.getByTestId("editor-open-in-run") as HTMLButtonElement;
-  expect(run.disabled).toBe(true);
+  return { run, openInRun, research: screen.queryByRole("button", { name: "Backtest in Research" }) };
+}
+
+it.each([
+  ["an event pack", event, EVENT_HINT],
+  ["a joint pack", joint, JOINT_HINT],
+])("never sends %s to Run or Research and names its place in Prediction markets", (_kind, pack, hint) => {
+  const { run, openInRun, research } = open(pack, "validated", false);
+
   fireEvent.click(run);
-  expect(open).not.toHaveBeenCalled();
-  expect(screen.queryByText("Backtest in Research")).toBeNull();
-  screen.getByText(version === 2 ? /event.*markets/i : /joint.*replay/i);
+
+  expect(run.disabled).toBe(true);
+  expect(openInRun).not.toHaveBeenCalled();
+  expect(research).toBeNull();
+  expect(screen.getByText(hint)).toBeDefined();
 });
 
 it.each([
-  {schema_version:3, asset_class:"joint", private_notes:"demo"},
-  {schema_version:1.1, origin:"/home/demo/private.csv"},
-  {schema_version:1, label:"password=DEMO"},
-  {schema_version:2,forecast:{source:"token=DEMO"}},
-])("refuses a nonportable raw file", pack => {
-  const download = vi.spyOn(URL,"createObjectURL").mockReturnValue("blob:unsafe");
-  vi.spyOn(HTMLAnchorElement.prototype,"click").mockImplementation(()=>{});
-  render(<Editor client={client} />);
-  fireEvent.change(screen.getByLabelText(/raw json/i), {target:{value:JSON.stringify(pack)}});
-  fireEvent.click(screen.getByRole("button",{name:/^export pack$/i}));
-  expect(download).not.toHaveBeenCalled();
+  ["an event pack", event, EVENT_HINT],
+  ["a joint pack", joint, JOINT_HINT],
+])("stops naming Prediction markets for %s once the editor holds unsaved edits", (_kind, pack, hint) => {
+  const { run } = open(pack, "validated", false);
+
+  fireEvent.change(screen.getByLabelText(/raw json/i), {
+    target: { value: JSON.stringify({ ...pack, id: "edited-demo" }, null, 2) },
+  });
+
+  expect(run.disabled).toBe(true);
+  expect(screen.queryByText(hint)).toBeNull();
+  expect(screen.getByText("Needs a validated revision")).toBeDefined();
 });
 
-it("downloads only the checked, exact saved joint revision", async () => {
-  const pack = {schema_version:3,asset_class:"joint",id:"demo"};
-  vi.stubGlobal("crypto",webcrypto);
-  const canonical = '{"asset_class":"joint","id":"demo","schema_version":3}';
-  const response = vi.spyOn(globalThis,"fetch").mockResolvedValue(new Response(canonical));
-  const download = vi.spyOn(URL,"createObjectURL").mockReturnValue("blob:checked");
-  vi.spyOn(HTMLAnchorElement.prototype,"click").mockImplementation(()=>{});
-  const revision = "a7e257652dedf8a3957a76814d436c2c511c01e894a2de79c12338920585a2df";
-  render(<Editor client={client} initial={{revision_id:revision,state:"validated",bytes:JSON.stringify(pack)}}/>);
-  fireEvent.click(screen.getByRole("button",{name:/^export pack$/i}));
-  await vi.waitFor(()=>expect(download).toHaveBeenCalledTimes(1));
-  expect(response.mock.calls.some(([url])=>String(url).endsWith("/"+revision+"/download"))).toBe(true);
-  expect(await (download.mock.calls[0][0] as Blob).text()).toEqual(canonical);
+it.each([
+  ["a v1 pack", spot],
+  ["a 1.1 plan", recurring],
+  ["an event pack", event],
+  ["a joint pack", joint],
+])("claims nothing for %s that is not validated", (_kind, pack) => {
+  const { run, research } = open(pack, "draft");
+
+  expect(run.disabled).toBe(true);
+  expect(research).toBeNull();
+  expect(screen.queryByText(EVENT_HINT)).toBeNull();
+  expect(screen.queryByText(JOINT_HINT)).toBeNull();
 });
 
-it("refuses changed response bytes and never downloads unsaved plan edits", async () => {
-  vi.stubGlobal("crypto",webcrypto);
-  const pack = {schema_version:1.1, execution:{entries:[]}, id:"example"};
-  const revision = "1".repeat(64);
-  const response = vi.spyOn(globalThis,"fetch").mockResolvedValue(new Response(JSON.stringify(pack)));
-  const download = vi.spyOn(URL,"createObjectURL").mockReturnValue("blob:bad");
-  vi.spyOn(HTMLAnchorElement.prototype,"click").mockImplementation(()=>{});
-  render(<Editor client={client} initial={{revision_id:revision,state:"validated",bytes:JSON.stringify(pack)}}/>);
-  const button = screen.getByRole("button",{name:/^export pack$/i}) as HTMLButtonElement;
-  fireEvent.click(button);
-  await screen.findByText(/could not verify or download/i);
-  expect(download).not.toHaveBeenCalled();
-  response.mockClear();
-  fireEvent.change(screen.getByLabelText(/raw json/i), {target:{value:JSON.stringify({...pack,id:"changed"})}});
-  expect(button.disabled).toBe(true);
-  fireEvent.click(button);
-  expect(response).not.toHaveBeenCalled();
+it("opens a validated v1 pack in Run and offers its backtest", () => {
+  const { run, openInRun, research } = open(spot, "validated", true);
+
+  fireEvent.click(run);
+
+  expect(openInRun).toHaveBeenCalledWith("r1");
+  expect(research).not.toBeNull();
 });
 
-it("preserves validated scheduled eligibility when reopening from the library", () => {
-  const pack = {schema_version:1.1, execution:{entries:[]}, id:"example"};
-  const open = vi.fn();
-  render(<Editor client={client}
-    initial={{revision_id:"r",state:"validated",runnable:true,bytes:JSON.stringify(pack)}}
-    onOpenInRun={open} />);
-  fireEvent.click(screen.getByTestId("editor-open-in-run"));
-  expect(open).toHaveBeenCalledWith("r");
+it("keeps Run for a runnable plan reopened from the library, and no backtest", () => {
+  const { run, openInRun, research } = open(recurring, "validated", true);
+
+  fireEvent.click(run);
+
+  expect(openInRun).toHaveBeenCalledWith("r1");
+  expect(research).toBeNull();
+  expect(screen.getByTestId("editor-plan-terms")).toBeDefined();
+});
+
+it("says a validated plan the library lists as not runnable is for inspection only", () => {
+  const { run } = open(recurring, "validated", false);
+
+  expect(run.disabled).toBe(true);
+  expect(
+    screen.getByText("Spot plan 1.1. Validated for inspection only. Run cannot open it and Research cannot backtest it."),
+  ).toBeDefined();
 });

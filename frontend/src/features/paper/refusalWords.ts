@@ -28,12 +28,20 @@ const HELD_NOW: Readonly<Record<string, string>> = {
 const HELD_ENTRIES: ReadonlyMap<string, string> = new Map([
   ["daily_loss_limit", "until 00:00 UTC (daily loss limit)"],
   ["loss_limit_unavailable", `(${HELD_NOW.loss_limit_unavailable})`],
+  ["strategy_file_unreadable", "(the strategy file can't be read)"],
+  ["strategy_rules_unavailable", "(the strategy's rules can't be read)"],
 ]);
 
 /** What held a buy, in any tense: "Held: <reason>". A Map, so no code can name an inherited key. */
 const HELD_THEN: ReadonlyMap<string, string> = new Map([
   ["daily_loss_limit", "Held: today's loss reached the limit"],
   ["loss_limit_unavailable", "Held: the day's loss couldn't be worked out"],
+  // While a paper run's strategy file couldn't be read it went by the rules it started with, not by an edit made
+  // before the file was lost. History words, so nothing about what to do next: docs/paper.md says that.
+  ["strategy_file_unreadable", "Held: the strategy file couldn't be read, so the run followed the rules it started with, not any later edit"],
+  // Neither the file nor the copy saved when the run started could be read: no candle was read for the run, so no
+  // stop was checked, whether or not it held one.
+  ["strategy_rules_unavailable", "Held: the strategy file and its saved copy couldn't be read, so no prices were read for the run and no stop was checked"],
 ]);
 
 /** A buy the pause held, in any tense. Not a refusal code: the tick says new buys were paused. */
