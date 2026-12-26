@@ -50,6 +50,8 @@ orders work. They are not signals or advice, and their prices are
 illustrative. A [test](../tests/test_plan_examples_run_where_they_say.py)
 runs each where this table says: the scheduled plans through the offline
 paper tick and the others through their replay route, on made-up data.
+Under each one, **Compare two example runs** shows two saved simulations
+that differ in one setting ([offline examples](offline-examples.md#plan-example-runs)).
 
 ## Names in Studio
 

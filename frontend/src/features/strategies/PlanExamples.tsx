@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import type { Pack } from "./client";
 import type { StarterExample } from "./StarterPicker.client";
 import shipped from "./planExamples.json";
@@ -48,6 +48,13 @@ export function whereItRuns(example: PlanExample): string {
   );
 }
 
+// Two example runs of the chosen plan. They and their saved file load on first open (docs/offline-examples.md).
+const RunPanel = lazy(() => import("./PlanExampleRunPanel").catch(() => ({ default: RunsUnavailable })));
+
+function RunsUnavailable(): JSX.Element {
+  return <p role="alert">The example runs could not load. Reload the page to try again.</p>;
+}
+
 export type PlanExamplesProps = {
   /** The Editor's existing draft path: a new, unsaved draft that is never a reopen. */
   onOpen: (example: StarterExample) => void;
@@ -67,6 +74,7 @@ export function PlanExamples({ onOpen, draft, unsavedWork }: PlanExamplesProps):
   const [key, setKey] = useState(PLAN_EXAMPLES[0].key);
   const [confirming, setConfirming] = useState(false);
   const [opened, setOpened] = useState<string | null>(null);
+  const [runsOpen, setRunsOpen] = useState(false);
   const openRef = useRef<HTMLButtonElement | null>(null);
   const keepRef = useRef<HTMLButtonElement | null>(null);
   const ids = useId();
@@ -147,6 +155,8 @@ export function PlanExamples({ onOpen, draft, unsavedWork }: PlanExamplesProps):
               onChange={(event) => {
                 setKey(event.target.value);
                 setConfirming(false);
+                // Focus stays here: another example's runs open only when asked for.
+                setRunsOpen(false);
               }}
             >
               {PLAN_EXAMPLES.map((row) => (
@@ -166,6 +176,29 @@ export function PlanExamples({ onOpen, draft, unsavedWork }: PlanExamplesProps):
             <dt>Where it runs now</dt>
             <dd>{whereItRuns(example)}</dd>
           </dl>
+          {/* The label says the state, so no aria-expanded repeats it; the name says whose runs they are. */}
+          <button
+            type="button"
+            className="starter-run-toggle"
+            aria-label={`${runsOpen ? "Close example runs" : "Compare two example runs"} of ${example.title}`}
+            aria-controls={runsOpen ? `${ids}-runs` : undefined}
+            onClick={(event) => {
+              // Closing removes whatever had focus inside the runs. Keep it here, even in Safari.
+              if (runsOpen) {
+                event.currentTarget.focus();
+              }
+              setRunsOpen(!runsOpen);
+            }}
+          >
+            {runsOpen ? "Close example runs" : "Compare two example runs"}
+          </button>
+          {runsOpen ? (
+            <div id={`${ids}-runs`} className="starter-run-slot">
+              <Suspense fallback={<p role="status">Loading the example runs…</p>}>
+                <RunPanel key={example.key} example={example} />
+              </Suspense>
+            </div>
+          ) : null}
           <div className="kbot-strategy-editor__actions">
             <button
               type="button"

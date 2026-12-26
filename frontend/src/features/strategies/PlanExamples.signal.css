@@ -77,6 +77,11 @@
   overflow-wrap: anywhere;
 }
 
+/* The example runs' toggle, a text link (StarterRunExample.signal.css), sits at its own width. */
+.kbot-plan-examples__body > .starter-run-toggle {
+  justify-self: start;
+}
+
 .kbot-plan-examples__confirm {
   display: grid;
   gap: var(--space-2);
