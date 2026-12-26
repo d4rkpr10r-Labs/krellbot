@@ -75,9 +75,8 @@ export function ModePackPicker({
       <div>
         <h2 className="kbot-mode-pack-picker__eyebrow">Built-in modes</h2>
         <p className="kbot-mode-pack-picker__hint">
-          Each built-in example trades one position. For recurring paper buys or scaled sales,
-          validate a 1.1 plan in Strategies. For grid, basket or margin plans, choose
-          Forward paper account and submit each new observation, or replay an existing recording.
+          Each example trades one position. Recurring buys and partial profit sales need a 1.1 plan with a
+          budget schedule. Validate it in Strategies to see whether it opens in Run. Grid and basket plans do not open in Run.
         </p>
       </div>
       {busy ? (

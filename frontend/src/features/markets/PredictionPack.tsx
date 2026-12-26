@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { EventSummary } from "../paper/RunSummary";
 import { plainTime } from "../../components/format/timeFormat";
 import { PROVIDERS, readJson, type Provider } from "./client";
-import { parsePackJson } from "../strategies/packJson";
+import { parsePackJson, REPEATED_FIELD_IN_FILE, RepeatedField } from "../strategies/packJson";
 
 export type PredictionPack = {
   schema_version: 2; asset_class: "event_contract"; id: string;
@@ -50,8 +50,11 @@ export function PackFacts({ pack }: { pack: PredictionPack }) {
   </>;
 }
 
-export function ImportPredictionPack({ provider, market, canArm, arm }: {
-  provider: Provider; market: string; canArm: boolean; arm: (pack: PredictionPack) => Promise<void>;
+export function ImportPredictionPack({ provider, market, canArm, blockedBy, arm }: {
+  provider: Provider; market: string; canArm: boolean;
+  /** The id of the text saying why no run may start now, such as an entry freeze. The contract can still be eligible. */
+  blockedBy?: string;
+  arm: (pack: PredictionPack) => Promise<void>;
 }) {
   const [pack, setPack] = useState<PredictionPack | null>(null);
   const [error, setError] = useState("");
@@ -68,11 +71,11 @@ export function ImportPredictionPack({ provider, market, canArm, arm }: {
         throw new Error("Open the contract specified in this pack: " + PROVIDERS[candidate.market.provider] + " · " + candidate.market.market_id);
       }
       setPack(candidate);
-    } catch (cause) { setError(cause instanceof SyntaxError ? "The file contains invalid JSON. Check for repeated fields." : cause instanceof Error ? cause.message : "Could not read this file."); }
+    } catch (cause) { setError(cause instanceof RepeatedField ? REPEATED_FIELD_IN_FILE : cause instanceof SyntaxError ? "The file contains invalid JSON." : cause instanceof Error ? cause.message : "Could not read this file."); }
     finally { pending.current = false; setBusy(false); }
   }
   async function start() {
-    if (pending.current || !pack || !canArm) return;
+    if (pending.current || !pack || !canArm || blockedBy !== undefined) return;
     pending.current = true; setBusy(true); setError("");
     try { await arm(pack); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to confirm the paper run."); }
@@ -87,7 +90,8 @@ export function ImportPredictionPack({ provider, market, canArm, arm }: {
         edge={pack.minimum_edge} risk={pack.risk} canArm={canArm} />}
     {pack && <>
       <PackFacts pack={pack} />
-      <button type="button" className="market-arm--primary" disabled={busy || !canArm} onClick={() => void start()}>{busy ? "Starting…" : "Start paper run from pack"}</button>
+      <button type="button" className="market-arm--primary" disabled={busy || !canArm || blockedBy !== undefined}
+        aria-describedby={blockedBy} onClick={() => void start()}>{busy ? "Starting…" : "Start paper run from pack"}</button>
     </>}
     {error && <p role="alert">{error}</p>}
   </div>;

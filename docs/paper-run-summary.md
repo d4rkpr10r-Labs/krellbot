@@ -2,7 +2,7 @@
 
 Look for the summary on the starter review, in Run and in the prediction
 market setup. The same five rows cover the market, trigger, order size,
-maximum loss and reasons a trade may be blocked.
+the most you can lose and reasons a trade may be blocked.
 
 ## Spot
 
@@ -11,31 +11,78 @@ you picked. Its original example file names SUI/USD. The review reads
 the saved version after the market choice, including any changed rules.
 Returning to an unsaved starter first opens **Review paper setup**.
 
-On a single-order plan the percentage per buy limits the size of a position. A stop uses the
-signal bar’s close. A price gap or trading costs can make the eventual
-loss larger than the stop distance suggests. Repeated trades can consume
-the whole simulated balance. A daily loss limit pauses new buys.
+On a single-order plan, the percentage per buy limits the size of a
+position. A stop uses the signal bar’s close. A price gap or trading
+costs can make the eventual loss larger than the stop distance suggests.
+Repeated trades can consume the whole simulated balance. A daily loss
+limit pauses new buys.
 
 If the summary says **Unknown**, check the saved rules and venue. A
 file-only market needs a replay. A scheduled market still needs enough
 closed bars, available paper cash and permission to buy.
 
-### Scheduled buys, scaled sales and timed orders
+### Scheduled plans
 
-Select a paper plan in **Strategies**, save it as a draft and validate it.
-Open it in **Run**. Review the terms above the start button. A recurring
-plan with 1,000 starting units, a 10% account cap and a plan cap of 60
-can allocate at most 60 in total. A cycle of 25 can spend 25, 25, then
-10, including fees, if all three orders qualify. Missed slots do not stack.
+A recurring, scaled or timed plan (format 1.1) is reviewed the same way:
+save and validate it in **Strategies**, then choose **Open in Run**. The
+review lists when a buy comes due, what each buy spends with fees
+included, the plan's cap, the stop and what can skip a buy. Type the paper
+balance and the review shows the cap the engine will use: the plan's cap,
+or the account percentage of that balance if it is less.
 
-A scaled plan can split one cycle into successive buys. Its profit targets
-refer to the average purchase price. A trailing stop starts from the entry
-close and can tighten as later bars make new highs.
+For a plan that buys 25 every two bars with a cap of 60 and a 10% account
+limit, a balance of 1,000 gives a cap of 60: buys of 25, 25, then 10.
+With 500 the cap is 50: 25, then 25. With 333.33 it is 33.333: 25, then
+8.333. A skipped buy is never placed late. If the last 10 is under the
+market's minimum order, it is skipped at every due bar. A new start or
+applied revision starts a new cap.
 
-In the timed example a buy check is due every five bars. A resting bid can
-still fill on a later close at a modeled price of 10 or less, through the
-second bar after placement. An unfilled bid then expires. The six-bar exit
-clock begins at the first fill, independently of the bid deadline.
+One stop covers the whole position. It starts at the pack's stop rule
+applied to the close of the bar that buys. It rises to the same rule at
+each later close where a buy fills or the entry rule holds, and to a trail
+where the plan has one and it is higher. It never moves down. A waiting
+limit can fill after the rule stops holding, so a late fill sets its stop
+from its own bar.
+
+On a closed bar where an indicator in the rules has no value, the run
+places no buy, cancels a waiting limit and raises the stop only by its
+trail, if it has one. The exit rule cannot sell on that bar. The stop,
+profit sales and a holding time still sell.
+
+A position the strategy already holds at Start is not part of the cap.
+The run buys nothing until it is sold. No profit target or holding time
+sells it, because the run has no buy price or first buy for it. Only the
+exit rule or the stop sells it, with any trail counted from Start, so its
+value can be lost as well.
+
+### Grid and basket plans
+
+A grid or basket plan runs as a forward paper account, which you start
+through the API ([Forward paper accounts](forward-paper.md)). Read the
+plan's review first, beside the saved plan in **Strategies**.
+
+A grid's cash is its `max_account_pct` of the starting cash. The review
+lists each level as buy → target with its share of the grid's cash. A
+level buys on the bar after one whose close is over its price and where
+the entry rule held. On candles a price must be crossed, not touched. A
+depth grid fills only against the recorded book. Each level's stop is set
+once, when it buys, below its own buy price. It can sell on the bar that
+buys, and it wins over the target on the same bar. A 100% stop, or an
+average true range stop that would go below zero, sits at zero and never
+sells.
+
+A basket shows one cash balance, its targets with the quote cash (0%
+when the plan names none), and the drift band in percentage points. Each
+asset's stop follows the highest price paid since it last held none.
+
+Both kinds act on the bar before. A bar where an indicator in the rules
+has no value can still trade on the one before it, but after it nothing
+buys or rebalances and the exit rule cannot start a sale; stops (and a
+grid's targets) still sell. Near its engine limits the account closes
+itself. A depth grid then sells only into recorded bids, so units the
+bids never take stay held. Repeated trades can lose all the cash.
+A margin plan shows **Unknown**: there is no forward margin account to
+start.
 
 ## Kalshi and Polymarket
 
@@ -47,10 +94,17 @@ newer book before a fill. Unknown fees, expired forecasts or missing
 depth can leave a run with no purchase. The engine checks the submitted
 inputs when you press Start.
 
-## If the review disappears while editing
+## When the review is withheld
 
-Check that each object gives only one value for each field. For example,
-two spending caps in a single schedule leave the amount unknown. Use
-finite numbers and remove the extra field. The preview and CSV export
-become available again when the document is readable. Review the corrected
-terms before saving and validating a new revision.
+A review states one value for each term. Text that names a field twice,
+such as two spending caps or an escaped spelling of the same name, gets
+no review, order size, explained rules or CSV export. Neither does a
+number too large to read, such as `1e400`. Strategies says which and
+what to fix: "The same field appears twice. Keep one value for each
+field, then save." Correct the text and the review comes back.
+
+A saved revision is never changed, so for one that holds such text the
+words end "then save a new revision". If you start a paper run from it
+anyway, the run uses the last value of a repeated field and reads such a
+number as infinity. **Before this paper run** says so. See
+[ADR 1117](adr/1117-ambiguous-review.md).
