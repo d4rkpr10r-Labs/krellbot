@@ -270,9 +270,18 @@ This is what the engine does today.
   refused with `paper_run_changed`. If it is only stopped, the answer is
   `not_armed` when that happened before the close took the venue's tick
   lock, and `paper_run_changed` after. Either way nothing is cancelled or
-  sold, and the panel reads the market again: it says the run was
-  stopped, or shows the new run, whose pair must be typed again. Once the
-  stop is cancelled, the sale completes even if the run is stopped
+  sold, and the panel reads that run's own market again, whatever is
+  selected. The same run still armed there changes nothing. A run armed
+  there now (stopped and armed again, or a revision applied in place)
+  shows with a note that the run you reviewed was replaced and the close
+  sent nothing. The panel then stays on that market, taking that read as
+  its own, so run health, the owned position, **Refresh status** and later
+  commands are for that run. Its pair must be typed again, and the
+  refusal stays only after `paper_run_changed`. With nothing armed there,
+  the panel says the run was stopped and that the close sent nothing and,
+  as after its own Stop, looks for another run still going and shows it.
+  If the read fails, the panel claims nothing and keeps the refusal. Once
+  the stop is cancelled, the sale completes even if the run is stopped
   meanwhile ([ADR 0631](adr/0631-paper-close-reviewed-run.md)).
   It runs under the kill switch. On Hyperliquid and HollaEx it prices the
   sale from the venue's own public candles, the ones the run's tick reads.
@@ -374,6 +383,50 @@ In **Run** under Advanced, switching to another paper market starts its
 chart request as soon as the confirmed run appears. The chart area shows
 “Reading paper chart…” while it loads. A late response for the previous
 market cannot replace the selected market's simulated P&L or position.
+A refusal from the paper status's commands goes once the status shown is
+for another venue, pair or mode, or for no run, as when another market is
+chosen while a read is under way.
+
+### When the status was read
+
+On Run, the paper status says when the panel last read it: **Status read,
+as of** a local date and time with seconds. It is taken when the read was
+asked, so a slow answer is never dated later than it was. Only a status
+read the panel accepts sets it, whichever read that is: opening Run or
+another market, an arm, **Refresh status**, the read after a confirmed
+command or after a stop, or the reads after a refused close. A command, a
+position or stop read, a failed read, or an answer overtaken by a newer
+read or meant for another market never sets it. The resting stop keeps
+its own time. Run health's **Last check** is something else: the time of
+the run's latest market check in the journal, read again every 30 seconds,
+so it can be hours old while the status was read a moment ago.
+
+The earlier status and time stay, and the line starts with **Out of date**
+and the reason, such as "Out of date: the last status read failed.", until a
+status read succeeds, after:
+
+- a failed refresh, or a failed read after a confirmed command or a
+  refused close;
+- a command whose outcome is not known (it is never sent again);
+- a refusal that changed something, or does not say;
+- a refusal that says the run shown is gone: `not_armed`,
+  `paper_run_changed` or `stored_mode_not_paper`, from Pause, Resume, Stop
+  paper run, Raise stop or Close.
+
+Besides the read after a confirmed command, an arm or a stop, the panel
+reads by itself only after a close: once after one that changed something,
+and after one refused with `not_armed` or `paper_run_changed`, the run's own
+market, then any market when nothing is armed there (see Close position).
+Otherwise use **Refresh status**: no timer reads the status. Other refusals,
+such as a frozen resume, a running tick or nothing to close, say nothing the
+status shows, so it stays as it was.
+
+A failed first read, a failed read for another market and a failed read
+after an arm clear the status and its time: nothing old is shown in their
+place. Live runs and statuses without a mode show no time, because the line
+belongs to the paper run's controls. Age alone never marks the status out
+of date: the time shows how old it is
+([ADR 0421](adr/0421-paper-status-read.md)).
 
 ## Disarm
 

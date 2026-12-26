@@ -39,11 +39,35 @@ The paper panel sends back the arm number its status showed (`arm_id`, from
 number with `paper_run_changed` (`not_armed` when nothing is armed). The
 header, added for the Close receipt ([ADR 0618](0618-manual-close-loss.md)),
 is now also read back by a command. After either answer the panel reads the
-market again, as Refresh status does: a stopped run's note takes focus, as
-after the panel's own Stop, and a new run's pair must be typed again. The
-refusal's words hold in both cases: nothing was cancelled or sold, and a run
-armed there now is to be reviewed before the close is confirmed again. A
-request without a number (an older page, the live panel, another caller)
+reviewed run's own market again, whatever is selected: a read for no
+market returns the first run armed anywhere, which can be another run
+while the reviewed strategy runs again on its market. From that read:
+
+- the same run (venue, pair, mode, pack and arm number) changes nothing;
+- a run armed there now stays shown with a note that the run you reviewed
+  was replaced and the close sent nothing, never that it stopped: a
+  revision applied in place also makes a new arm number, and that strategy
+  never stopped. The panel follows that market, as after a stop but
+  without reading it a second time, so its health, position, refresh and
+  later commands are for that run, not the first one armed anywhere. Its
+  pair must be typed again;
+- nothing armed there means the run stopped: the panel says so and that the
+  close sent nothing, and follows another run, as after its own Stop. With
+  no other run, "The close sent nothing." stands just after the stop note,
+  which reads it as its description;
+- a failed read claims nothing: the refusal and the status stay, marked out
+  of date.
+
+The note takes focus, as after the panel's own Stop, unless the person
+moved it. The refusal stays only beside a run armed there now after
+`paper_run_changed`, where its words hold: nothing was cancelled or sold,
+and the run armed there now is to be reviewed before the close is confirmed
+again. Under another market, or beside a run armed there after `not_armed`,
+its words would not be true, so it goes. The panel withdraws any refusal
+once the status it shows is for another venue, pair or mode, or for no run,
+as when another market is chosen while that read is under way.
+
+A request without a number (an older page, the live panel, another caller)
 closes the run armed when the close starts, and a paper close is bound to it
 from then on.
 
