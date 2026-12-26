@@ -3,8 +3,8 @@
  *
  * An event setup offers its own venue's made-up example before a pack starts a run. Both replay steps reach only
  * the isolated replay route and leave the setup as it was. The started run's card then explains its first fill
- * from its own receipt: side, size, cost, fees, the later book, the minimum edge and the maximum loss. Only the
- * local paper engine executes, behind the journey's network and command guards. Every wait is an auto-waiting
+ * from its own receipt: side, size, cost, fees, the book's later venue stamp, the minimum edge and the maximum loss.
+ * Only the local paper engine executes, behind the journey's network and command guards. Every wait is an auto-waiting
  * assertion; no step sleeps on time.
  */
 import { readFileSync } from "node:fs";
@@ -19,13 +19,13 @@ test.use({ predictionVenueFixtures: true });
 const VENUES = {
   kalshi: {
     name: "Kalshi", unit: "USD", probability: "0.90", example: "97.4125 USD",
-    fill: "First fill · 5 YES contracts for 2.5 USD plus 0.0875 USD in fees, from a book observed ",
+    fill: "First fill · 5 YES contracts for 2.5 USD plus 0.0875 USD in fees, from a book the venue stamped ",
     estimate: "This decision estimated 0.3825.",
     loss: "Maximum loss · 2.5875 USD, the cost plus fees, if YES pays nothing.",
   },
   polymarket: {
     name: "Polymarket", unit: "pUSD", probability: "0.10", example: "97.4375 pUSD",
-    fill: "First fill · 5 NO contracts for 2 pUSD plus 0.06 pUSD in fees, from a book observed ",
+    fill: "First fill · 5 NO contracts for 2 pUSD plus 0.06 pUSD in fees, from a book the venue stamped ",
     estimate: "This decision estimated 0.488.",
     loss: "Maximum loss · 2.06 pUSD, the cost plus fees, if NO pays nothing.",
   },
@@ -82,7 +82,7 @@ for (const provider of ["kalshi", "polymarket"] as const) {
     await card.getByRole("button", { name: "Check market now" }).click();
     await expect(card).toContainText("Last decision · filled");
     await expect(card.getByText(/^First fill/)).toContainText(venue.fill);
-    await expect(card.getByText(/^First fill/)).toContainText(/ after the decision\.$/);
+    await expect(card.getByText(/^First fill/)).toContainText(/ later than the decision\.$/);
     await expect(card.getByText(/^Why it bought/)).toHaveText(
       "Why it bought · its estimated edge after fees had to be at least 0.04 per contract. " + venue.estimate);
     await expect(card.getByText(/^Maximum loss/)).toHaveText(venue.loss);

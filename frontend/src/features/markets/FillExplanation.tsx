@@ -50,7 +50,8 @@ function readFill(run: RunEvidence, order: Fact) {
   }
   // The cash the buy took is its cost plus its fees, the most it can lose if its side pays nothing.
   if (size !== filled || fees !== fee || loss * ONE !== cost + fee * ONE) return null;
-  return { provenance, side, requested, filled, cost, fee, loss, delay: order.book_observed_ms - order.created_ms };
+  // The decision's time is this computer's and the book's is the venue's, so the gap is not elapsed time.
+  return { provenance, side, requested, filled, cost, fee, loss, gap: order.book_observed_ms - order.created_ms };
 }
 
 /**
@@ -72,8 +73,9 @@ function readReason(run: RunEvidence, order: Fact, provenance: Fact) {
   const edge = decision.edge_per_contract === undefined ? null : exact(decision.edge_per_contract);
   if (decision.pack_revision !== revision || (decision.intent !== undefined && decision.intent !== order.intent) ||
       recorded !== minimum || (decision.edge_per_contract !== undefined &&
-        (edge === null || edge <= 0n || edge > ONE || edge < minimum))) return null;
-  return { minimum, edge };
+        (edge === null || edge > ONE || edge < minimum))) return null;
+  // The engine records the estimate at 8 places, so a buy above a zero minimum can show an estimate of 0.
+  return { minimum, edge: edge === 0n ? null : edge };
 }
 
 /** The run's first fill, explained from its own receipt. Later quotes never enter it. */
@@ -87,10 +89,11 @@ export function FillExplanation({ run }: { run: RunEvidence }) {
   if (!fill) return <p>First fill · unknown. The paper receipt is incomplete or inconsistent.</p>;
   const reason = readReason(run, order, fill.provenance);
   const size = plain(fill.filled) + (fill.filled === fill.requested ? "" : " of " + plain(fill.requested));
-  const seconds = fill.delay / 1000;
+  const seconds = fill.gap / 1000;
   return <>
     <p>{`First fill · ${size} ${fill.side} contracts for ${plain(fill.cost, 2 * PLACES)} ${unit} plus ${plain(fill.fee)} `
-      + `${unit} in fees, from a book observed ${seconds} ${seconds === 1 ? "second" : "seconds"} after the decision.`}</p>
+      + `${unit} in fees, from a book the venue stamped ${seconds} ${seconds === 1 ? "second" : "seconds"} later than the `
+      + "decision."}</p>
     <p>{reason
       ? `Why it bought · its estimated edge after fees had to be ${reason.minimum === 0n ? "above" : "at least"} `
         + `${plain(reason.minimum)} per contract.`

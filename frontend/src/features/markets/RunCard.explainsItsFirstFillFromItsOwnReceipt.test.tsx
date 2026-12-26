@@ -1,7 +1,7 @@
 /**
  * A prediction run card explains the run's first fill from its own paper
- * receipt: the side, the size, the cost and fees, the later book that filled
- * it, the run's minimum edge and the maximum loss including fees. Amounts are
+ * receipt: the side, the size, the cost and fees, how much later than the
+ * decision the venue stamped the book that filled it, the run's minimum edge and the maximum loss including fees. Amounts are
  * added exactly. Missing or contradictory evidence reads as unknown, never as
  * a number. The runs below are shaped as the workstation answers today
  * (`GET /api/v1/prediction-paper/runs` after a fixture fill on each venue).
@@ -66,7 +66,7 @@ const text = (scope: Awaited<ReturnType<typeof card>>, start: RegExp) => scope.g
 it("explains a Kalshi YES fill from its own receipt and decision", async () => {
   const shown = await card(filledRun("kalshi"));
   expect(text(shown, /^First fill/)).toBe("First fill · 5 YES contracts for 2.5 USD plus 0.0875 USD in fees, "
-    + "from a book observed 1 second after the decision.");
+    + "from a book the venue stamped 1 second later than the decision.");
   expect(text(shown, /^Why it bought/)).toBe("Why it bought · its estimated edge after fees had to be at least "
     + "0.01 per contract. This decision estimated 0.3825.");
   expect(text(shown, /^Maximum loss/)).toBe("Maximum loss · 2.5875 USD, the cost plus fees, if YES pays nothing.");
@@ -75,7 +75,7 @@ it("explains a Kalshi YES fill from its own receipt and decision", async () => {
 it("explains a Polymarket NO fill in pUSD", async () => {
   const shown = await card(filledRun("polymarket"));
   expect(text(shown, /^First fill/)).toBe("First fill · 5 NO contracts for 2 pUSD plus 0.06 pUSD in fees, "
-    + "from a book observed 2 seconds after the decision.");
+    + "from a book the venue stamped 2 seconds later than the decision.");
   expect(text(shown, /^Why it bought/)).toContain("This decision estimated 0.488.");
   expect(text(shown, /^Maximum loss/)).toBe("Maximum loss · 2.06 pUSD, the cost plus fees, if NO pays nothing.");
 });
@@ -112,6 +112,24 @@ it("says a zero minimum edge still needed a positive estimate", async () => {
     + "contract. This decision estimated 0.3825.");
 });
 
+it("keeps the reason when a zero minimum met an estimate that rounds to 0 at 8 places", async () => {
+  // A real Polymarket case: minimum 0, YES 0.618345, NO ask 0.37. The exact edge is about 3.1e-9 per contract,
+  // which the engine records at 8 places as 0.00000000.
+  const run = filledRun("polymarket");
+  run.minimum_edge = "0";
+  run.probability_yes = "0.618345";
+  Object.assign(receipt(run), { requested: "1000.02", filled: "1000.02", fee: "11.65523", cash_change: "-381.66263",
+    limit_price: "0.37", fills: [{ price: "0.37", quantity: "1000.02", fee: "11.65523", native_price: "0.37" }] });
+  run.last_decision = { ...run.last_decision, quantity: "1000.02", limit_price: "0.37", edge_per_contract: "0.00000000",
+    forecast: { ...run.last_decision.forecast as object, minimum_edge: "0", probability_yes: "0.618345" } };
+  const shown = await card(run);
+  expect(text(shown, /^First fill/)).toBe("First fill · 1000.02 NO contracts for 370.0074 pUSD plus 11.65523 pUSD in "
+    + "fees, from a book the venue stamped 2 seconds later than the decision.");
+  expect(text(shown, /^Why it bought/)).toBe("Why it bought · its estimated edge after fees had to be above 0 per "
+    + "contract.");
+  expect(text(shown, /^Maximum loss/)).toBe("Maximum loss · 381.66263 pUSD, the cost plus fees, if NO pays nothing.");
+});
+
 it("adds a partial fill over two prices exactly and explains the first order that filled", async () => {
   const run = filledRun("kalshi");
   const order = receipt(run);
@@ -123,7 +141,7 @@ it("adds a partial fill over two prices exactly and explains the first order tha
   run.last_decision = { ...run.last_decision, status: "partial", order };
   const shown = await card(run);
   expect(text(shown, /^First fill/)).toBe("First fill · 2 of 5 YES contracts for 0.3 USD plus 0.03 USD in fees, "
-    + "from a book observed 1 second after the decision.");
+    + "from a book the venue stamped 1 second later than the decision.");
   expect(text(shown, /^Maximum loss/)).toBe("Maximum loss · 0.33 USD, the cost plus fees, if YES pays nothing.");
 });
 
@@ -147,6 +165,17 @@ const RECEIPT_FAULTS: Record<string, (order: Receipt) => void> = {
   "a receipt without its times": order => { delete order.created_ms; },
   "a receipt without the check that placed it": order => { delete order.provenance.intent_id; },
   "an amount with an exponent": order => { order.fee = "8.75E-2"; },
+  "a filled size the fills do not match": order => { Object.assign(order, { status: "partial", filled: "4", unfilled: "1" }); },
+  "sizes that do not add up to the size asked for": order => { order.requested = "6"; },
+  "a partial status with nothing unfilled": order => { order.status = "partial"; },
+  "a fill at a price of one": order => {
+    Object.assign(order, { cash_change: "-2.3875", fills: [{ price: "1", quantity: "2", fee: "0.0875" },
+      { price: "0.1", quantity: "3", fee: "0" }] });
+  },
+  "a fill at a price of zero": order => {
+    order.fills = [{ price: "0", quantity: "1", fee: "0" }, { price: "0.625", quantity: "4", fee: "0.0875" }];
+  },
+  "a fill of no contracts": order => { order.fills.push({ price: "0.3", quantity: "0", fee: "0" }); },
 };
 
 it.each(Object.keys(RECEIPT_FAULTS))("leaves the fill unknown for %s", async fault => {
@@ -168,6 +197,13 @@ const REASON_FAULTS: Record<string, (run: Run) => void> = {
   "the decision names another minimum edge": run => {
     run.last_decision.forecast = { ...run.last_decision.forecast as object, minimum_edge: "0.5" };
   },
+  "the decision's estimate is 0 against a positive minimum": run => { run.last_decision.edge_per_contract = "0.00000000"; },
+  "the decision is this check's but its order is another": run => {
+    run.last_decision.order = { ...receipt(run), coid: "another-order" };
+  },
+  "the decision carries this order but another check's request": run => { run.last_decision.request_id = "second"; },
+  "the decision names another pack revision": run => { run.last_decision.pack_revision = "c".repeat(64); },
+  "the decision names another side": run => { run.last_decision.intent = "buy_no"; },
 };
 
 it.each(Object.keys(REASON_FAULTS))("leaves why it bought unknown when %s", async fault => {

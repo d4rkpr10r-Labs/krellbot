@@ -54,6 +54,8 @@ Check the timestamp alongside the source. A stale snapshot or an empty side offe
 
 The normal unfiltered scheduler tick checks up to two prediction runs per invocation, starting with the least recently checked. You can also check a run from the workstation. An expired forecast must be replaced by a new run before opening new exposure.
 
+A run buys only from a market update and a book read at or after the market's opening time, for a contract that settles in its venue's own cash: USD on Kalshi, pUSD on Polymarket. A check that fails this shows **before open time** or **settlement unit mismatch** and buys nothing. A waiting decision is dropped when a later update names another unit or moves the opening past the reads behind it, or when its saved read times are damaged. That check shows **settlement unit mismatch**, **before open time** or **invalid observation time**. When an earlier refusal applies, such as a closed market or a stale book, the check shows that refusal's reason instead, and the decision is dropped all the same. The next check decides again from fresh reads. A decision that has already lapsed, after 60 seconds or a change of fees, is dropped without a refusal as before, and the same check decides again. When only the check's own update or book was read before the opening, the decision keeps waiting. These refusals reserve no cash and use no depth. The rule covers new buys only: a position the run already holds is still watched. See [ADR 1168](adr/1168-paper-execution-window.md).
+
 ## Read the timing estimate
 
 A quote’s age starts at its book observation. A run’s last check is when
@@ -698,21 +700,32 @@ order's own paper receipt. Amounts are in USD on Kalshi and pUSD on
 Polymarket.
 
 - **First fill** gives the YES or NO contracts bought, with the size asked
-  for when fewer filled, their cost and fees, and how long after the
-  decision the book that filled them was observed.
+  for when fewer filled, their cost and fees, and how many seconds later
+  than the decision the venue stamped the book that filled them.
 - **Why it bought** gives the minimum edge after fees in the run's saved
   strategy. While the check that filled the order is still the run's last
-  decision, it adds that check's estimated edge. A later check replaces
-  the last decision, so the estimate no longer shows.
+  decision, it adds the decision's estimated edge. That decision can come
+  from an earlier check that kept it waiting. A later check replaces the
+  last decision, so the estimate no longer shows. The estimate is recorded
+  at 8 decimal places: when the minimum is 0 and the estimate rounds to 0,
+  the card leaves it out.
 - **Maximum loss** is the cost plus fees: what the purchase loses if its
   side pays nothing.
+
+The gap between the decision and the book compares two clocks, so it is
+not a measured delay. The decision's time comes from this computer. The
+book's time comes from the venue: on Polymarket, the earlier of its two
+outcome books' timestamps; on Kalshi, the response's date, in whole
+seconds, or the time this computer received the response if that is
+earlier. A paper order fills only from a book stamped later than its
+decision.
 
 The card adds the receipt's fills exactly and never uses a later quote. If
 the sizes, fees, cash and times on the receipt do not agree, or it belongs
 to another run, the card reads **First fill · unknown** and shows no
 amounts. If another strategy revision made the order, as in some older
-runs, or the last decision contradicts the minimum edge, **Why it bought**
-reads unknown. **Paper order receipts** still lists every saved amount.
+runs, or the last decision contradicts the order or the minimum edge,
+**Why it bought** reads unknown. **Paper order receipts** still lists every saved amount.
 See [ADR 0818](adr/0818-first-paper-decision.md).
 
 ## Stress a replay with queue and latency assumptions

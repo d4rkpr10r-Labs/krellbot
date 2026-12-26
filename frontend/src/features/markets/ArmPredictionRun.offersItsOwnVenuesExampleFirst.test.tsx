@@ -27,7 +27,7 @@ it.each(["kalshi", "polymarket"] as const)("offers only the %s example, above th
   expect(send).not.toHaveBeenCalled();
 });
 
-it.each(["kalshi", "polymarket"] as const)("replays the %s example without touching the setup", async provider => {
+it.each(["kalshi", "polymarket"] as const)("replays the %s example without touching the setup, and offers it above a pack import too", async provider => {
   const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}, { status: 503 }));
   vi.stubGlobal("fetch", send);
   const started = vi.fn();
@@ -44,6 +44,9 @@ it.each(["kalshi", "polymarket"] as const)("replays the %s example without touch
   expect(body.recording.market_id).toBe(examples[provider].recording.market_id);
   expect(estimate.value).toBe("0.33");
   fireEvent.change(screen.getByLabelText("Strategy setup"), { target: { value: "pack" } });
-  expect(guide.getByRole("button", { name: "Replay the repeated book" })).toBeDefined();
+  const offered = screen.getByText("Try a made-up " + PROVIDERS[provider] + " example first").closest("details")!;
+  expect(offered.compareDocumentPosition(screen.getByLabelText("Strategy pack JSON")) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .toBeTruthy();
+  expect(within(offered).getByRole("button", { name: "Replay the repeated book" })).toBeDefined();
   expect(started).not.toHaveBeenCalled();
 });
