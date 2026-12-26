@@ -38,8 +38,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+
+from krellbot.application.strategy import _read_regular_file
 
 _PACK_SIDECAR_SUFFIXES = (
     ".deployed.json",
@@ -88,14 +91,7 @@ def _open_under_dir(base_dir: str, filename: str) -> dict | None:
     fullpath = os.path.normpath(os.path.join(base_path, name))
     if fullpath != base_path and not fullpath.startswith(base_path + os.sep):
         return None
-    try:
-        with open(fullpath, encoding="utf-8") as handle:
-            data = json.loads(handle.read())
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    return data
+    return read_pack_file(fullpath)
 
 
 BUCKET_DEPLOYED = "deployed"
@@ -145,15 +141,28 @@ class PackRow:
     rollback_ref: dict | None
 
 
-def _read_json(path: Path) -> dict | None:
-    """Read JSON from a trusted fixed path (catalog, etc.)."""
+def decode_pack_object(raw: bytes | None) -> dict | None:
+    """Read a UTF-8 JSON object, keeping parser failures local to this file."""
+    if raw is None:
+        return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
         return None
-    if not isinstance(data, dict):
+    return data if isinstance(data, dict) else None
+
+
+def _pack_file_bytes(path: str | Path) -> bytes | None:
+    try:
+        # The open descriptor bounds the read. Preserve larger legacy packs.
+        return _read_regular_file(path, None)
+    except (ValueError, OverflowError):
         return None
-    return data
+
+
+def read_pack_file(path: str | Path) -> dict | None:
+    """Read a regular JSON file without waiting on pipes or devices."""
+    return decode_pack_object(_pack_file_bytes(path))
 
 
 def _read_pack_sidecar(home: Path, pack_id: str, suffix: str) -> dict | None:
@@ -245,7 +254,7 @@ def _rollback_ref_for(deployed: dict) -> dict | None:
 
 def _catalog_packs(home: Path) -> list[dict]:
     """Return the cached catalog's pack list, or [] when no cache exists."""
-    catalog = _read_json(home / "catalog" / "catalog.json")
+    catalog = read_pack_file(home / "catalog" / "catalog.json")
     if catalog is None:
         return []
     packs = catalog.get("packs")
@@ -344,21 +353,37 @@ def installed_pack_files(home: Path) -> list[tuple[str, dict]]:
     can be matched against these names and ids without reaching a path
     expression.
     """
-    home = Path(home)
-    files: list[tuple[str, dict]] = []
-    for root in (
-        home / "packs",
-        home / "packs" / "community",
-        home / "packs" / "catalog",
-    ):
-        if not root.is_dir():
+    return [(path.name, data) for path in _pack_folder_paths(home) if (data := read_pack_file(path)) is not None]
+
+
+def _pack_folder_paths(home: Path) -> Iterator[Path]:
+    packs = Path(home) / "packs"
+    for root in (packs, packs / "community", packs / "catalog"):
+        try:
+            yield from sorted(root.glob("*.json"))
+        except OSError:
             continue
-        for path in sorted(root.glob("*.json")):
-            data = _read_json(path)
-            if data is None:
+
+
+def skipped_pack_files(home: Path) -> Iterator[tuple[str, int, str]]:
+    """Yield relative names, occurrence times and identities for unreadable files."""
+    for path in _pack_folder_paths(home):
+        raw = _pack_file_bytes(path)
+        if decode_pack_object(raw) is not None:
+            continue
+        try:
+            info = path.stat()
+        except OSError:
+            # A dangling link still exists and can be named without opening
+            # its target. A file that just disappeared has no ongoing alert.
+            try:
+                info = path.lstat()
+            except OSError:
                 continue
-            files.append((path.name, data))
-    return files
+        digest = hashlib.sha256(raw).hexdigest() if raw is not None else ""
+        fingerprint = f"{info.st_mtime_ns}:{info.st_ctime_ns}:{info.st_size}:{info.st_ino}:{digest}"
+        relative = path.relative_to(home).as_posix()
+        yield relative, int(info.st_mtime), fingerprint
 
 
 def installed_packs(home: Path) -> dict[str, dict]:

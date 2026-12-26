@@ -741,6 +741,33 @@ def _collect_license_cache_broken(home: Path, *, now: int) -> list[Alert]:
     ]
 
 
+def _collect_skipped_packs(home: Path, *, now: int) -> list[Alert]:
+    """Name unreadable installed packs without printing their contents."""
+    from krellbot.application.packs import skipped_pack_files
+
+    found = []
+    for relative, changed_at, fingerprint in skipped_pack_files(home):
+        # Keep the displayed path relative and escape unprintable characters.
+        code = json.dumps(relative, ensure_ascii=True)[1:-1]
+        stamp = changed_at if 0 <= changed_at <= now else 0
+        found.append(
+            Alert(
+                # A changed file is a new alert, even within the same second.
+                id=_alert_id("pack_file_skipped", code, fingerprint, None),
+                kind="pack_file_skipped",
+                severity=SEVERITY_WARNING,
+                code=code,
+                venue=None,
+                pair=None,
+                count=1,
+                first_ts=stamp,
+                last_ts=stamp,
+                acknowledged=False,
+            )
+        )
+    return found
+
+
 def _collect_scheduler_stale(home: Path, *, now: int) -> list[Alert]:
     """Warn when an armed venue's last tick is older than the stale threshold.
 
@@ -860,11 +887,11 @@ def _is_number(value: object) -> bool:
 def pack_timeframe_seconds(pack_path: str | Path) -> int | None:
     """The armed pack's timeframe in seconds, or ``None`` when unreadable."""
 
-    try:
-        pack = json.loads(Path(pack_path).read_text(encoding="utf-8"))
-        return TIMEFRAME_SECONDS.get(pack.get("timeframe"))
-    except (OSError, ValueError, AttributeError, TypeError, RecursionError):
-        return None
+    from krellbot.application.packs import read_pack_file
+
+    pack = read_pack_file(pack_path)
+    timeframe = pack.get("timeframe") if pack is not None else None
+    return TIMEFRAME_SECONDS.get(timeframe) if isinstance(timeframe, str) else None
 
 
 def candle_is_fresh(*, bar_ts_ms: object, read_at: object, timeframe_seconds: int | None) -> bool:
@@ -1343,6 +1370,7 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
     alerts.extend(_collect_rate_limited(Path(home), acks))
     alerts.extend(_collect_stop_price_unavailable(Path(home)))
     alerts.extend(_collect_stop_cancel_held(Path(home), now=now))
+    alerts.extend(_collect_skipped_packs(Path(home), now=now))
     alerts.extend(_collect_tick_failure(Path(home), now=now))
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))

@@ -1343,27 +1343,20 @@ def _ensure_paper_instrument_rules(home, armed_list, *, transport) -> None:
 
 
 def _candle_rules(armed, home):
-    """The rules whose timeframe a tick reads candles at: a paper tick's own (``run.tick_rules``), else the file.
+    """Resolve the tick's timeframe from its strategy, or None if unreadable."""
+    from krellbot.application.packs import read_pack_file
 
-    A paper tick with no rules to follow (``run.RULES_UNAVAILABLE``) gets
-    ``{}`` and guesses no timeframe; its run reads no candle at all
-    (``_skip_runs_without_rules``).
-    """
     if home is not None:
-        from krellbot.run import reads_kept_copy, tick_rules
+        from krellbot.run import RULES_UNAVAILABLE, reads_kept_copy, tick_rules
 
         if reads_kept_copy(armed):
-            return tick_rules(home, armed)[0]
-    return json.loads(Path(armed.pack_path).read_text(encoding="utf-8"))
+            rules, held = tick_rules(home, armed)
+            return None if held == RULES_UNAVAILABLE else rules
+    return read_pack_file(armed.pack_path)
 
 
 def _no_rules_to_read(armed, home) -> bool:
-    """Whether ``armed`` is a paper run with neither its file nor a matching copy to follow (``RULES_UNAVAILABLE``)."""
-    if home is None:
-        return False
-    from krellbot.run import RULES_UNAVAILABLE, reads_kept_copy, tick_rules
-
-    return reads_kept_copy(armed) and tick_rules(home, armed)[1] == RULES_UNAVAILABLE
+    return _candle_rules(armed, home) is None
 
 
 def _skip_runs_without_rules(price_reader, armed_list, home):
@@ -1409,11 +1402,10 @@ def _build_fetch_reader(armed_list, *, fetch, transport, home=None):
         armed = by_pair.get(pair)
         if armed is None:
             raise CandleFetchError("ValueError", pair=pair)
-        try:
-            data = _candle_rules(armed, home)
-        except (OSError, json.JSONDecodeError) as exc:
-            raise CandleFetchError(type(exc).__name__, pair=pair) from exc
-        if not isinstance(data, dict) or not data.get("timeframe"):
+        data = _candle_rules(armed, home)
+        if data is None:
+            return []
+        if not data.get("timeframe"):
             raise CandleFetchError("ValueError", pair=pair)
         try:
             candles = fetch(venue, pair, data["timeframe"], transport)
@@ -1465,6 +1457,8 @@ def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None
             # Without a home, the file alone, by the call made before homes were passed.
             tf = _pack_timeframe(armed) if home is None else _pack_timeframe(armed, home=home)
         if tf not in TF_MS:
+            if home is not None and armed is not None and tf is None and _no_rules_to_read(armed, home):
+                return []
             if keeps_forming is None:
                 return candles
             raise CandleFetchError("UnknownCandleTimeframe", pair=pair)
@@ -1550,9 +1544,7 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
         # Paper venue keeps forming bars for fill/mark pricing; the tick
         # signal reader drops them so strategy evaluation stays closed-only.
         price_fetch = _PaperPriceFetch(fetch)
-        price_reader = _skip_runs_without_rules(
-            _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport, home=home), armed_list, home
-        )
+        price_reader = _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport, home=home)
         reader = _closed_signal_reader(
             price_reader,
             armed_list,

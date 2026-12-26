@@ -1144,7 +1144,7 @@ export function OperationsView({
                                     {summarizeAlertSeverity(alert.severity).label}
                                   </span>
                                   <span className="kbot-ops__alert-code">
-                                    {summarizeAlertCode(alert.code).label}
+                                    {summarizeAlertCode(alert.code, alert.kind).label}
                                   </span>
                                 </div>
                                 <div className="kbot-ops__alert-meta">
