@@ -3,6 +3,7 @@
 The page and the terminal worker run on separate threads, or in separate processes, each with its own real home
 locks. A terminal worker that starts during a page pass waits for it and goes on, and while one runs the page is
 refused. Its paper checks go on, a second terminal worker is still refused, and a crashed one frees its locks.
+Where the order of the two matters, the tests wait on what each side has done, never on time passing.
 """
 
 import json
@@ -20,6 +21,7 @@ from krellbot.application import observation_scheduler
 from krellbot.application.markets import _provider
 from krellbot.application.observation_scheduler import (
     OBSERVE_MS,
+    PAGE_PASS_LOCK,
     TERMINAL_LOCK,
     TERMINAL_ON_LOCK,
     ObservationScheduler,
@@ -38,6 +40,10 @@ PASS = "/api/v1/prediction-watchlist/observation-pass"
 RUN = "weather-kalshi"
 ZERO = {"kalshi": 0, "polymarket": 0}
 BUSY = {"error": "observation_worker_active", "message": "Another observation worker is running in this home."}
+WAITING = {
+    "waiting": "observation_page_pass",
+    "message": "A pass from the Markets page is running in this home. This worker's first pass starts when it ends.",
+}
 WAIT_S = 30  # The longest one step here waits for another thread or process. Each normally takes milliseconds.
 
 
@@ -102,6 +108,57 @@ class Terminal:
         assert not self.thread.is_alive() and self.errors == []
 
 
+class Handshake:
+    """Watches the page and a terminal worker meet: each look the worker takes at the page lock and finds held, and
+    each pass it starts. It can also stop the next page right after its look at the terminal worker's lock."""
+
+    def __init__(self, monkeypatch):
+        self.changed = threading.Condition()
+        self.looks = self.passes = 0
+        self.page_looked, self.page_go = threading.Event(), None
+        free, step = observation_scheduler._free, ObservationScheduler.step
+
+        def look(home, lock):
+            result = free(home, lock)
+            if lock == PAGE_PASS_LOCK and not result:
+                self._count("looks")
+            elif lock == TERMINAL_ON_LOCK and self.page_go is not None:
+                go, self.page_go = self.page_go, None
+                self.page_looked.set()
+                assert go.wait(WAIT_S)
+            return result
+
+        def start(worker, **budgets):
+            self._count("passes")
+            return step(worker, **budgets)
+
+        monkeypatch.setattr(observation_scheduler, "_free", look)
+        monkeypatch.setattr(ObservationScheduler, "step", start)
+
+    def _count(self, name):
+        with self.changed:
+            setattr(self, name, getattr(self, name) + 1)
+            self.changed.notify_all()
+
+    def stop_next_page_after_its_look(self):
+        """The next page pass stops right after it looks at the terminal worker's lock, until the event is set."""
+        self.page_go = threading.Event()
+        return self.page_go
+
+    def until_the_worker_waits_or_starts_a_pass(self):
+        """Return once the terminal worker has found the page lock held three times in a row, or started a pass.
+
+        A worker that waits prints its line at its second look, so by the third the line is out.
+        """
+        with self.changed:
+            assert self.changed.wait_for(lambda: self.passes or self.looks >= 3, timeout=WAIT_S)
+
+
+@pytest.fixture
+def handshake(monkeypatch):
+    return Handshake(monkeypatch)
+
+
 def background(call):
     """Start a call on its own thread. The returned function waits for its result."""
     box = queue.Queue()
@@ -119,9 +176,9 @@ def held_page_pass(workstation):
 
 
 def wait_until(home, lock, *, held):
-    """Return once someone holds this home lock, or once no one does. Looking holds it for a moment.
+    """Return once someone holds this home lock, or once no one does.
 
-    A terminal worker waits out a look at its second lock, so looking never makes one exit.
+    Looking holds the lock for a moment. A terminal worker waits out a look at its second lock, but not at its first.
     """
     deadline = time.monotonic() + WAIT_S
     while True:
@@ -139,20 +196,29 @@ def refused(answer):
     return (code, extra["cache-control"]) == ("terminal_worker_active", "no-store")
 
 
-def test_a_terminal_worker_that_starts_during_a_page_pass_waits_for_it_then_goes_on_checking_paper_runs(workstation):
+def test_a_terminal_worker_that_starts_during_a_page_pass_starts_no_pass_until_it_ends_then_goes_on_checking_runs(
+    workstation, handshake
+):
     release, answer = held_page_pass(workstation)
     terminal = Terminal(workstation.home, workstation.transport)
-    wait_until(workstation.home, TERMINAL_ON_LOCK, held=True)
-    # It has started and waits: no pass of its own yet, so no paper check either.
+    # Held past the worker's would-be first pass: it found the page lock held three times and started no pass.
+    handshake.until_the_worker_waits_or_starts_a_pass()
+    assert handshake.passes == 0
+    with TickLock(workstation.home, "observation-worker") as free:
+        assert free
+    # It said once that it waits, and reported no pass, so it checked no paper run either.
+    assert terminal.report() == WAITING
     assert terminal.reports.empty() and terminal.thread.is_alive()
     # A new page pass is refused in the terminal worker's words, while the first still holds the page lock.
     assert refused(workstation.page())
     release.set()
     status, _, body = answer()
     assert (status, body["captured"], body["gaps"]) == (200, 1, 0)
-    # Then its own first pass: it checks the armed run. The page has just captured the only watch.
+    # Then its own first pass, with a capture of its own: no capture overlapped the page's. It checks the armed run,
+    # and the page has just captured the only watch.
     first = terminal.report()
     assert (first["runs"], first["capture"]["attempts"], first["failed"]) == ([RUN], ZERO, {})
+    assert "capture_error" not in first
     assert refused(workstation.page())
     workstation.transport.ms += OBSERVE_MS
     terminal.go_on()
@@ -189,14 +255,37 @@ def test_a_page_pass_while_a_terminal_worker_runs_is_refused_and_a_second_termin
     assert (status, body["captured"], body["gaps"]) == (200, 1, 0)
 
 
-def test_a_single_terminal_pass_that_starts_during_a_page_pass_waits_for_it_and_runs(workstation, capsys):
+def test_a_page_stopped_right_after_its_look_holds_off_a_terminal_worker_until_its_pass_ends(workstation, handshake):
+    go = handshake.stop_next_page_after_its_look()
+    answer = background(workstation.page)
+    assert handshake.page_looked.wait(WAIT_S)
+    # The page found no terminal worker. One starts now, before the page's pass goes on.
+    terminal = Terminal(workstation.home, workstation.transport)
+    handshake.until_the_worker_waits_or_starts_a_pass()
+    assert handshake.passes == 0
+    assert terminal.report() == WAITING
+    go.set()
+    status, _, body = answer()
+    assert (status, body["captured"], body["gaps"]) == (200, 1, 0)
+    # No overlap: the worker's first pass captured after the page's had ended, finding the watch done.
+    first = terminal.report()
+    assert (first["runs"], first["capture"]["attempts"], first["failed"]) == ([RUN], ZERO, {})
+    assert "capture_error" not in first
+    terminal.stop()
+
+
+def test_a_single_terminal_pass_that_starts_during_a_page_pass_waits_for_it_says_so_and_runs(
+    workstation, handshake, capsys
+):
     release, answer = held_page_pass(workstation)
     once = background(lambda: observation_scheduler.main(["--once"]))
-    wait_until(workstation.home, TERMINAL_ON_LOCK, held=True)
+    handshake.until_the_worker_waits_or_starts_a_pass()
+    assert handshake.passes == 0
     release.set()
     assert answer()[0] == 200
     assert once() == 0
-    report = json.loads(capsys.readouterr().out)
+    waiting, report = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert waiting == WAITING
     assert (report["runs"], report["capture"]["attempts"]) == ([RUN], ZERO)
     status, _, body = workstation.page()
     assert (status, body["attempts"]) == (200, ZERO)

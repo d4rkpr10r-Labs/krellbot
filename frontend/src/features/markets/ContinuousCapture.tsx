@@ -21,9 +21,9 @@ const UNKNOWN = "The workstation gave an answer this page does not recognise, so
 const REFUSED = "The workstation refused this pass, so continuous capture stopped. "+AGAIN;
 // Every code the pass route answers, and the next step for each.
 const WORDS:Record<string,string> = {
-  terminal_worker_active:"The terminal observation worker is already capturing in this home, so there is nothing to start here. Continuous capture stopped.",
+  terminal_worker_active:"The terminal observation worker is already capturing in this home, so there is nothing to start here. Continuous capture stopped, and can start again once that worker exits.",
   observation_pass_running:"A continuous capture pass is still running in this home, from another tab or from this page before it was left or reloaded. Continuous capture stopped here. Use the other tab, or start it again once that pass ends.",
-  capture_busy:"Another capture is running in this home, such as a Capture due button or a discovery scan. Continuous capture stopped here. Start it again once that one is done.",
+  capture_busy:"Another capture is running in this home, such as a Capture due button, a discovery scan or a terminal observation worker from an earlier version. Continuous capture stopped here. Start it again once that one is done.",
   watchlist_unreadable:"The saved watchlist could not be read, so continuous capture stopped. Reopen the watchlist to check what was saved.",
   prediction_offline:"Capture needs public provider data. Offline sample mode is on, so continuous capture stopped and nothing was captured.",
   capture_unavailable:"The local capture archive could not be read or written, so continuous capture stopped. If a capture stopped part way, the next pass clears its unfinished write. Start it again shortly.",

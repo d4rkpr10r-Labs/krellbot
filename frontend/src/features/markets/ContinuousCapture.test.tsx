@@ -15,7 +15,7 @@ const STOPPING = "Stopping. The pass under way may finish, and no new pass will 
 const STOPPED = "Continuous capture stopped.";
 const HIDDEN = "Continuous capture stopped when this page was hidden. It runs only while the page is open and in view.";
 const UNKNOWN = /^The workstation gave an answer this page does not recognise, so continuous capture stopped/;
-const TERMINAL = "The terminal observation worker is already capturing in this home, so there is nothing to start here. Continuous capture stopped.";
+const TERMINAL = "The terminal observation worker is already capturing in this home, so there is nothing to start here. Continuous capture stopped, and can start again once that worker exits.";
 const OWN_PASS = "A continuous capture pass is still running in this home, from another tab or from this page before it was left or reloaded. Continuous capture stopped here. Use the other tab, or start it again once that pass ends.";
 const clock = (ms:number) => plainTime(ms, {seconds:true}).clock;
 const answer = (change:object = {}) => ({attempts:{kalshi:1, polymarket:1}, captured:2, gaps:0,
@@ -198,9 +198,9 @@ it("starts no pass after it leaves the page, even when the pass under way answer
 });
 
 it.each([
-  [409, "terminal_worker_active", new RegExp("^"+TERMINAL.replace(/\./g, "\\.")+"$")],
+  [409, "terminal_worker_active", TERMINAL],
   [409, "observation_pass_running", /^A continuous capture pass is still running in this home, from another tab or from this page before it was left or reloaded\./],
-  [409, "capture_busy", /^Another capture is running in this home, such as a Capture due button or a discovery scan\. Continuous capture stopped here\./],
+  [409, "capture_busy", /^Another capture is running in this home, such as a Capture due button, a discovery scan or a terminal observation worker from an earlier version\. Continuous capture stopped here\./],
   [409, "watchlist_unreadable", /^The saved watchlist could not be read, so continuous capture stopped\. Reopen the watchlist to check what was saved\.$/],
   [403, "prediction_offline", /^Capture needs public provider data\. Offline sample mode is on, so continuous capture stopped/],
   [503, "workstation_stopping", /^The workstation is stopping, so continuous capture stopped\./],
@@ -216,7 +216,9 @@ it.each([
   const fetch = serve(refused(code, error));
   render(<ContinuousCapture/>);
   await press(START);
-  expect(screen.getByRole("alert").textContent).toMatch(words);
+  // A string is the whole text; a pattern pins how it begins or all of it.
+  if(typeof words === "string") expect(screen.getByRole("alert").textContent).toBe(words);
+  else expect(screen.getByRole("alert").textContent).toMatch(words);
   expect(screen.getByRole("alert").textContent).not.toMatch(/server text/);
   expect(screen.queryByRole("status")).toBeNull();
   expect(text(/^Last pass/)).toBeNull();

@@ -8,6 +8,7 @@ worker that starts during a page pass waits for it, so a page never stops a term
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 
 from fastapi import FastAPI, Request
@@ -84,5 +85,8 @@ def register(app: FastAPI) -> None:
             known = exc.code in ("prediction_offline", "watchlist_unreadable")
             return _refused(exc.code if known else "capture_unavailable")
         except (StoreError, sqlite3.Error, ValueError, OSError):
+            return _refused("capture_unavailable")
+        except Exception as exc:  # noqa: BLE001 - such as a damaged archive row. Fixed words, and only the class logged.
+            logging.getLogger("krellbot.api").warning("observation pass failed: %s", type(exc).__name__)
             return _refused("capture_unavailable")
         return JSONResponse(report, headers=_NO_STORE)

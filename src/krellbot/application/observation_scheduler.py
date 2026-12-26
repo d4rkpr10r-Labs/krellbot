@@ -42,6 +42,7 @@ _ENDED = ("not_open", "past_close_time")
 TERMINAL_LOCK = "observation-terminal"
 TERMINAL_ON_LOCK = "observation-terminal-on"
 PAGE_PASS_LOCK = "observation-page-pass"
+PAGE_PASS_WAIT = "A pass from the Markets page is running in this home. This worker's first pass starts when it ends."
 
 
 class WorkerBusy(RuntimeError):
@@ -427,12 +428,13 @@ class ObservationScheduler:
             return report
 
     @contextmanager
-    def terminal(self):
+    def terminal(self, emit=None):
         """Hold this home's terminal worker locks for a whole run. A second terminal worker raises WorkerBusy.
 
         A page pass looks at the second lock only while it holds its own, and this worker looks at that one only once
         it holds the second, so one of them always sees the other (ADR 0918). A page pass that began first ends before
         this worker's first pass, none starts while it runs, and none makes it exit. A crash frees both locks.
+        While it waits for a page pass, it says so once through emit.
         """
         only, on = TickLock(self.home, TERMINAL_LOCK), TickLock(self.home, TERMINAL_ON_LOCK)
         if not only.acquire():
@@ -440,8 +442,14 @@ class ObservationScheduler:
         try:
             while not on.acquire():
                 time.sleep(BUSY_S)  # A page pass looking at it, for a moment only.
+            looks = 0
             while not _free(self.home, PAGE_PASS_LOCK):
-                time.sleep(BUSY_S)  # A page pass that began before this worker. It ends on its own.
+                # A page pass that began before this worker. It ends on its own. A page that is refused holds the
+                # lock for a moment only, so a wait is reported at the second look in a row.
+                looks += 1
+                if looks == 2 and emit:
+                    emit({"waiting": "observation_page_pass", "message": PAGE_PASS_WAIT})
+                time.sleep(BUSY_S)
             yield
         finally:
             on.release()
@@ -478,7 +486,7 @@ class ObservationScheduler:
         spots = {p: n for p, n in _spot_work(spot_budgets).items() if n}
         stop = threading.Event()
         started = False
-        with self.terminal():
+        with self.terminal(emit):
             try:
                 while True:
                     try:
@@ -547,7 +555,7 @@ def main(argv=None):
 
     try:
         if args.once:
-            with worker.terminal():
+            with worker.terminal(emit):
                 emit(worker.step(spot_budgets=spot_budgets))
         else:
             worker.serve(wait=threading.Event().wait, emit=emit, spot_budgets=spot_budgets)

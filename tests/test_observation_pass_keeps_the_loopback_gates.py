@@ -1,6 +1,7 @@
 """The Markets page's observation pass keeps every state-change gate, takes no settings and answers in fixed words."""
 
 import json
+import logging
 import sqlite3
 
 import pytest
@@ -201,6 +202,25 @@ def test_a_damaged_archive_answers_in_fixed_words_and_the_pass_reads_no_provider
     assert venues.calls == []
 
 
+def test_a_damaged_due_time_answers_in_fixed_words_and_logs_only_the_failure_class(tmp_path, workstation, caplog):
+    app, headers, venues = workstation
+    assert post(app, PASS, headers, {})[0] == 200
+    # A due time the archive's column affinity cannot make a number stays text, and comparing it raises TypeError.
+    archive = sqlite3.connect(tmp_path / "markets" / "observations-v1.sqlite3")
+    try:
+        with archive:
+            archive.execute("UPDATE observation_v1 SET next_due_ms=?", (CANARY,))
+    finally:
+        archive.close()
+    asked = len(venues.calls)
+    with caplog.at_level(logging.WARNING, logger="krellbot.api"):
+        status, extra, body = post(app, PASS, headers, {})
+    assert (status, body, extra["cache-control"]) == (503, UNAVAILABLE, "no-store")
+    assert len(venues.calls) == asked
+    assert [record.getMessage() for record in caplog.records] == ["observation pass failed: TypeError"]
+    assert CANARY not in caplog.text
+
+
 def raises(error):
     def page_pass(self):
         raise error
@@ -221,6 +241,8 @@ def raises(error):
         (sqlite3.OperationalError(CANARY), (503, UNAVAILABLE)),
         (StoreError(CANARY), (503, UNAVAILABLE)),
         (ValueError(CANARY), (503, UNAVAILABLE)),
+        (TypeError(CANARY), (503, UNAVAILABLE)),
+        (KeyError(CANARY), (503, UNAVAILABLE)),
     ],
 )
 def test_a_pass_that_cannot_capture_answers_in_fixed_words_that_echo_nothing(workstation, monkeypatch, error, expected):
