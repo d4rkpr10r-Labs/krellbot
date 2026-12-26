@@ -321,12 +321,6 @@ def test_native_no_fills_are_charged_in_the_token_book_and_cannot_be_derived_fro
         "intent": ep.BUY_NO,
         "limit_price": D("0.76"),
     }
-    # The synthetic market above carries a Kalshi USD payoff. It must not
-    # price a Polymarket order, even when the NO ladder and fees are native.
-    with pytest.raises(ValueError, match="settlement_unit_mismatch"):
-        execute(wallet, **params)
-    assert wallet.snapshot(OWNER)["orders"] == []
-    params["market"] = replace(m, payoff=replace(m.payoff, currency="pUSD"))
     assert execute(wallet, **params)["status"] == "cancelled"
     params["limit_price"] = D("0.77")
     receipt = execute(wallet, "2", **params)

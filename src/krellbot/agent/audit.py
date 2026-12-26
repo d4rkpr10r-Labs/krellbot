@@ -7,7 +7,9 @@ file 0o600, one fsynced line per record, integer-second ``ts``, and a failed
 write never blocks or flips the tool call it records.
 
 Params are copied for the record, never stored raw: values of secret-shaped
-names are replaced with ``***`` at any depth, registered secrets are redacted
+names are replaced with ``***`` at any depth, and so is a top-level
+``english`` request sentence (the core adds the ``revision_id`` a
+successful English draft saved instead). Registered secrets are redacted
 from each *whole* value, and only then are strings longer than 200 characters
 truncated with a ``…(+N)`` suffix (redacting after the cut would miss a
 secret that straddles it). Nested objects are stored as one truncated

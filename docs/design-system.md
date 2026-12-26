@@ -96,6 +96,9 @@ The local application shell is **compact, horizontal and product-led**
    shortcut, status context (mode + truthful availability), Jobs, Ask Krell
    and the command palette. The market shortcut stays visible on phones
    while the primary tabs scroll. More also lists Markets for existing users.
+   A faded edge means more tabs are available on that side. Opening a view
+   reveals its tab. Once you scroll the strip, loading fonts keeps the last
+   tab in view at the end or preserves your position in the middle.
 2. Workspace home (`AppHome`) is one hero panel, plus the starter chooser
    when it is open. Crypto strategies and Prediction markets share the
    hero, divided by a hairline in a centred column (`--page-column-max`) that Settings
@@ -219,10 +222,6 @@ site uses it once in its hero. Other page titles use `--text`.
   content column, `--page-column-max`.
 - Power views (Research, Studio, Operations, Deploy) may use the full width.
 - Every view uses the same page header.
-- From 1260px, the seven primary navigation buttons share spare space
-  as horizontal padding. This keeps Search under the pointer as the
-  bundled fonts and paper status arrive. Warnings and venue grants
-  can still wrap. See [ADR 0628](adr/0628-header-font-swap.md).
 
 ## Motion
 
