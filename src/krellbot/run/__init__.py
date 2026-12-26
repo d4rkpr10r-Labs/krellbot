@@ -98,6 +98,7 @@ from krellbot import paths as kb_paths
 from krellbot import secrets as kb_secrets
 from krellbot.application import entitlements as kb_entitlements
 from krellbot.application import live_gate, live_pause
+from krellbot.application.packs import decode_pack_object, read_pack_file
 from krellbot.data.instruments import InstrumentMetadataError
 from krellbot.domain import paper_actions
 from krellbot.domain import trace as kb_trace
@@ -1238,6 +1239,7 @@ def tick(
             # armed with and holds new buys (``tick_rules``). Live arms read as before.
             _keep_missing_copy(home, armed)
             pack, rules_held = tick_rules(home, armed)
+            rules_missing = not pack
             # Holds new entries only, for an arm the gate judges a run of an
             # installed paid pack (by its record, its file, or the content
             # loaded just above). Stops and exits never ask.
@@ -1263,7 +1265,7 @@ def tick(
 
             blocked = blocked or (armed.venue, armed.pair) in provenance_held
 
-            candles = list(reader(venue, armed.pair) or [])
+            candles = [] if rules_missing else list(reader(venue, armed.pair) or [])
             latest = candles[-1] if candles else None
             bar_ts = int(latest.ts_ms) if latest is not None else 0
             if armed.mode == "paper":
@@ -1776,9 +1778,8 @@ def tick(
                         "mode": armed.mode,
                         "pair": armed.pair,
                         "ensure_stop_failed": ensure_stop_failed,
-                        # A run with no rules to follow reads no candle (``cli``):
-                        # each check says why, and that its stop went unchecked.
-                        **({"intent_refused": RULES_UNAVAILABLE} if rules_held == RULES_UNAVAILABLE else {}),
+                        # No rules means no candle interval can be trusted.
+                        **({"intent_refused": RULES_UNAVAILABLE} if rules_missing else {}),
                     },
                 )
                 if on_pack_completed is not None:
@@ -6678,13 +6679,7 @@ def _already_journaled(
 
 def armed_pack_dict(home: Path, armed: kb_config.ArmedPack) -> dict:
     """Read the pack JSON bytes for the engine to evaluate."""
-    path = Path(armed.pack_path)
-    if not path.exists():
-        return {}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return {}
+    return read_pack_file(armed.pack_path) or {}
 
 
 def tick_rules(home: Path, armed: kb_config.ArmedPack) -> tuple[dict, str | None]:
@@ -6813,10 +6808,4 @@ def _digest_checked_bytes(path: Path, digest: str) -> bytes | None:
 
 def _rules_object(raw: bytes | None) -> dict | None:
     """``raw`` as a JSON object, or ``None`` when it is not UTF-8 JSON holding one."""
-    if raw is None:
-        return None
-    try:
-        rules = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError):
-        return None
-    return rules if isinstance(rules, dict) else None
+    return decode_pack_object(raw)
