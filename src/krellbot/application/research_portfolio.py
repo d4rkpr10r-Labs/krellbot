@@ -1490,27 +1490,33 @@ def bound_pools(document: dict, compute_id: Callable[[dict], str]) -> bool:
     """Whether a side-car reads as the runner writes it; a pooled study is checked whole, never one pool alone.
 
     A side-car without ``profile`` is one ledger, checked as before, unless
-    it carries a pooled study's ``pool_sizes`` or ``pools``. A pooled study
-    must list positive ``pool_sizes`` that cover its declared order (at most
-    ``MAX_POOL_PACKS`` packs) and no single ledger's capital, market or
-    figures. Once it has run inputs they must be ``pool_study_inputs`` of
-    one input per pool, under its run id. Scored, its result holds exactly
-    ``pools``: one scored ledger per pool, in order, each this job's,
-    without a profile of its own, under its own run id over the inputs the
-    study names, over the study's window, with one pack result and one
-    declared-order entry per pack, the entries matching the study's in
-    order, and no two pools on one venue, quote and timeframe. Anything
-    else is unreadable, so no reader shows a part of the study as the whole.
+    it carries a pooled study's ``pool_sizes``, or ``pools`` in its run
+    inputs or its result. A pooled study must list positive ``pool_sizes``
+    that cover its declared order (at most ``MAX_POOL_PACKS`` packs) and no
+    single ledger's capital, market or figures. Once it has run inputs they
+    must be ``pool_study_inputs`` of one input per pool, under its run id.
+    Scored, its result holds exactly ``pools``: one scored ledger per pool,
+    in order, each this job's, without a profile of its own, under its own
+    run id over the inputs the study names, over the study's window, with
+    one pack result and one declared-order entry per pack, the entries
+    matching the study's in order, and no two pools on one venue, quote and
+    timeframe. Each ledger names exactly what its own inputs ran
+    (``_ledger_matches_inputs``). Anything else is unreadable, so no reader
+    shows a part of the study as the whole, or one pack's result under
+    another.
     """
 
     if "profile" not in document:
-        result = document.get("result")
-        return "pool_sizes" not in document and not (isinstance(result, dict) and "pools" in result)
+        return "pool_sizes" not in document and not any(
+            isinstance(value, dict) and "pools" in value
+            for value in (document.get("run_inputs"), document.get("result"))
+        )
     if document["profile"] != POOL_PROFILE:
         return False
     try:
         return _study_is_whole(document, compute_id)
-    except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError, RecursionError):
+        # ArithmeticError: decimal.InvalidOperation, for amount text that is no number.
         return False
 
 
@@ -1561,6 +1567,7 @@ def _study_is_whole(document: dict, compute_id: Callable[[dict], str]) -> bool:
             or len(pool["result"]["packs"]) != size
             or not isinstance(pool["declared_order"], list)
             or len(pool["declared_order"]) != size
+            or not _ledger_matches_inputs(pool, pool_inputs)
         ):
             return False
         for position, entry in enumerate(pool["declared_order"]):
@@ -1571,6 +1578,56 @@ def _study_is_whole(document: dict, compute_id: Callable[[dict], str]) -> bool:
             return False
         seen.add(key)
         offset += size
+    return True
+
+
+# What a pool's ledger repeats of the run inputs its id hashes: its capital, costs and window.
+_LEDGER_INPUT_KEYS: tuple[str, ...] = (
+    "starting_capital",
+    "fee_bps",
+    "slippage_bps",
+    "slippage_mult",
+    "from_ms",
+    "to_ms",
+)
+
+
+def _ledger_matches_inputs(ledger: dict, inputs: dict) -> bool:
+    """Whether one pool's ledger names exactly what its own hashed inputs ran.
+
+    Its capital, costs and window; its result's capital, costs and interval;
+    and at each position, its declared-order entry and its pack result name
+    the pack bytes, data, venue, pair, market and interval the inputs list
+    there, with the ledger's venue, quote and interval. The market is read
+    from the hashed venue and pair as the runner read it
+    (``market_identity``). So no figure reads under another pack, market,
+    capital or cost than the one that produced it.
+    """
+
+    packs, order, result = inputs["packs"], ledger["declared_order"], ledger["result"]
+    if (
+        any(ledger[key] != inputs[key] for key in _LEDGER_INPUT_KEYS)
+        or Decimal(result["starting_capital"]) != Decimal(inputs["starting_capital"])
+        or result["fee_bps"] != inputs["fee_bps"]
+        or result["slippage_bps"] != inputs["slippage_bps"]
+        # The engine ran Decimal(str(float)) (``run_prepared``).
+        or Decimal(result["slippage_mult"]) != Decimal(str(inputs["slippage_mult"]))
+        or result["timeframe"] != ledger["timeframe"]
+        or len(packs) != len(order)
+    ):
+        return False
+    for index, (spec, entry, outcome) in enumerate(zip(packs, order, result["packs"])):
+        market = market_identity(spec["venue"], spec["pair"])
+        if (
+            market is None
+            or (ledger["venue"], ledger["quote"], ledger["timeframe"]) != (spec["venue"], market[1], spec["tf"])
+            or entry["index"] != index
+            or any(entry[key] != spec[key] for key in ("pack_sha256", "data_manifest_sha256", "venue", "pair"))
+            or (entry["market"], entry["timeframe"]) != ("/".join(market), spec["tf"])
+            or (outcome["index"], outcome["pack_sha256"], outcome["pair"]) != (index, spec["pack_sha256"], spec["pair"])
+            or (outcome["pack_id"], outcome["pack_version"]) != (entry["pack_id"], entry["pack_version"])
+        ):
+            return False
     return True
 
 

@@ -30,8 +30,9 @@ counts and fill-model receipt row. No combined return, net balance or
 currency conversion is implied. A failed, cancelled, timed-out or
 interrupted job exposes no partial results. Readers accept a pooled side-car
 only whole: every pool scored, in order, under the ids its inputs give, and
-matching the study's declared order. Anything less is unavailable, never
-shown as one pool.
+matching the study's declared order. Each pool's capital, costs, window,
+market, interval, pack list and result must also match its own inputs.
+Anything less is unavailable, never shown as one pool.
 
 ## Consequences and reversal
 
