@@ -33,6 +33,7 @@ from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.recording_stream import MAX_FRAMES
 from krellbot.predictions.replay import (
     UNIT_MISMATCH,
+    _check_identity,
     _check_tokens,
     _fee_identity,
     _frame,
@@ -275,6 +276,9 @@ def _case(home, item, withheld, locks, seen):
         return _closed(row, "blocked", "forecast_withheld")
     if _holdout_overlap(locks, pack, mapping, candles, decision):
         return _closed(row, "blocked", "holdout_overlap")
+    # Every reading, the final included, names one market, as the replay checks it (ADR 0828): a late or skipped
+    # decision too, but never a blocked one, so a contract that left a withheld event or joined one stays blocked.
+    _check_identity([market for _, _, market in early] + [frame.market for _, frame in late])
     late_reason = _late(early, mapping["cutoff_ms"], decision)
     if late_reason:
         return _closed(row, "too_late", late_reason)

@@ -387,6 +387,20 @@ def _check_tokens(rows, market_id):
         raise ValueError("Polymarket condition or outcome token mismatch.")
 
 
+def _check_identity(markets):
+    """Refuse readings of one market that name another event, series or settlement unit than the first (ADR 0903).
+
+    Replay checks every frame of a recording with it, and a frozen BTC study every reading of a decision it does not
+    block (ADR 0828).
+    """
+    if any(
+        (market.event_ticker, market.series_ticker, market.payoff.currency)
+        != (markets[0].event_ticker, markets[0].series_ticker, markets[0].payoff.currency)
+        for market in markets
+    ):
+        raise ValueError("Market identity changed during the recording.")
+
+
 def _check_trading_terms(frames, book_reads):
     """Refuse a recording in another unit, or one that moves its opening past a book it could use (ADR 1163).
 
@@ -449,13 +463,7 @@ def _validated_recording(recording, recording_sha256, *, minimum):
             # Retain the verified identity and fee terms. Load the original depth only when used.
             frame = replace(frame, book=None, archived=(rows, index))
         frames.append(frame)
-    first = frames[0].market
-    if any(
-        (f.market.event_ticker, f.market.series_ticker, f.market.payoff.currency)
-        != (first.event_ticker, first.series_ticker, first.payoff.currency)
-        for f in frames
-    ):
-        raise ValueError("Market identity changed during the recording.")
+    _check_identity([f.market for f in frames])
     stamps = [f.at_ms for f in frames]
     fee_identity = _fee_identity(provider, frames)
     if any(b <= a for a, b in itertools.pairwise(stamps)):

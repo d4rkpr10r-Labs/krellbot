@@ -196,7 +196,8 @@ def _export(home, body: dict) -> dict:
     try:
         raw = study_transfer.export(home, cases)
     except ExperimentRefused as exc:
-        # The forecast records or holdout locks could not be read, so no study shows what they hold back.
+        # The forecast records, a sealed holdout's family links or the holdout locks could not be read, so no study
+        # shows what they hold back.
         raise _Refusal(503, exc.code, _FORECASTS if exc.code == REGISTRY_UNAVAILABLE else _LOCKS) from None
     except ValueError:
         raise _Refusal(400, "invalid_study_cases", _INVALID_CASES) from None
