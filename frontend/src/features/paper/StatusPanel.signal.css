@@ -104,6 +104,12 @@
   color: var(--caution-text);
 }
 
+/* A status the panel can no longer vouch for: caution, never success. */
+.kbot-paper-status__out-of-date {
+  color: var(--caution-text);
+  font-weight: var(--font-weight-label);
+}
+
 .kbot-paper-status__loss-limit > [role="region"] {
   display: grid;
   gap: var(--space-3);
@@ -198,6 +204,36 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   align-items: center;
+}
+
+/* KRELL-SIGNAL-20261010. Keep the alternative next to the typed sale. */
+.kbot-paper-status__stop-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.kbot-paper-status__stop-choice legend {
+  padding: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.kbot-paper-status__stop-choice label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  cursor: pointer;
+}
+
+.kbot-paper-status__stop-choice input {
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 .kbot-paper-status__tools {
@@ -411,6 +447,14 @@
 }
 
 @media (max-width: 640px) {
+  /* The native radio itself must meet the touch target, even when a label wraps. */
+  .kbot-paper-status__stop-choice input[type="radio"] {
+    flex: 0 0 var(--control-height);
+    width: var(--control-height);
+    height: var(--control-height);
+    cursor: pointer;
+  }
+
   .kbot-paper-status__arm-row {
     grid-template-columns: minmax(0, 1fr);
   }

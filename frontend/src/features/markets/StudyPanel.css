@@ -1,0 +1,56 @@
+/* Frozen BTC studies · KRELL-SIGNAL-20261010 */
+.market-panel.study-panel { padding-block: var(--space-2); }
+.study-panel h2 { flex: 1 1 auto; }
+.study-panel h2 > button { width: 100%; justify-content: flex-start; }
+.study-panel-body:not([hidden]) { padding-bottom: var(--space-3); }
+.study-panel-content,
+.study-panel-step,
+.study-panel-side,
+.study-panel-alternative {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--space-4);
+  min-width: 0;
+}
+/* Steps and results are grouped by hairlines and headings, never by boxes inside the panel. */
+.study-panel-step { gap: var(--space-3); border-top: 1px solid var(--line); padding-top: var(--space-4); }
+.study-panel-side,
+.study-panel-alternative { gap: var(--space-2); }
+.study-panel-content :is(p, h3, h4, h5, dl, ol) { margin: 0; }
+.study-panel :is(h4, h5) { font-size: var(--font-size-sm); font-weight: var(--font-weight-title); }
+/* Under the joint panel's own heading the study's headings are one level lower, and look as they do here. */
+.joint-study .study-panel-content h4 { font-size: var(--font-size-md); line-height: 1.35; }
+.joint-study .study-panel-content h6 { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-title); }
+.study-panel-step > button { justify-self: start; }
+.study-panel code { font-family: var(--font-mono); overflow-wrap: anywhere; }
+/* The study file's side and this home's side of one decision: side by side when they fit, else one above the other. */
+.study-panel-sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: var(--space-5);
+  min-width: 0;
+}
+.study-panel-alternative { border-top: 1px solid var(--line); padding-top: var(--space-2); }
+.study-panel-steps,
+.study-panel-digests {
+  display: grid;
+  gap: var(--space-2);
+  padding-inline-start: var(--space-5);
+  font-variant-numeric: tabular-nums;
+}
+.study-panel-steps li { display: grid; gap: var(--space-1); }
+.study-panel-differences dd + dd { margin-top: 0; }
+.study-panel-content ul { margin: 0; padding-inline-start: var(--space-5); }
+/* Each case of a comparison: on a phone the table scrolls inside the panel, and its cells wrap. */
+.study-panel-cases table { min-width: 48rem; font-size: var(--font-size-sm); }
+.market-panel:is(.study-panel, .joint-paper) .study-panel-cases :is(th, td) { text-align: left; vertical-align: top; }
+/* A field is cleared after every choice, so its own text would read "No file chosen" beside the chosen file's name. */
+.kbot-shell .market-panel.study-panel input[type="file"] { color: transparent; }
+/* A busy button stays focusable, so it takes the disabled look and drops the shell's hover and press effects. */
+.study-panel button[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+.kbot-shell .study-panel button[aria-disabled="true"]:is(:hover, :active) {
+  border-color: var(--line);
+  transform: none;
+  filter: none;
+}

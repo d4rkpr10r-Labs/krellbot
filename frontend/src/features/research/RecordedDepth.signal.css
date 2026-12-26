@@ -1,0 +1,54 @@
+/* KRELL-SIGNAL-20261010 · Recorded depth at a Research bar's open (M-03b).
+   It sits inside the selected bar's panel, so a hairline divides it from
+   the fills above and nothing in it paints its own box. */
+
+.kbot-research__recorded-depth {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line);
+}
+
+/* Sized to its words; the research phone rule makes it full width and 44px tall. */
+.kbot-research__recorded-depth > .kbot-research__action {
+  justify-self: start;
+}
+
+.kbot-research__recorded-depth-note,
+.kbot-research__recorded-depth-status {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.kbot-research__recorded-depth-status {
+  color: var(--text);
+}
+
+.kbot-research__recorded-depth-readout {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--font-size-sm);
+}
+
+/* The labels keep a narrow column even on a 320px phone; the exact figures wrap under their own. */
+.kbot-research__recorded-depth-readout > div {
+  display: grid;
+  grid-template-columns: minmax(0, 9em) minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+
+.kbot-research__recorded-depth-readout dt {
+  color: var(--muted);
+}
+
+.kbot-research__recorded-depth-readout dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}

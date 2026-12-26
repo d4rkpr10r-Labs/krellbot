@@ -793,6 +793,44 @@ class EventContractMarket:
         )
 
 
+# ---- settlement evidence ------------------------------------------------------------------
+
+# How far a final's settlement time may follow the observation that reports it. Kalshi dates an
+# observation by its HTTP Date header, whole seconds rounded down, or by this computer's receipt
+# time when that is earlier. Its settlement time keeps milliseconds. So an honest final read in
+# its settlement second reads up to 999 ms early, and one read through a clock that trails the
+# provider's reads early by that lag. Five seconds covers both: `krellbot doctor` warns only
+# beyond five seconds of skew. A later read of the same final passes once its clock catches up.
+SETTLEMENT_CLOCK_TOLERANCE_MS = 5_000
+
+
+def settlement_evidence_error(market: EventContractMarket) -> str | None:
+    """Why the market's own settlement fields contradict its status or observation time, or None.
+
+    ``future_settlement``: finalized, with a settlement time more than
+    ``SETTLEMENT_CLOCK_TOLERANCE_MS`` after the observation that reports it.
+    ``open_with_outcome``: open, yet carrying a result, a settlement value
+    (zero included) or a settlement time. A closed, determined, disputed or
+    amended result is legitimate and still waits for the final.
+    """
+    if (
+        market.lifecycle == FINALIZED
+        and market.settled_ts_ms is not None
+        and market.settled_ts_ms - market.observed_at_ms > SETTLEMENT_CLOCK_TOLERANCE_MS
+    ):
+        return "future_settlement"
+    if market.lifecycle == OPEN and (
+        market.result or market.settlement_value is not None or market.settled_ts_ms is not None
+    ):
+        return "open_with_outcome"
+    return None
+
+
+# Every code settlement_evidence_error returns. Each describes one read that contradicts itself,
+# not the result, so a strictly newer coherent read of the market supersedes it.
+SETTLEMENT_EVIDENCE_ERRORS = frozenset({"future_settlement", "open_with_outcome"})
+
+
 # ---- trading eligibility ------------------------------------------------------------------
 
 

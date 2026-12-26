@@ -1,3 +1,4 @@
+import { envelopeIndices } from "./historyEnvelope";
 import type { JSX } from "react";
 import { axisDecimals, formatPercent, formatTick } from "../../components/format/decimalFormat";
 
@@ -56,6 +57,8 @@ export function EquityCurveChart({
         <h2 className="kbot-research__equity-curve-title">Equity curve</h2>
         <p className="kbot-research__equity-curve-source">
           receipt.equity_curve · percent return series
+          {series && series.length > (CHART_WIDTH - PAD_LEFT - PAD_RIGHT) * 4 &&
+            " · first, high, low and last return per column"}
         </p>
       </div>
       {series === null ? (
@@ -75,16 +78,21 @@ export function EquityCurveChart({
 function EquityCurveSvg({ series }: { series: number[] }): JSX.Element {
   const plotWidth = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
   const plotHeight = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
-  let min = Math.min(...series);
-  let max = Math.max(...series);
+  let min = series[0];
+  let max = series[0];
+  for (const value of series) {
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+  }
   if (min === max) {
     min -= 1;
     max += 1;
   }
   const range = max - min;
 
-  const points = series
-    .map((value, index) => {
+  const points = envelopeIndices(series.length, plotWidth, index => series[index])
+    .map(index => {
+      const value = series[index];
       const x =
         PAD_LEFT +
         (series.length === 1

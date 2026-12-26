@@ -1,26 +1,21 @@
-# ADR 1309 · Rebuild a study from its local joint replay
+# 1309 · Study a joint decision from its saved revision and inputs
 
-## Context and options
+## Context
 
-A joint v3 pack and a spot plus event file already contain every input
-for a one-decision BTC study. Manually copying values into a separate
-cases array risks changing a clock or a risk limit. Bundling the source
-data with a study would require redistribution rights.
+A joint pack 3 and its inputs hold everything the one case of a frozen BTC study needs (ADRs 1305 and 1306). Copying the pack's mapping, clocks and contract into a cases file by hand can change a clock or a limit, and a second home must check the same case. A study shown under a receipt must not show more than that receipt allows: a holdout lock or a withheld forecast or event family added after the replay has to hide the decision.
+
+## Options
+
+A cases file written by hand keeps the risk of copying errors. Carrying the pack or the inputs in the study file would redistribute them. Checking the receipt in a second request leaves a gap between the check and the study.
 
 ## Decision
 
-Accept a local revision ID and previous receipt digest with an explicit
-study action. Load the owned, unarmed v3 revision and reconstruct the
-ordinary study case from the original inputs using the same function
-as joint replay. Compute the three alternatives once. Derive the joint
-receipt from that report and compare its digest before returning evidence.
-Draft inspection remains independent and inert.
+Four study routes, `joint/compare`, `joint/export`, `joint/verify` and `joint/rerun`, take the saved revision, the receipt digest and the inputs file instead of a cases file. They read the revision as the joint replay does, build its one case with the replay's own function and run the study once. The receipt that study gives must be the one the request names before anything is compared, written or returned. The study file format, the reader and the checks stay those of ADR 1306, and so do the route rules: checks before the body, the bounded reader, one place, the stall limit, the stop, the worker thread, fixed words and `no-store`.
 
-## Consequences and reversal
+## Consequences
 
-The operator keeps the v3 pack and recording separate. The receiving
-home must check the same inputs, clocks and local holdouts. A single case
-shows its effect and skips with aggregate scores withheld. There is no
-new pack or transfer schema, execution permission or stored study.
-Removing the optional joint header and nested controls preserves existing
-study files and both independent workflows.
+The joint panel offers the study under a replayed decision and removes it with the receipt. A second home needs the same pack revision saved, the same inputs and the same release. Without them it can only inspect the file's claims. The section's comparison shows this decision's own effect, such as `helped`, as ADRs 1302 and 1308 require, while the receipt above it never says whether the blend helped (ADR 1305). One decision is never scored and is no verdict or market performance.
+
+## Reversal
+
+Remove the four routes and the section. Study files, receipts and drafts are unchanged.
