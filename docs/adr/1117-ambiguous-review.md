@@ -37,9 +37,10 @@ uses: the last one of a repeated field in a revision written by hand.
 
 ## Consequences
 
-On a 500 KB draft `explainPack` takes 1.9 to 2.8 times as long, but runs once
-per keystroke instead of twice. A whole keystroke, the Editor's read and the
-panel's render, takes as long as before, within measurement noise.
+On a 500 KB draft `explainPack` takes about 2 to 6 times as long, depending on
+the draft's shape, but runs once per keystroke instead of twice. A whole
+keystroke, the Editor's read and the panel's render, ranged from about 15%
+faster (many indicators) to about 27% slower (one long text, 9.5 to 12 ms).
 
 The arm diff, revision compare and Apply, the size preview and library rows
 still read the last value of a repeated field.
