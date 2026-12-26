@@ -1,7 +1,8 @@
 """Make, read and verify portable experiment drafts from Research (X-10; ADRs 0952 and 0953).
 
-Three loopback routes behind the state-change gate call `experiment_verifier` and `experiment_transfer`. Each takes
-one flat JSON object of text fields. The body's size is bounded while it arrives, its shape before it is parsed,
+Three loopback routes behind the state-change gate call `experiment_verifier` and `experiment_transfer`, export
+through `experiment_export`, which the MCP `draft_experiment` tool also calls. Each takes one flat JSON object of
+text fields. The body's size is bounded while it arrives, its shape before it is parsed,
 and each field's size before that field is parsed. A spot experiment's data can be the CSV Research saves instead
 of JSON (ADR 0716). One command runs at a time, in a worker thread, and keeps its place until the thread ends,
 whatever happens to its request. Answers use fixed words, never exception text or anything that was sent, and are
@@ -25,63 +26,37 @@ from starlette.requests import ClientDisconnect
 
 from krellbot.api.predictions import _until_set
 from krellbot.application import experiment_answers as answers
+from krellbot.application import experiment_export
 from krellbot.application import experiment_transfer as transfer
 from krellbot.application.experiment_answers import REFUSED_INPUT as _REFUSED_INPUT
 from krellbot.application.experiment_answers import no_number as _no_number
 from krellbot.application.experiment_answers import public as _public
-from krellbot.application.experiment_answers import refusal as _refusal
-from krellbot.application.experiment_verifier import ExperimentRefused, csv_attachment, record, verify
-from krellbot.pack.formats import pack_format
+from krellbot.application.experiment_verifier import csv_attachment, verify
 from krellbot.research import experiment_manifest as manifest
 
 _BASE = "/api/v1/experiments"
 _NO_STORE = {"Cache-Control": "no-store"}
 # An upload that sends nothing for this long gives back its place.
 _UPLOAD_IDLE_SECONDS = 60
-_SETTINGS = ("starting_cash", "fee_bps", "slippage_bps", "slippage_mult")
-# Each field's limit in UTF-8 bytes, checked before the field is parsed: a file's as the MCP read checks it.
-_LIMITS = {
-    **answers.FILE_LIMITS,
-    "source": 64,
-    **dict.fromkeys(_SETTINGS, 64),
-}
-# The fields of each body. An export's depend on its source.
-_EXPORTS = {
-    "rehearsal": frozenset({"source"}),
-    "event": frozenset({"source", "pack", "data"}),
-    "spot": frozenset({"source", "pack", "data", *_SETTINGS}),
-}
-# A pack of the other source's kind. The library reads one as settings it cannot use, so these words say which it is.
-_OTHER_PACK = {
-    "spot": ("event_contract", "This is a prediction pack, not a spot pack."),
-    "event": ("spot", "This is a spot pack, not a prediction pack."),
-}
+# Each field's limit in UTF-8 bytes, checked before the field is parsed: a file's as the MCP read checks it, and an
+# export's as the MCP draft checks it.
+_LIMITS = {**answers.FILE_LIMITS, **experiment_export.LIMITS}
 _SHAPES = {
-    "export": tuple(_EXPORTS.values()),
+    # An export's fields depend on its source.
+    "export": tuple(experiment_export.EXPORTS.values()),
     "inspect": (frozenset({"document"}),),
     "verify": (frozenset({"document"}), frozenset({"document", "pack", "data"})),
 }
 # Each field is one quoted key and one quoted text, so a body has at most this many quotes outside escapes.
 _MAX_QUOTES = 4 * max(len(fields) for shapes in _SHAPES.values() for fields in shapes)
-# The rehearsal's costs: research's own defaults for its venue (Kraken's paper taker fee, 5 bps of slippage at
-# 1x) and the rehearsal's 10,000 starting cash.
-_REHEARSAL_CASH = "10000"
-_REHEARSAL_COSTS = {
-    "fill_model": "next_open",
-    "fee_model": "taker, per side",
-    "fee_bps": 40,
-    "slippage_bps": 5,
-    "slippage_mult": "1",
-}
 
-_INVALID_REQUEST = (400, "invalid_request", "Send one JSON object of text fields, without query parameters.")
+_INVALID_REQUEST = experiment_export.INVALID_REQUEST
 _TOO_LARGE = (413, "too_large", answers.TOO_LARGE)
 _BUSY = (409, "experiment_busy", "Another experiment command is still running. Try again when it ends.")
 _UPLOAD_STOPPED = "The upload stopped before it finished. Try again."
 _STOPPING = (503, "workstation_stopping", "The workstation is stopping. Start it again, then try again.")
 _FAILED = (500, "experiment_failed", "The experiment command could not finish. Try again.")
 _INVALID_FILE = (400, "invalid_file", answers.INVALID_FILE)
-_EXPORT_INVALID = "Krellbot could not record this experiment. Check the files and the settings."
 _DRAFT_INVALID = answers.DRAFT_INVALID
 _VERIFY_INVALID = answers.VERIFY_INVALID
 
@@ -159,12 +134,6 @@ def _data(pack, text: str):
     return _parsed(text)
 
 
-def _basis_points(text: str) -> int:
-    if not (text.isascii() and text.isdigit() and len(text) <= 5):
-        raise ValueError("Invalid spot settings.")
-    return int(text)
-
-
 def _answer(payload: dict) -> JSONResponse:
     return JSONResponse(payload, headers=_NO_STORE)
 
@@ -176,39 +145,9 @@ def _sha256(raw: bytes) -> str:
 def _export(home, raw: bytes) -> JSONResponse:
     """A draft of the rehearsal or of local files, recorded on this home and never saved."""
     try:
-        fields = _fields(raw, "export")
-        source = fields["source"]
-        if frozenset(fields) != _EXPORTS.get(source):
-            raise _Refusal(*_INVALID_REQUEST)
-        if source == "rehearsal":
-            pack, data = transfer.sample()
-            body = record(home, pack, data, starting_cash=_REHEARSAL_CASH, costs=dict(_REHEARSAL_COSTS))
-        else:
-            pack = _parsed(fields["pack"])
-            data = _data(pack, fields["data"]) if source == "spot" else _parsed(fields["data"])
-            if pack_format(pack) == _OTHER_PACK[source][0]:
-                raise _Refusal(400, "invalid_experiment", _OTHER_PACK[source][1])
-            if source == "event":
-                body = record(home, pack, data)
-            else:
-                costs = {
-                    "fill_model": "next_open",
-                    "fee_model": "taker, per side",
-                    "fee_bps": _basis_points(fields["fee_bps"]),
-                    "slippage_bps": _basis_points(fields["slippage_bps"]),
-                    "slippage_mult": fields["slippage_mult"],
-                }
-                body = record(home, pack, data, starting_cash=fields["starting_cash"], costs=costs)
-        document = transfer.export(body)
-        draft = transfer.inspect(document)
-    except _Refusal as refusal:
+        return _answer(experiment_export.export(home, _fields(raw, "export")))
+    except (_Refusal, experiment_export.Refused) as refusal:
         return _refused(*refusal.args)
-    except ExperimentRefused as exc:
-        return _refused(409, "experiment_refused", _refusal(exc.code, "no draft was made"))
-    except _REFUSED_INPUT as exc:
-        return _refused(400, "invalid_experiment", _public(exc, _EXPORT_INVALID))
-    # Canonical JSON is ASCII, so the text is the draft's exact bytes.
-    return _answer({"document": document.decode("ascii"), "sha256": _sha256(document), "draft": draft})
 
 
 def _inspect(_home, raw: bytes) -> JSONResponse:

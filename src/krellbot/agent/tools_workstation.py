@@ -18,7 +18,11 @@ Each tool calls the reader that the workstation's own route calls, and refuses w
 - ``paper_risk``: whether new entries are frozen, then paper exposure, the loss limits, protections and the event
   family limits, each as its own route reads it, or that route's code in place of a section it cannot read.
 - ``why_different``: an armed paper run beside its backtest replay (V-04), one bar: the first differing decision,
-  or the bar at ``index``. No job manager is started, so stored research runs are not read, as the notes say.
+  or the bar at ``index``. No job manager is started, so stored research runs are not read: no run is linked, no user
+  CSV is looked for (one is found only through a research run that used it), and the dataset compared can differ
+  from the workstation's. The notes, a ``no_covering_dataset`` refusal and the description say so.
+
+The four drafts registered beside these reads are :mod:`krellbot.agent.tools_drafts`.
 
 Nothing here writes to the home, arms, changes a freeze or reaches the network; the core appends its audit record.
 Handlers call ``krellbot.application`` readers. Beside those they import only the types those readers raise or take
@@ -41,6 +45,7 @@ from krellbot.agent.core import (
     ToolSpec,
     invalid_request,
 )
+from krellbot.agent.tools_drafts import DRAFT_TOOLS, draft_specs
 from krellbot.agent.tools_read import _PUBLIC_TEXT_NOTICE, _public_prose, _refused, _schema, cap_result
 
 TOOL_WATCHLIST = "watchlist"
@@ -48,13 +53,14 @@ TOOL_FORECASTS = "forecasts"
 TOOL_EXPERIMENT = "experiment"
 TOOL_PAPER_RISK = "paper_risk"
 TOOL_WHY_DIFFERENT = "why_different"
-# Registration order, and the order docs/mcp.md lists them in.
+# Registration order, and the order docs/mcp.md lists them in: the five reads, then the four drafts.
 WORKSTATION_TOOLS: tuple[str, ...] = (
     TOOL_WATCHLIST,
     TOOL_FORECASTS,
     TOOL_EXPERIMENT,
     TOOL_PAPER_RISK,
     TOOL_WHY_DIFFERENT,
+    *DRAFT_TOOLS,
 )
 
 _MCP_ONLY = frozenset({"mcp"})
@@ -378,15 +384,16 @@ def workstation_specs() -> tuple[ToolSpec, ...]:
             (LABEL_PAPER, LABEL_SIMULATED),
             "heavy",
             "An armed paper run beside a backtest replay of the same bars, one bar at a time: the first differing "
-            "decision, or the bar at index.",
+            "decision, or the bar at index. Stored research runs are not read, so no run is linked, no user CSV is "
+            "looked for, and the dataset can differ from Why different? in the workstation.",
             _why_different,
         ),
     )
 
 
 def register_workstation_tools(core: AgentToolCore) -> None:
-    """Register the workstation read tools on ``core``. Idempotent (``core.has``)."""
-    for spec in workstation_specs():
+    """Register the workstation reads and drafts on ``core``. Idempotent (``core.has``)."""
+    for spec in (*workstation_specs(), *draft_specs()):
         if not core.has(spec.name):
             core.register(spec)
 

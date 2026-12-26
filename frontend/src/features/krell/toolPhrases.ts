@@ -418,6 +418,42 @@ const PHRASES = new Map<string, Phrase>([
       refused: "Couldn't compare that paper run",
     },
   ],
+  [
+    "draft_watchlist",
+    {
+      doing: "checking watchlist changes",
+      ask: always("Check watchlist changes"),
+      done: () => "Checked watchlist changes",
+      refused: "Couldn't check those watchlist changes",
+    },
+  ],
+  [
+    "draft_forecast",
+    {
+      doing: "working out a forecast to review",
+      ask: always("Work out a forecast to review"),
+      done: () => "Worked out a forecast to review",
+      refused: "Couldn't work out that forecast",
+    },
+  ],
+  [
+    "draft_experiment",
+    {
+      doing: "drafting an experiment",
+      ask: always("Draft an experiment"),
+      done: () => "Drafted an experiment",
+      refused: "Couldn't draft that experiment",
+    },
+  ],
+  [
+    "draft_paper_risk",
+    {
+      doing: "checking a paper risk change",
+      ask: always("Check a paper risk change"),
+      done: () => "Checked a paper risk change",
+      refused: "Couldn't check that paper risk change",
+    },
+  ],
 ]);
 
 /**
@@ -463,6 +499,19 @@ const PARAM_LABELS = new Map<string, string>([
   ["document", "Experiment draft"],
   ["data", "Data file"],
   ["index", "Bar number"],
+  ["entries", "Watchlist changes"],
+  ["action", "Save or remove"],
+  ["cases", "Comparable cases"],
+  ["yes", "Cases that resolved YES"],
+  ["source", "Source"],
+  ["as_of_ms", "Counts taken at (ms)"],
+  ["expires_at_ms", "Expires at (ms)"],
+  ["starting_cash", "Starting cash"],
+  ["loss", "Loss limit change"],
+  ["families", "Event family limit change"],
+  ["revision", "Revision"],
+  ["limits", "Limits"],
+  ["max_age_seconds", "Oldest price (seconds)"],
 ]);
 
 /** The heading over a paper-arm card's strategy risk (M39.26). */
