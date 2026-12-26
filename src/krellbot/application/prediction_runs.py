@@ -12,7 +12,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
-from krellbot.application import global_loss, live_gate
+from krellbot.application import global_loss, live_gate, prediction_identity
 from krellbot.domain.event_contract import (
     LOCAL_PAPER,
     PRODUCTION,
@@ -390,6 +390,17 @@ class PredictionRuns:
         if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
             raise ValueError("stale_market")
         observe_market(trace, market, native_ids)
+        # A check acts only on a listing of the pair its run keeps (ADR 0619). A client that reads no token pair keeps
+        # none, and a run that keeps a pair needs one on every read.
+        if run["provider"] == "polymarket" and (native_ids is not None or "native_sha256" in run):
+            refused = prediction_identity.check(ledger, run, native_ids, self._save)
+            if refused:
+                # Its waiting decision goes, and each side it holds reads unknown, as under another outcome token.
+                run.pop("signal", None)
+                for held in ledger.snapshot(owner)["positions"]:
+                    if Decimal(held["quantity"]):
+                        prediction_identity.withdraw(self.home, run["market_id"], held["leg"], self.now())
+                return refused
         from krellbot.application.forecasts import note_market
 
         # Best effort. Evidence that the event was undecided never changes this tick.
@@ -408,6 +419,8 @@ class PredictionRuns:
                     # A failed, stale or malformed read observed nothing. The last bid stays and ages out.
                     pass
                 else:
+                    # A holding whose buying recorded no pair keeps the first one a valuation read confirms.
+                    prediction_identity.keep(ledger.store, run, check.get("native_sha256"), self._save)
                     # A book that was read without a usable bid records an unknown price.
                     _record_bid(self.home, run, market, current, stamp, position["leg"], check)
             return {
@@ -462,6 +475,8 @@ class PredictionRuns:
             # A lapsed decision is dropped without a refusal, and this check decides again.
             dropped = None
         book, stamp = _book(client, run, self.now, trace)
+        # The pair this read confirmed is kept before any decision or order it supports.
+        prediction_identity.keep(ledger.store, run, trace.get("native_sha256"), self._save)
         account = ledger.snapshot(owner)
         if account["orders"] and any(o["status"] in ("reserved", "needs_reconcile") for o in account["orders"]):
             return {"status": "refused", "reason": "previous_order_needs_reconciliation"}
