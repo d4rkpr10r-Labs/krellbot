@@ -10,6 +10,7 @@ what is trusted, what is not, and what must never cross a boundary.
 | --- | --- | --- |
 | Exchange API key / secret | Native OS **keychain** (wizard / `keys add`); optional env or legacy keyfile for load precedence only | Plaintext product storage; issue trackers; **krellbot.dev** |
 | AI provider key or sign-in token | Native OS **keychain**, service `krellbot-ai:<connection id>` | Files, logs, journal, telemetry, API responses; any host but its own provider; **krellbot.dev** |
+| TradingView alert signing key | Native OS **keychain**, service `krellbot:tradingview`, entry `signing-key` | Files, environment, logs, journal, telemetry, API responses, alert messages; **krellbot.dev** |
 | Live / paper journals, paper ledger | `$KRELLBOT_HOME` on the operator machine | Remote control plane; telemetry as balances or raw qty |
 | License / pack purchase token | Operator machine; sent only when buying packs | Exchange credential channels |
 | Bootstrap session token | Served HTML meta + session cookie on loopback | Printed URL; non-loopback hosts |
