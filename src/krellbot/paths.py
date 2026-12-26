@@ -10,9 +10,7 @@ the live file half-written and never leaves a stray .tmp behind.
 from __future__ import annotations
 
 import os
-import stat
 import sys
-from itertools import islice
 from pathlib import Path
 
 _IS_WINDOWS = sys.platform == "win32"
@@ -26,53 +24,18 @@ def home() -> Path:
         path = Path(base)
     else:
         path = Path.home() / ".krellbot"
-    # Recheck on every visit. Creating an existing directory incurs a
-    # failing system call before pathlib can check its type.
-    if not path.is_dir():
-        path.mkdir(parents=True, exist_ok=True)
+    path.mkdir(parents=True, exist_ok=True)
     if not _IS_WINDOWS:
         os.chmod(path, 0o700)
     return path
 
 
-def _windows_siblings_present(root: Path) -> bool:
-    """Read ordinary directory types from one fresh Windows directory listing."""
-    missing = {name for name in _LAYOUT_DIRS if "/" not in name}
-    try:
-        with os.scandir(root) as entries:
-            # Do not walk an arbitrarily large custom home.
-            for entry in islice(entries, 64):
-                if entry.name not in missing:
-                    continue
-                # Windows supplies these attributes with the directory entry.
-                # Leave links, junctions and unusual entries to Path.is_dir.
-                info = entry.stat(follow_symlinks=False)
-                flags = getattr(info, "st_file_attributes", None)
-                if flags is None or flags & stat.FILE_ATTRIBUTE_REPARSE_POINT or not stat.S_ISDIR(info.st_mode):
-                    return False
-                missing.remove(entry.name)
-                if not missing:
-                    return True
-    except OSError:
-        # Access to named children does not require permission to list a directory.
-        return False
-    return False
-
-
 def ensure_layout() -> Path:
     """Return home() with the standard subdirectories present (mode 0o700)."""
     root = home()
-    if (
-        _IS_WINDOWS
-        and _windows_siblings_present(root)
-        and all((root / name).is_dir() for name in _LAYOUT_DIRS if "/" in name)
-    ):
-        return root
-    # Recheck everything in order during repairs. A mkdir may race a replacement.
     for name in _LAYOUT_DIRS:
         sub = root / name
-        if not sub.is_dir():
-            sub.mkdir(parents=True, exist_ok=True)
+        sub.mkdir(parents=True, exist_ok=True)
         if not _IS_WINDOWS:
             os.chmod(sub, 0o700)
     return root
@@ -116,15 +79,3 @@ def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
             os.fsync(dir_fd)
         finally:
             os.close(dir_fd)
-
-
-def ensure_directory(path: Path, *, mode: int = 0o777, parents: bool = True) -> None:
-    """Check on every use. Let mkdir handle a race or an inconclusive probe."""
-    try:
-        if path.is_dir():
-            return
-    except OSError:
-        # Older Python versions can raise on a failed stat. Keep the
-        # original creation attempt and its error handling in that case.
-        pass
-    path.mkdir(mode=mode, parents=parents, exist_ok=True)

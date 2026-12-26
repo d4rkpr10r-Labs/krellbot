@@ -1,28 +1,45 @@
-# ADR 0806 · Inspect another stop rule at one decision
+# 0806 · Show both stop rules at one compared decision
 
-## Context and alternatives
+**Context** **Why different?** shows where paper and the replay first
+differ. **Replay a stop rule**
+([ADR 0701](0701-isolated-stop-variants.md)) summarises each versioned
+stop rule over the whole window and gives only its first stop. Neither
+shows what each rule did on the bar under inspection.
 
-A run summary gives only the first stop. Starting an experiment at a
-selected candle would lose prior positions, indicator history and queued
-orders. Editing an active run would erase the evidence being examined.
+**Options** Start a new experiment at the selected candle, which drops
+the position, indicator history and queued order that led to it. Change
+the active run, which changes the evidence under review. Or replay both
+rules from the comparison's own start and report the selected bar.
 
-## Decision
+**Decision** On request, replay both versioned stop rules through the
+ADR 0701 simulation, from the comparison's verified start and after its
+pack, data and holdout checks. An optional `selected_ms` names the
+compared bar by the time its candle opened. The replay then also reports
+that bar: its signal, positions and resting stops at the open and the
+close, its fills with their triggers, and the order queued, named entry
+or exit as the comparison names them, with amounts in the comparison's
+fixed-point form. Each rule is still one replay, and the field feeds no
+hash, so every other field stays byte for byte as without it. A time
+with no replay candle in the compared interval is unavailable, never
+another bar. That includes the bar after the interval, which the replay
+steps to fill and stop the last decision: a first stop can land on it,
+but it decides nothing. Only the stop-variant route takes the field,
+behind the same session, origin and host checks and the same strict
+keys.
 
-On request replay both versioned stop rules through the existing M-06
-engine from the same verified starting point. A bounded optional
-`selected_ms` selects an observation from the simulation. It does not
-affect execution or the scenario digest. A missing timestamp returns an
-unavailable result. Reject changed pack, data, time window or cost
-settings before displaying a pair.
+The screen holds each answer to the comparison's replay: pack, dataset,
+engine version, history, window, starting cash, fee and slippage. Cash
+is held to its exact value, never through a float, since the comparison
+writes it in fixed point and a stop replay as Python's `Decimal` does.
+Any difference asks the person to reopen the comparison instead of
+showing a pair. Bars are named by the comparison's numbering and by
+when their candle opened, because the replay's own count skips bars it
+lacks.
 
-The optional fill-model declaration lives outside the paper journal line.
-Hash the actual redacted record for V-03 facts, leaving M-02 responsible
-for binding its own declaration to that line. An unreadable declaration
-cannot erase a separately verified reference price or stop change.
+**Consequences** One request is one replay and writes nothing. A click
+asks for both rules, so it costs two. Choosing another bar closes the
+pair and drops late answers. The stop replay, its hashes and all
+recorded history are unchanged.
 
-## Consequences and reversal
-
-Each click performs two isolated reads with holdout checks. The comparison
-never modifies a paper run or submits an order. Removing the selector and
-the two-column display restores the summary alone. The original scenario,
-ordered decisions and final ledger hashes remain identical.
+**Reversal** Remove the control and the field. Nothing stored depends on
+them.

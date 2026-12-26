@@ -1,23 +1,27 @@
 # 1162 · Unknown paper decisions in the comparison panel
 
-**Context** Duplicate ticks or unreadable quantities leave the paper action
-null. The comparison can still contain the first record's signal. The chart
-marks the paper decision unavailable, while the details previously repeated
-that signal and described a missing fill as evidence of no market fill.
+**Context** When two ticks name one bar, or a tick's quantities cannot be
+read, the comparison reads the bar as unknown. Its position and action
+are null, and it adds no paper marker, hold or blocked entry. The answer
+still sent the first record's signal, so **Why different?** showed that
+signal and called the missing fill "No recorded market order fill".
 
-**Options** Hide both sides of every unknown comparison, present the first
-record, or check the paper action independently of the comparison result.
+**Options** Hide the signal and fill with a rule in the browser, or have
+the comparison stop sending a signal it cannot verify. It could also keep the
+signal of a single tick whose quantities cannot be read, which the journal
+did record. We declined that: every other part of the panel reads that bar
+as unknown, and its wallet may hold a fill the tick cannot confirm.
 
-**Decision** Use a null paper action to mark the paper decision and fills
-unknown in the detail sections. Keep a recorded journal time and the reason
-for uncertainty visible. Keep independent replay evidence available. A
-readable tick with action `none` can still establish that the journal has
-no recorded market order fill, even when the reason for a hold is unknown.
+**Decision** The comparison sends `paper.signal` as null for such a tick,
+in the paged and the newest-bars view. The panel shows a null signal as
+unknown. It says a tick recorded no market order fill only when its
+action is known, and otherwise reads the fill as unknown.
 
-**Consequences** Journal and Fill agree with the synchronized chart.
-Changing the selected bar shows its own evidence. Journal bytes, marker
-generation, comparison classifications and hashes stay unchanged.
+**Consequences** Journal and Fill now agree with the markers, the
+three-mode lanes, the blocked list and the attribution, which already
+read that bar as unknown. The journal, classes, counts, markers, refusals
+and `run_sha256` do not change. A reader that used the signal of such a
+bar now gets null.
 
-**Reversal** Replace the local display check if a versioned comparison
-provides separate verification states for each field. Keep unknown values
-explicit for older responses.
+**Reversal** Send `bar.signal` again in `_paper_view`. The panel keeps
+reading a null signal as unknown.

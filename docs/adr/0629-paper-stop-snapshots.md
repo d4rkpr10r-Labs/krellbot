@@ -25,15 +25,21 @@ hashing, projections and receipts outside the new guard. Use the original
 loaded records and raw fields from one snapshot for capital. If a
 first-arm rollback removes the file after the initial existence check,
 the projection stays unreadable instead of reporting an empty account.
+The report's reservation totals are still separate reads, so a Stop
+between them can show a reservation mismatch until the next report.
 
 ## Consequences and reversal
 
 Other processes still see the old or new file through atomic replacement.
 A real storage denial still propagates and leaves the old file in place.
-This does not coordinate unrelated external programs. The same process
-can briefly wait for another config handle, including the file flush
-during a save. POSIX uses the existing atomic semantics without a mutex.
+The guard covers one process only. On Windows the scheduled tick, the
+MCP server, a CLI command or another program that has the file open at
+the moment of the replacement can still deny it: Stop then fails and the
+run stays armed. The same process can briefly wait for another config
+handle, including the file flush during a save. POSIX uses the existing
+atomic semantics without a mutex.
 
 To remove the guard, first demonstrate the same cases with a Windows
-reader that explicitly shares delete access. Retain single-snapshot
-accounting, cleanup on failure and exactly one command receipt.
+reader that explicitly shares delete access. Retain the single-snapshot
+records and entry count, cleanup on failure and exactly one command
+receipt.

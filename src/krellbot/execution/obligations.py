@@ -29,12 +29,8 @@ import sqlite3
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from krellbot.venues.base import VENUE_REFUSAL_CODES
-
-if TYPE_CHECKING:
-    from krellbot.storage.paper_reader import PaperTickReader
 
 OPS_DB_FILENAME = "ops.sqlite"
 RESOLVED_KIND = "intent_resolved"
@@ -110,16 +106,15 @@ def _decimal(raw: object) -> Decimal | None:
     return value if value.is_finite() and value >= 0 else None
 
 
-def read_obligations(home: Path, *, paper_reader: PaperTickReader | None = None) -> ObligationsView:
+def read_obligations(home: Path) -> ObligationsView:
     """Return every unresolved intent, or ``available=False`` on a read failure."""
     path = Path(home) / OPS_DB_FILENAME
-    if paper_reader is None and not path.exists():
+    if not path.exists():
         return ObligationsView(available=True)
     from krellbot.storage.database import OperationalStore, StoreError
 
     try:
-        store = paper_reader.for_path(path) if paper_reader is not None else OperationalStore(path)
-        rows = store.read_ledger()
+        rows = OperationalStore(path).read_ledger()
     except (StoreError, sqlite3.Error, OSError) as exc:
         code = getattr(exc, "code", None)
         return ObligationsView(available=False, error_code=code if isinstance(code, str) else "store_error")

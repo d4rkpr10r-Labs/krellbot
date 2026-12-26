@@ -13,10 +13,11 @@ A market entry fills at pricing_close * (1 + buy_slip). When the reader
 includes a forming bar and a timeframe is known, pricing prefers that
 forming close (not only the last closed close). A stop fills on a closed
 bar whose low <= stop, at min(stop, open) * (1 - sell_slip), before any
-new signal fill; a still-forming bar may also trigger the stop without
-advancing the closed-bar cursor. For Kraken paper, if a Kraken key is
-stored AND a validate transport was injected, the venue also POSTs
-AddOrder with validate=true; the validate POST never records a fill.
+new signal fill; a bar that had not closed when the read began may also
+trigger the stop without advancing the closed-bar cursor. For Kraken
+paper, if a Kraken key is stored AND a validate transport was injected,
+the venue also POSTs AddOrder with validate=true; the validate POST never
+records a fill.
 
 The candle reader is injected. The CLI uses `--offline-candles <csv>` to
 populate the reader; tests inject a static list.
@@ -25,7 +26,8 @@ populate the reader; tests inject a static list.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
@@ -35,7 +37,7 @@ from krellbot import paths as kb_paths
 from krellbot.data.candles import TF_MS, drop_forming, pricing_close
 from krellbot.data.expanded_spot import Rules as PublicRules
 from krellbot.data.instruments import InstrumentMetadataError
-from krellbot.execution.recurring import Installment
+from krellbot.execution.recurring import TAKE_PROFIT, Installment
 from krellbot.pack.venue_registry import PUBLIC_MARKETS
 from krellbot.venues.base import (
     Balance,
@@ -46,6 +48,7 @@ from krellbot.venues.base import (
     OrderRef,
     PairRules,
     Truth,
+    VenueRejectedError,
 )
 
 STATE_FILENAME_TEMPLATE = "paper-{venue}.json"
@@ -116,6 +119,17 @@ SLIPPAGE_BPS = 5
 
 class InsufficientQuoteCash(ValueError):
     """Typed refusal: quote cash cannot fund execution price plus fees."""
+
+
+@dataclass(frozen=True)
+class UntimedFill(Fill):
+    """A fill whose ``ts_ms`` in the state file is missing or not a JSON integer above 0.
+
+    The paper venue stamps every fill it records with the clock, in whole
+    milliseconds, so such a fill was made at no known time. Its ``ts_ms``
+    reads 0, whatever JSON value the file holds there (null, text, a
+    fraction, true, Infinity, NaN), and the file keeps that value.
+    """
 
 
 def _fee_bps_for(venue: str) -> int:
@@ -239,6 +253,9 @@ class PaperVenue:
         self.venue = venue
         self._rules_provider = rules_provider
         self._reader = candle_reader
+        # One entry's candles, and the clock just before they were read, from
+        # before its caller took the entry lock (``entry_prices``).
+        self._entry_reads: tuple[int, dict[str, list]] | None = None
         self._home = Path(home)
         self._fee_bps = None if venue in PUBLIC_MARKETS else _fee_bps_for(venue)
         self._slip = Decimal(SLIPPAGE_BPS) / Decimal(10_000)
@@ -281,7 +298,62 @@ class PaperVenue:
 
     def snapshot(self) -> Truth:
         self._apply_triggered_stops()
-        return _to_truth(self._state)
+        return _to_truth(self._state, self.venue)
+
+    @contextmanager
+    def entry_prices(self, coid: str, pair: str) -> Iterator[None]:
+        """Read every candle an entry on ``pair`` needs, then price it from those reads alone.
+
+        The caller takes the home's entry lock inside this block, so a pause,
+        stop or freeze never waits on a price provider. Inside it the clock
+        stays where it was just before those reads, for the fill's price and
+        time and for which bars have closed, so a bar that closes while the
+        caller waits for the lock still counts as forming. A failed read
+        raises here, before anything is written. An entry this wallet already
+        holds reads nothing, as ``place_entry_with_stop`` returns it unpriced.
+        """
+        held = [*self._state.get("open_orders", []), *self._state.get("recent_fills", [])]
+        if any(row.get("coid") == coid for row in held):
+            yield
+            return
+        read_ms = self._now_ms()
+        stops = {str(o.get("pair", "")) for o in self._state.get("open_orders", []) if o.get("stop_price") is not None}
+        reads = {name: list(self._reader(self.venue, name) or []) for name in sorted(stops | {pair})}
+        if not reads[pair]:
+            raise ValueError("paper: no candle available to price entry")
+        self._entry_reads = (read_ms, reads)
+        try:
+            yield
+        finally:
+            self._entry_reads = None
+
+    def entry_rule_refused(self, coid: str, qty: Decimal, stop: Decimal, *, pair: str) -> bool:
+        """True when ``place_entry_with_stop`` would refuse this entry under a registry v2 market's own rule.
+
+        ``Rules.entry`` checks the order and also its protective stop: the lot
+        the wallet would protect (on HollaEx, net of the base fee) at the
+        stop's price must meet the market's size, price and notional limits.
+        Asked inside ``entry_prices``, before any intent is committed, it
+        prices from the same reads, clock and rules as the placement, and
+        writes nothing. False for an entry this wallet already holds, which
+        the placement returns unpriced, and for every v1 market, whose checks
+        stay in the placement as they were. Rules that cannot be read raise
+        as they do for the placement.
+        """
+        held = [*self._state.get("open_orders", []), *self._state.get("recent_fills", [])]
+        if any(row.get("coid") == coid for row in held):
+            return False
+        rules = self.rules(pair)
+        if not isinstance(rules, PublicRules):
+            return False
+        last_close = self._last_close_for(pair)
+        if last_close is None:
+            return False  # the placement refuses it with its own error
+        try:
+            rules.entry(qty, last_close, self._slip, stop)
+        except ValueError:
+            return True
+        return False
 
     def place_entry_with_stop(
         self,
@@ -292,8 +364,6 @@ class PaperVenue:
         pair: str,
         order: Installment | None = None,
     ) -> OrderRef:
-        if order is not None and self.venue in PUBLIC_MARKETS:
-            raise ValueError("paper: single-entry spot terms only")
         existing = self.order_by_coid(coid)
         if existing is not None:
             return OrderRef(
@@ -319,6 +389,9 @@ class PaperVenue:
                 )
         self._apply_triggered_stops()
         rules = self.rules(pair)
+        if order is not None and isinstance(rules, PublicRules):
+            # Registry v2 refuses v1.1 plans: no fee lot or campaign stop is modeled here.
+            raise ValueError("paper: registry v2 markets do not model scheduled installments")
         if qty < rules.ordermin:
             raise ValueError("qty below ordermin")
         last_close = self._last_close_for(pair)
@@ -331,13 +404,14 @@ class PaperVenue:
             notional = qty * buy_price
             terms = {"rules_sha256": rules.source_sha256, "managed_qty": protected}
         else:
-            protected = _quantize(qty, rules.lot_decimals)
-            stop_q = _quantize(stop, rules.price_decimals)
+            protected = qty
             # Buy slippage applied to last close.
             buy_price = (last_close * (Decimal(1) + self._slip)).quantize(
                 Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
             )
-            if order and order.clock and order.clock.limit and buy_price > Decimal(order.clock.limit["price"]):
+            # A scheduled limit (``execution.timing``) never buys above its price, before anything is spent.
+            limit = order.clock.limit if order is not None and order.clock is not None else None
+            if limit is not None and buy_price > Decimal(limit["price"]):
                 order.reason = "limit_price_exceeded"
                 raise ValueError("paper: execution price above the buy limit")
             # Validate notional after slippage.
@@ -364,10 +438,10 @@ class PaperVenue:
                 order.reason = "protection_mismatch"
                 raise ValueError("paper: protection mismatch")
             if old:
-                stop_q = max(stop_q, Decimal(str(old[0]["stop_price"])))
+                stop = max(stop, Decimal(str(old[0]["stop_price"])))
                 self._state["open_orders"].remove(old[0])
             order.stop_coid = coid
-            protected = _quantize(qty + order.owned, rules.lot_decimals)
+            protected += order.owned
             if order.ladder is not None:
                 order.ladder.buy(owned=order.owned, qty=qty, price=buy_price)
             order.allocated += order.budget
@@ -378,7 +452,7 @@ class PaperVenue:
         self._state["balances"][quote] = available - notional - fee
         self._state["balances"][base] = self._state["balances"].get(base, Decimal(0)) + (qty - base_fee)
 
-        ts_ms = int((self._clock() if self._clock else _now_seconds()) * 1000)
+        ts_ms = self._now_ms()
         self._state["recent_fills"].append(
             {
                 "id": coid,
@@ -395,6 +469,9 @@ class PaperVenue:
         )
 
         # Rest only the marketable lot. The wallet keeps residual base dust.
+        if not isinstance(rules, PublicRules):
+            protected = _quantize(protected, rules.lot_decimals)
+            stop_q = _quantize(stop, rules.price_decimals)
         self._state["open_orders"].append(
             {
                 "coid": coid,
@@ -409,7 +486,12 @@ class PaperVenue:
         self._advance_pair_cursor(pair, self._latest_bar_ts(pair, active_ms=ts_ms))
         self._persist()
 
-        # Kraken paper shape check: validate=true POST, no fill.
+        # Kraken paper shape check: validate=true POST, no fill. Only a caller
+        # that injects a validate transport makes it, and none in krellbot does.
+        # It stays after the fill, inside a tick's entry lock: sent first, it
+        # would also go out for buys a hold, a freeze or the cash check refuses;
+        # sent after the lock, its failure would surface after the Outbox had
+        # marked the buy sent.
         if self.venue == "kraken" and self._has_stored_key and self._validate_transport is not None:
             self._validate_transport.post(
                 "https://api.kraken.com/0/private/AddOrder",
@@ -440,43 +522,58 @@ class PaperVenue:
         return _quantize(last_close * (Decimal(1) - self._slip), self.rules(pair).price_decimals)
 
     def place_exit(self, coid: str, qty: Decimal, *, pair: str, order: Installment | None = None) -> OrderRef:
-        if order is not None and self.venue in PUBLIC_MARKETS:
-            raise ValueError("paper: single-entry spot terms only")
         rules = self.rules(pair)
-        last_close = self._last_close_for(pair)
-        if last_close is None:
-            raise ValueError("paper: no candle available to price exit")
         if isinstance(rules, PublicRules):
+            if order is not None:
+                # Registry v2 refuses v1.1 plans: no profit sale or remainder stop is modeled on its lot and ticks.
+                raise ValueError("paper: registry v2 markets do not model take-profit ladders")
+            # Registry v2 prices the sale from the unrounded close by the venue's own
+            # increments and fee (ADR 1009), never by ``modeled_exit_price``'s decimal places.
+            last_close = self._last_close_for(pair)
+            if last_close is None:
+                raise ValueError("paper: no candle available to price exit")
             sell_price, fee = rules.sale(qty, last_close * (Decimal(1) - self._slip), self.owned_qty(pair))
-            proceeds = qty * sell_price
         else:
-            sell_price = _quantize(last_close * (Decimal(1) - self._slip), rules.price_decimals)
-            proceeds = qty * sell_price
-            fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
-                Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
-            )
+            sell_price = self.modeled_exit_price(pair)
+            if sell_price is None:
+                raise ValueError("paper: no candle available to price exit")
         remainder = None
-        if order is not None and order.ladder is not None and order.ladder.sell:
-            if (coid, pair, qty) != (order.coid, order.pair, order.ladder.sell) or sell_price < order.ladder.minimum:
-                order.reason = "profit_price_not_met"
-                raise ValueError("paper: profit target not reached at execution")
+        if order is not None and order.ladder is not None:
+            # Only the sale the ladder decided, and never a sale of no units.
+            # The price is read again here, from new candles on an online
+            # run, so it can be below the target the tick saw. Each refusal
+            # comes before anything in the wallet changes, and is typed: the
+            # tick journals its code and settles the sale as never executed.
+            if (
+                not qty > 0
+                or (coid, pair, qty) != (order.coid, order.pair, order.ladder.sell)
+                or sell_price < order.ladder.minimum
+            ):
+                order.refuse_sale("profit_price_not_met")
+                raise VenueRejectedError("paper", "profit_price_not_met")
             old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
             if (
                 not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old])
                 or qty > order.owned
             ):
-                order.reason = "protection_mismatch"
-                raise ValueError("paper: scaled sale has no matching protection")
+                order.refuse_sale("protection_mismatch")
+                raise VenueRejectedError("paper", "protection_mismatch")
             if qty < order.owned:
                 remainder = {**old[0], "qty": order.owned - qty}
-                if order.ladder.trailing_price is not None:
+                if order.ladder.stop is not None:
+                    # The higher of the resting stop and this bar's: the signal's own, or the trail.
                     remainder["stop_price"] = max(
                         Decimal(str(remainder["stop_price"])),
-                        _quantize(order.ladder.trailing_price, rules.price_decimals),
+                        _quantize(order.ladder.stop, rules.price_decimals),
                     )
             order.ladder.complete()
-            order.reason = "take_profit"
-            self._state["installments"][order.arm_id] = order.finish(None)
+            order.reason = TAKE_PROFIT
+            self._state.setdefault("installments", {})[order.arm_id] = order.finish(None)
+        proceeds = qty * sell_price
+        if not isinstance(rules, PublicRules):
+            fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
+                Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
+            )
         base, quote = _base_quote(pair)
         self._state["balances"][base] = self._state["balances"].get(base, Decimal(0)) - qty
         self._state["balances"][quote] = self._state["balances"].get(quote, Decimal(0)) + proceeds - fee
@@ -636,7 +733,7 @@ class PaperVenue:
         self._state["balances"][quote] = self._state["balances"].get(quote, Decimal(0)) + proceeds - fee
         trigger = self.resting_stop(pair)  # the stop that fired, kept with its fill before it is dropped
 
-        ts_ms = int((self._clock() if self._clock else _now_seconds()) * 1000)
+        ts_ms = self._now_ms()
         self._state["recent_fills"].append(
             {
                 "id": coid,
@@ -677,6 +774,13 @@ class PaperVenue:
         ``coid`` matches is an executed entry or exit; a stop fill whose
         ``order_coid`` matches is an executed stop; a resting order with the
         coid is open; nothing at all is a proven absence.
+
+        A registry v2 buy counts the lot its fill records as protected
+        (``managed_qty``), never its gross quantity: the base fee and any dust
+        stay in the wallet, outside the order's owner (ADR 1009). Its sells,
+        and every fill of the other venues, count their quantity. A registry
+        v2 buy whose record holds no lot is ``unknown``: the settle leaves it
+        for reconcile rather than count the gross.
         """
         self._apply_triggered_stops()
         direct = [f for f in self._state.get("recent_fills", []) if f.get("coid") == coid and f.get("pair") == pair]
@@ -685,7 +789,15 @@ class PaperVenue:
         ]
         fills = direct or stop_fills
         if fills:
-            qty = sum((Decimal(str(f.get("qty", "0"))) for f in fills), Decimal(0))
+            counted = [
+                _recorded_lot(f)
+                if self.venue in PUBLIC_MARKETS and f.get("side") == "buy"
+                else Decimal(str(f.get("qty", "0")))
+                for f in fills
+            ]
+            if None in counted:
+                return OrderOutcome(status="unknown")
+            qty = sum(counted, Decimal(0))
             ids = tuple(str(f.get("id", "")) for f in fills)
             return OrderOutcome(status="filled", filled_qty=qty, fill_ids=ids, authoritative=True)
         if any(o.get("coid") == coid and o.get("pair") == pair for o in self._state.get("open_orders", [])):
@@ -701,7 +813,16 @@ class PaperVenue:
 
     # ---- internals ---------------------------------------------------------
 
+    def _candles(self, pair: str) -> list:
+        """``pair``'s candles: those read for the entry being placed, else a fresh read."""
+        if self._entry_reads is not None and pair in self._entry_reads[1]:
+            return self._entry_reads[1][pair]
+        return self._reader(self.venue, pair) or []
+
     def _now_ms(self) -> int:
+        """The clock, or while an entry is priced from its earlier reads (``entry_prices``), the clock before them."""
+        if self._entry_reads is not None:
+            return self._entry_reads[0]
         return int((self._clock() if self._clock else _now_seconds()) * 1000)
 
     def _timeframe(self, pair: str) -> str | None:
@@ -711,31 +832,33 @@ class PaperVenue:
         return tf if tf in TF_MS else None
 
     def _stop_observation(self, pair: str, *, active_ms: int | None = None) -> tuple[list, list]:
-        """Separate cursor-safe closes from lows seen during this request."""
-        requested = self._now_ms() if self._timeframe_for_pair is not None else None
-        candles = sorted(self._reader(self.venue, pair) or [], key=lambda candle: int(candle.ts_ms))
+        """``pair``'s candles a stop may mark checked, and those whose lows it may only act on.
+
+        When the timeframe is known, a candle counts as checked only if it had
+        closed at the earlier of the clock readings around the read and, for
+        a stop that became active at ``active_ms``, by then: a close during
+        the read, or after activation, keeps that candle's final low for a
+        later check. The rest that had begun by the end of the read are
+        provisional, oldest first. Candles that had not begun are left out.
+        """
+        started = self._now_ms() if self._timeframe_for_pair is not None else None
+        candles = sorted(self._candles(pair), key=lambda candle: int(candle.ts_ms))
         tf = self._timeframe(pair)
-        if tf is None or requested is None:
+        if tf is None or started is None:
             return candles, []
-        received = self._now_ms()
-        cutoff = min(requested, received)
-        # A stop can become active just before a close even if the first
-        # request to seed its cursor does not start until after that close.
-        if active_ms is not None:
-            cutoff = min(cutoff, active_ms)
-        # The request can span a close or even return the next forming bar.
-        # Both lows are actionable, but neither exhausts the right to check
-        # the final low on the next observation. Never inspect future bars.
-        provisional = [c for c in candles if c.ts_ms <= received and cutoff < c.ts_ms + TF_MS[tf]]
+        ended = self._now_ms()
+        cutoff = min(started, ended) if active_ms is None else min(started, ended, active_ms)
+        provisional = [c for c in candles if int(c.ts_ms) <= ended and cutoff < int(c.ts_ms) + TF_MS[tf]]
         return drop_forming(candles, tf, cutoff), provisional
 
     def _latest_bar_ts(self, pair: str, *, active_ms: int | None = None) -> int:
         """Latest closed bar timestamp when timeframe is known; else max ts.
 
         Entry placement advances the stop cursor to this value so a still-
-        forming bar remains eligible for an intrabar stop check.
+        forming bar remains eligible for an intrabar stop check, as does a
+        bar that closes after the stop became active (``active_ms``).
         """
-        closed, _ = self._stop_observation(pair, active_ms=active_ms)
+        closed, _provisional = self._stop_observation(pair, active_ms=active_ms)
         return max((int(candle.ts_ms) for candle in closed), default=-1)
 
     def _advance_pair_cursor(self, pair: str, ts: int) -> None:
@@ -747,11 +870,15 @@ class PaperVenue:
     def _apply_triggered_stops(self) -> None:
         """Fill a resting stop when a newer closed bar's low touches it.
 
-        The entry bar is marked applied when the entry is placed, so the stop
-        just attached cannot fire on that same bar. A later closed bar fires
+        Placing an entry or repairing a stop marks applied only the bars that
+        had closed before it took effect. The bar in progress at that moment
+        is checked once it closes, on its whole range, so a low from before
+        the entry or repair can still fire the stop. A later closed bar fires
         at min(stop, open) * (1 - sell slippage), before any new signal fill.
-        When timeframe is known, a still-forming bar may also trigger the
-        stop without advancing the closed-bar cursor.
+        When timeframe is known, a provisional bar (``_stop_observation``:
+        one still forming, or closed or begun during the read) may also
+        trigger the stop, oldest first, without advancing the closed-bar
+        cursor, so a later read still checks its final low.
         """
         pairs = {str(o.get("pair", "")) for o in self._state.get("open_orders", []) if o.get("stop_price") is not None}
         if not pairs:
@@ -777,17 +904,17 @@ class PaperVenue:
             if self.resting_stop(pair) is None:
                 continue
             for candle in provisional:
-                if int(candle.ts_ms) > last_applied:
-                    stop = self.resting_stop(pair)
-                    if stop is not None and Decimal(str(candle.low)) <= stop:
-                        qty, order_coid = self._resting_stop_order(pair)
-                        fill = min(stop, Decimal(str(candle.open))) * (Decimal(1) - self._slip)
-                        fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
-                        self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
-                        # record_stop_fill persisted the whole wallet, including
-                        # earlier cursor changes. This bar stays provisional.
-                        changed = False
-                        break
+                if int(candle.ts_ms) <= last_applied:
+                    continue
+                stop = self.resting_stop(pair)
+                if stop is not None and Decimal(str(candle.low)) <= stop:
+                    qty, order_coid = self._resting_stop_order(pair)
+                    fill = min(stop, Decimal(str(candle.open))) * (Decimal(1) - self._slip)
+                    fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
+                    self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
+                    # That saved the whole wallet, earlier cursor moves included.
+                    changed = False
+                    break
         if changed:
             self._persist()
 
@@ -823,7 +950,7 @@ class PaperVenue:
         return Decimal(0), None
 
     def _last_close_for(self, pair: str) -> Decimal | None:
-        candles = self._reader(self.venue, pair) or []
+        candles = self._candles(pair)
         if not candles:
             return None
         tf = self._timeframe(pair)
@@ -860,7 +987,7 @@ class PaperVenue:
 
     def _persist(self) -> None:
         path = _state_path(self._home, self.venue)
-        kb_paths.ensure_directory(path.parent)
+        path.parent.mkdir(parents=True, exist_ok=True)
         body = json.dumps(self._state, sort_keys=True, default=_decimal_default)
         kb_paths.atomic_write(path, body.encode("utf-8"))
         self._cursor_migration_pending = False
@@ -910,7 +1037,32 @@ class _PublicFill(Fill):
     cash_delta: Decimal
 
 
-def _to_truth(state: dict) -> Truth:
+@dataclass(frozen=True, kw_only=True)
+class _UntimedPublicFill(_PublicFill, UntimedFill):
+    """A registry v2 fill with an unusable ``ts_ms``: read as untimed, with the same exact cash fields."""
+
+
+def _recorded_lot(fill: dict) -> Decimal | None:
+    """The protected lot a registry v2 buy's fill records (ADR 1009); None when it records none.
+
+    A lot is positive, finite and no more than the quantity bought. No reader
+    puts the gross quantity in its place: that would give the strategy the fee
+    and any dust.
+    """
+    try:
+        lot, bought = Decimal(str(fill["managed_qty"])), Decimal(str(fill["qty"]))
+    except (KeyError, ArithmeticError, ValueError):
+        return None
+    return lot if lot.is_finite() and bought.is_finite() and Decimal(0) < lot <= bought else None
+
+
+def _to_truth(state: dict, venue: str | None = None) -> Truth:
+    """The wallet ``state`` as a ``Truth``, its fills read by the rules of ``venue``.
+
+    ``PaperVenue`` passes the venue it serves, which ``order_outcome`` also
+    reads by, so a file naming another venue cannot change how either reads
+    a fill. A reader without a wallet goes by the venue the file names.
+    """
     balances = [
         Balance(asset=str(k), free=Decimal(str(v))) for k, v in state.get("balances", {}).items() if Decimal(str(v)) > 0
     ]
@@ -928,16 +1080,20 @@ def _to_truth(state: dict) -> Truth:
         )
     fills: list[Fill] = []
     for f in state.get("recent_fills", []):
+        made = f.get("ts_ms", 0)
+        timed = type(made) is int and made > 0
         extra = {}
-        if state.get("venue") in PUBLIC_MARKETS:
+        fill_type = Fill if timed else UntimedFill
+        if (state.get("venue") if venue is None else venue) in PUBLIC_MARKETS:
             quantity, price, fee = (Decimal(str(f[k])) for k in ("qty", "price", "fee"))
             quote_fee = fee if f["fee_asset"] == _base_quote(f["pair"])[1] else Decimal(0)
             gross = quantity * price
             extra = {
-                "managed_qty": Decimal(str(f.get("managed_qty", quantity))),
+                # A buy with no lot on record claims none, never its gross: order_outcome holds it unknown.
+                "managed_qty": Decimal(str(f.get("managed_qty", 0 if f["side"] == "buy" else quantity))),
                 "cash_delta": (gross if f["side"] == "sell" else -gross) - quote_fee,
             }
-        fill_type = _PublicFill if extra else Fill
+            fill_type = _PublicFill if timed else _UntimedPublicFill
         fills.append(
             fill_type(
                 **extra,
@@ -947,7 +1103,7 @@ def _to_truth(state: dict) -> Truth:
                 side=str(f.get("side", "")),
                 qty=Decimal(str(f.get("qty", "0"))),
                 price=Decimal(str(f.get("price", "0"))),
-                ts_ms=int(f.get("ts_ms", 0)),
+                ts_ms=made if timed else 0,
                 order_coid=(str(f["order_coid"]) if f.get("order_coid") else None),
             )
         )

@@ -22,7 +22,29 @@
 .kbot-replay-compare select { display: block; width: 100%; min-width: 0; }
 .kbot-replay-compare :is(section, label) { min-width: 0; }
 .kbot-replay-compare section:target { border-color: var(--focus-ring); }
+.kbot-replay-compare summary { cursor: pointer; }
+/* Spoken when a comparison loads; the bar heading shows the same words. */
+.kbot-replay-compare__said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (max-width: 640px) {
+  .kbot-replay-compare summary {
+    padding-block: var(--space-2);
+    min-height: var(--control-height);
+  }
+  /* The evidence links are whole 44px targets, as the run-health links are. */
+  .kbot-replay-compare nav a[href] {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
 
+/* Decision markers: one column per bar, scrolled inside the panel, never widening it. */
 .kbot-decision-track {
   position: relative;
   display: grid;
@@ -31,48 +53,124 @@
   gap: var(--space-2);
   overflow-x: auto;
   max-width: 100%;
-  padding-block: var(--space-2);
+  margin: 0;
+  padding: 0 0 var(--space-2);
+  list-style: none;
 }
-.kbot-decision-track > div {
-  padding: var(--space-2);
+.kbot-decision-track > li {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  padding-top: var(--space-2);
   border-top: 2px solid var(--line);
 }
-.kbot-decision-track [aria-current] { border-color: var(--accent); }
-.kbot-decision-track time { color: var(--muted); }
+.kbot-decision-track > li[aria-current] { border-top-color: var(--accent); }
+.kbot-decision-track__time { color: var(--muted); }
+.kbot-decision-track ul {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .kbot-decision-track button {
   display: block;
-  text-align: start;
-  min-height: var(--control-height);
   width: 100%;
-  margin-block: var(--space-1);
+  min-height: var(--control-height);
   padding: var(--space-2);
+  text-align: start;
   white-space: normal;
   font-size: var(--font-size-sm);
-  border-left: 2px solid var(--line);
 }
-.kbot-decision-track [data-kind="fill"] { border-color: var(--seafoam); }
-.kbot-decision-track [data-kind="refusal"] { border-color: var(--caution-text); }
+/* A refusal is a caution callout: a coloured rule on the left, never a success colour. */
+.kbot-decision-track button[data-kind="refusal"] { border-left: 2px solid var(--caution-text); }
 
+/* Rerun the other rule: the toggle, then both rules side by side, stacked when narrow. */
+.kbot-stop-rerun {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-3);
+}
+.kbot-stop-rerun > :not(button) { justify-self: stretch; }
+.kbot-stop-rules { display: grid; gap: var(--space-3); min-width: 0; }
+.kbot-stop-rules h6 { margin: 0; font-size: var(--font-size-md); }
 .kbot-stop-pair {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
   gap: var(--space-3);
-  margin-top: var(--space-3);
   font-variant-numeric: tabular-nums;
 }
 .kbot-stop-pair section { display: grid; align-content: start; gap: var(--space-2); }
 
+/* Three modes: one lane per mode on the page's bar times, and one shared cursor, the selected bar. */
 .kbot-sync { display: grid; gap: var(--space-2); }
-.kbot-sync > div {
-  display: grid;
-  grid-template-columns: 5.5rem minmax(0, 1fr);
-  align-items: center;
-  gap: var(--space-1);
+.kbot-sync__lane { display: grid; gap: var(--space-1); min-width: 0; }
+.kbot-sync__lane p { font-variant-numeric: tabular-nums; }
+/* Marks keep their size at every width; only the spacing between bars follows the lane's width.
+   The margin holds the first and last bar's marks, so they never widen the panel. */
+.kbot-sync__track {
+  display: block;
+  width: calc(100% - 2 * var(--space-3));
+  height: var(--control-height);
+  margin-inline: var(--space-3);
+  overflow: visible;
+  cursor: pointer;
 }
-.kbot-sync > div p { grid-column: 2; font-variant-numeric: tabular-nums; }
-.kbot-sync svg { width: 100%; cursor: crosshair; }
-.kbot-sync input { display: block; width: 100%; accent-color: var(--accent); }
+.kbot-sync__cursor { display: grid; gap: var(--space-1); }
+/* The slider is the lanes' control: a whole 44px target at every width. */
+.kbot-sync__cursor input {
+  display: block;
+  width: 100%;
+  height: var(--control-height);
+  margin: 0;
+  accent-color: var(--accent);
+}
 
-.kbot-refusal-inspector li { padding-block: var(--space-2); }
-.kbot-refusal-inspector select { max-width: 100%; }
-.kbot-refusal-inspector label { flex: 1 1 10rem; }
+/* Blocked entries and exits: filters that wrap to one column when narrow, then one caution callout per block. */
+.kbot-refusals__body { display: grid; gap: var(--space-3); min-width: 0; margin-top: var(--space-3); }
+.kbot-refusals fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.kbot-refusals legend { padding: 0; margin-bottom: var(--space-2); font-weight: var(--font-weight-label); }
+.kbot-refusals__filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: var(--space-3);
+}
+.kbot-refusals__list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kbot-refusals__list > li {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  min-width: 0;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--caution-text);
+}
+.kbot-refusals__list > li > p { justify-self: stretch; }
+.kbot-refusals__meta { color: var(--muted); font-variant-numeric: tabular-nums; }
+/* A journal that could not be read wholly is a caution, like a block, never a success colour. */
+.kbot-refusals__damage { padding-left: var(--space-3); border-left: 2px solid var(--caution-text); }
+
+/* Scheduled buys: one bar per item under a neutral rule; only a blocked buy is a caution callout. */
+.kbot-schedule__list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kbot-schedule__list > li {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--line);
+}
+.kbot-schedule__list > li[data-outcome="blocked"] { border-left-color: var(--caution-text); }

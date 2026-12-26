@@ -1,44 +1,21 @@
-# 0721 • Paper observations across a candle boundary
+# 0721 — Paper reads that span a candle close
 
 ## Context
 
-A public read can start before a candle closes and finish afterward.
-OKX can explicitly report that a row is still forming. Its price remains
-useful for paper pricing, but the scheduler must not infer a confirmed
-close from elapsed time.
+A scheduled paper check reads each market's public candles, the forming one included, for prices. A read can start before a candle closes and end after it, and the close it returns can still change until the exchange settles it. The check took closure from the clock after the read, so a strategy could buy on that provisional close. The wallet's stop cursor could also pass a candle whose final low it never saw, and a stop sale on a forming candle was saved twice.
 
 ## Options
 
-Using only the completion time can promote an unconfirmed price. Using
-only the request time can accept a stale signal. Automatically fetching
-again would hide an uncertain read and consume another request.
+Refusing a read that spans a close would also refuse Close position and stop-cancel settling, which use the same reader. It would leave the venue's other strategies unchecked for that tick, and report an exchange error that did not happen. Reading again would hide the uncertainty and send another request. Cutting at the clock reading taken before the read is what the closed-only feeds already do at request start.
 
 ## Decision
 
-Bracket the public price read, including response consumption and pack
-interval lookup. Refuse a signal if the interval cannot be established,
-the clock went backward, or the observation crossed a UTC interval, an
-actual candle close or the expiry of a recent closed candle. Record a
-pair-specific fetch failure through the existing journal path. A fresh
-read begun exactly at close can qualify if the provider checks pass.
-Identify four-argument closed-only readers by signature before calling
-them. When the scheduler substitutes a public transport, inspect the
-reader behind that wrapper. Keep the public transport for both kinds of
-reader. A transport error must not turn into a second, unfiltered read.
+A strategy decides only on candles closed at the earlier of the clock readings just before and just after its read. The check prints one plain line for a candle that closed during the read. A check decides only the newest closed candle, so the next check decides that candle unless a newer one has closed by then. A public read whose pack interval cannot be read is refused. Whether a fetch can return forming candles is read from its signature before the first call, so an error inside a read is never retried as a closed-only read. A stop can fill on any low from a candle that had not closed when the read began, oldest first, and that sale is saved once. The stop cursor passes only candles closed at that earlier reading and, for a stop just placed or repaired, by the time it became active.
 
-For protective stops, dropping the entire observation could hide a low
-that already touched a stop. Recheck the resting stop after processing
-closed bars, even if those are the only bars returned. If it remains
-active, check provisional lows in chronological order, excluding bars
-that have not yet opened. Advance each pair's persisted stop cursor
-only through bars closed at both ends of the read,
-and cap the initial cursor by the stop activation time for both entries
-and repairs. A later observation can still supply a lower final low.
+## Consequences
 
-## Consequences and reversal
+A candle that closes during a read is decided one check later, on its final close, if that check runs before the next close. A later check decides the newer candle and the skipped one is never decided, as if the check that skipped it had run just before the close; before this change that check acted on the provisional close. A check can decide the candle before it up to one read's duration after a newer close. Nothing is refused, so stops, exits and Close position go on. A stop that filled is gone, so only a new stop from a later entry can fill on the same candle, under its own fill id. Wallet files keep their format.
 
-An ambiguous tick waits for another check. No indicator sees a provisional
-close from that request. Existing price selection, offline CSV semantics,
-closed-only readers and live dispatch stay separate. No historical ledger
-or model identifier changes. Replace the boundary check only with
-equivalent confirmation and observation-time evidence from each feed.
+## Reversal
+
+Take closure from the clock after the read again in `cli._closed_signal_reader` and `PaperVenue._stop_observation`.

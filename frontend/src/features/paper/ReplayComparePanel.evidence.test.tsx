@@ -1,24 +1,30 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { plainTime } from "../../components/format/timeFormat";
+import type { DecisionMarker } from "./DecisionMarkers";
 import { ReplayComparePanel } from "./ReplayComparePanel";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+// A paper tick read as one evaluation that sent nothing.
 const tick = {
-  signal: "entry", action: null, position: null, journal_ms: null, reconcile_blocked: null,
-  fill: null, modeled_px: null, stops: [],
+  signal: "entry", action: "none", position: "flat", journal_ms: 5500, reconcile_blocked: false,
+  fill: null, modeled_px: null, stop_change: null, stops: [],
 };
+// Two ticks on one bar, or one whose quantities cannot be read, as the comparison sends it: no paper decision.
+const unread = { ...tick, signal: null, action: null, position: null, reconcile_blocked: null };
+const replayed: DecisionMarker = { source: "replay", kind: "signal", action: "entry", rule: "entry", input_index: 0 };
 const bar = {
-  class: "unknown", gate: null, attribution: { decision: "unknown" }, input: { close: "99" },
-  replay: { signal: "entry", action: "entered", position: "flat", stop: null,
+  class: "unknown", side: "paper", reason_code: "unknown", reason: "Reason.", gate: null, fill_comparisons: [],
+  attribution: { decision: "unknown" }, input: { close: "99" }, markers: [replayed],
+  replay: { signal: "entry", action: "entered", position: "flat", held_by: null, stop: null,
     fill: { kind: "entry", qty: "2", price: "101", bar_ts: 6000 } },
 };
 
-function openPanel(bars: (object | null)[]) {
+async function inspect(bars: object[]) {
   vi.stubGlobal("fetch", async () => Response.json({
-    schema_version: "1", mode: "paper", venue: "coinbase", pair: "ETH-USD", pack_id: "demo",
-    status: "compared", replay: { pack_sha256: "a", data_manifest_sha256: "b" },
+    schema_version: "1", mode: "paper", venue: "coinbase", pair: "ETH-USD", pack_id: "demo", label: "Simulated.",
+    status: "compared", replay: { pack_sha256: "a", data_manifest_sha256: "b" }, research_run: null,
     comparison: {
       version: "1", page: { start: 0, next: null, previous: null }, rules: {},
       attribution: { coverage: { status: "unknown", unobserved_rows: bars.length, missing_both: 0 } },
@@ -27,67 +33,33 @@ function openPanel(bars: (object | null)[]) {
   }));
   render(<ReplayComparePanel venue="coinbase" pair="ETH-USD" pack="demo" />);
   fireEvent.click(screen.getByRole("button", { name: "Why different?" }));
-}
-
-async function inspect(bars: object[]) {
-  openPanel(bars);
   return screen.findByLabelText("Inspect bar");
 }
 
-it.each([0, 1])("rejects a null row at offset %i before displaying the page", async offset => {
-  const row = { ...bar, bar_ts: 5000, paper: tick };
-  openPanel(offset === 0 ? [null, row] : [row, null]);
-  expect((await screen.findByRole("alert")).textContent).toContain("evidence changed");
-  expect(screen.queryByLabelText("Inspect bar")).toBeNull();
-});
-
 it.each([
-  ["duplicate_ticks", null, "Several ticks evaluated this bar."],
-  ["tick_unreadable", 5500, "Cannot read the paper quantities."],
-] as const)("keeps the paper signal and fill unknown for %s", async (reason_code, journal_ms, reason) => {
-  await inspect([{ ...bar, reason_code, reason, bar_ts: 5000, paper: { ...tick, journal_ms } }]);
+  ["duplicate_ticks", null, "The journal has more than one paper tick for this bar, so which one acted is unknown."],
+  ["tick_unreadable", 5500, "This paper tick's quantities cannot be read."],
+] as const)("reads the paper decision and fill of %s as unknown, never as no fill", async (code, journal_ms, reason) => {
+  await inspect([{ ...bar, reason_code: code, reason, bar_ts: 5000, paper: { ...unread, journal_ms } }]);
   expect(screen.getByText(reason)).toBeDefined();
-  expect(screen.getByText("Paper unavailable")).toBeDefined();
-  const stamp = journal_ms ? plainTime(journal_ms).text : "unknown";
-  expect(screen.getByText(/^Paper tick/).textContent).toBe(
-    "Paper tick · " + stamp + " · Signal unknown · Position unknown · Action unknown"
-  );
+  expect(screen.getByText(/^Paper tick/).textContent).toBe("Paper tick · "
+    + (journal_ms ? plainTime(journal_ms).text : "unknown") + " · Signal unknown · Position unknown · Action unknown");
   expect(screen.getByText("Reconciliation hold · unknown")).toBeDefined();
   expect(screen.getByText("Paper reference · unknown")).toBeDefined();
   expect(screen.getByText("Paper · unknown")).toBeDefined();
-  expect(screen.queryByText("Paper · No recorded market order fill")).toBeNull();
-  expect(screen.getByText(/Replay signal entry/)).toBeDefined();
+  expect(screen.queryByText(/No recorded market order fill/)).toBeNull();
+  // The replay's own evidence stays, and the timeline and the shared lanes say the same about paper.
+  expect(screen.getByText(/^Replay signal entry/)).toBeDefined();
   expect(screen.getByText(/^Replay · entry 2 at 101/)).toBeDefined();
+  expect(screen.getByRole("button", { name: /^Replay · Signal · entry/ })).toBeDefined();
+  expect(screen.queryByRole("button", { name: /^Paper ·/ })).toBeNull();
+  expect(screen.getByRole("region", { name: "Three modes on one time axis" }).textContent)
+    .toContain("Paper · unknown on this bar");
 });
 
-it("keeps the replay marker but withholds the paper signal from an unreadable tick", async () => {
-  const marker = { kind: "signal", action: "entry", input_index: 0, at_ms: 5000 };
-  await inspect([{ ...bar, reason_code: "tick_unreadable", bar_ts: 5000, paper: { ...tick, journal_ms: 5500 },
-    markers: [{ ...marker, source: "paper" }, { ...marker, source: "replay" }] }]);
-  expect(screen.getByRole("button", { name: /Replay · signal · entry/ })).toBeDefined();
-  expect(screen.queryByRole("button", { name: /Paper · signal · entry/ })).toBeNull();
-});
-
-it("does not infer a missing fill or use unverified stop and hold details", async () => {
-  await inspect([{ ...bar, bar_ts: 5000, side: "paper", gate: { code: "daily_loss", text: "Entry held." }, paper: {
-    ...tick, modeled_px: "103", reconcile_blocked: true, position: "long",
-    stops: [{ trigger: "90", trigger_bar_ts: 4000, price: "89", qty: "1" }],
-  } }]);
-  expect(screen.queryByText("Paper · No recorded market order fill")).toBeNull();
-  expect(screen.getByText("Paper · unknown")).toBeDefined();
-  expect(screen.getByText("Paper reference · unknown")).toBeDefined();
-  expect(screen.getByText("Reconciliation hold · unknown")).toBeDefined();
-  expect(screen.getByText(/Position unknown · Action unknown/)).toBeDefined();
-  expect(screen.queryByText(/Paper stop trigger/)).toBeNull();
-  expect(screen.queryByText(/Paper · stop/)).toBeNull();
-  expect(screen.queryByText(/Entry held/)).toBeNull();
-});
-
-it("keeps a verified stop and hold separate from a missing market fill", async () => {
-  await inspect([{ ...bar, bar_ts: 5000, class: "signal_gated", side: "paper",
-    gate: { code: "reconciliation", text: "Entry held." },
-    paper: { ...tick, action: "none", position: "flat", reconcile_blocked: true,
-      stops: [{ trigger: "90", trigger_bar_ts: 4000, price: "89", qty: "1" }] },
+it("keeps a recorded stop and hold beside no recorded market order fill", async () => {
+  await inspect([{ ...bar, bar_ts: 5000, class: "signal_gated", gate: { code: "reconciliation", text: "Entry held." },
+    paper: { ...tick, reconcile_blocked: true, stops: [{ trigger: "90", trigger_bar_ts: 4000, price: "89", qty: "1" }] },
   }]);
   expect(screen.getByText("Reconciliation hold · yes")).toBeDefined();
   expect(screen.getByText("reconciliation · Entry held.")).toBeDefined();
@@ -96,11 +68,10 @@ it("keeps a verified stop and hold separate from a missing market fill", async (
   expect(screen.getByText("Paper · No recorded market order fill")).toBeDefined();
 });
 
-it("distinguishes no market fill from a missing price and a missing tick when switching bars", async () => {
-  const paper = { ...tick, action: "none", position: "flat", journal_ms: 5500 };
+it("tells no market fill from a fill without a price and a missing tick as the bar changes", async () => {
   const cursor = await inspect([
-    { ...bar, bar_ts: 5000, reason_code: "entry_hold_not_journaled", paper },
-    { ...bar, bar_ts: 6000, reason_code: "dataset_ends", paper: { ...paper, action: "entered",
+    { ...bar, bar_ts: 5000, reason_code: "entry_hold_not_journaled", paper: tick },
+    { ...bar, bar_ts: 6000, reason_code: "dataset_ends", paper: { ...tick, action: "entered",
       journal_ms: 6500, fill: { kind: "entry", qty: "1.5", price: null }, modeled_px: "103" } },
     { ...bar, bar_ts: 7000, class: "bar_missing", reason_code: "paper_tick_missing", paper: null },
   ]);

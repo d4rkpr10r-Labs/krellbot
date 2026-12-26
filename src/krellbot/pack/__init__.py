@@ -61,7 +61,8 @@ def discover(home) -> list[tuple[Path, str, dict]]:
     <home>/packs/community/.
 
     `home` is the krellbot root (`paths.home()`), not the OS user home.
-    Skips files that fail IO or JSON parsing. Skips non-dict roots. Does not
+    Skips files that fail IO or JSON parsing, non-dict roots, unknown formats
+    and joint packs, which only the isolated paper replay reads. Does not
     validate DSL packs here - that is the lint command's job. Whether a pack
     is "community" is determined by its parent directory; callers check
     `krellbot.catalog.is_community(path, home)` to decide what to print.
@@ -81,7 +82,7 @@ def discover(home) -> list[tuple[Path, str, dict]]:
             kind = pack_format(data)
             if kind == "spot":
                 kind = "dsl"
-            elif kind == "unknown":
+            elif kind in ("unknown", "joint"):
                 continue
             out.append((path, kind, data))
     return out

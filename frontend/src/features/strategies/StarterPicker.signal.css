@@ -88,6 +88,18 @@
   list-style: none;
 }
 
+/* A consumer card is its list row: the starter (name, description and Use),
+   then its example run link and, when open, the example. One surface. */
+.kbot-starter-picker--consumer .kbot-starter-picker__row {
+  display: grid;
+  row-gap: 4px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line, #22465d);
+  border-radius: var(--radius-panel, 12px);
+  background: color-mix(in srgb, var(--surface, #14222e) 55%, var(--panel, #18354a));
+}
+
 .kbot-starter-picker--consumer .kbot-starter-picker__item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -97,10 +109,7 @@
   column-gap: 14px;
   row-gap: 4px;
   align-items: center;
-  padding: 14px 16px;
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-panel, 12px);
-  background: color-mix(in srgb, var(--surface, #14222e) 55%, var(--panel, #18354a));
+  min-width: 0;
 }
 
 .kbot-starter-picker--consumer .kbot-starter-picker__item-label {
