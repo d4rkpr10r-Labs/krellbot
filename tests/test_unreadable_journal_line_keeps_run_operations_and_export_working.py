@@ -39,22 +39,23 @@ def _deployment(name: str, ts: int) -> bytes:
 def test_one_bad_line_leaves_run_operations_and_fills_export_working(home: Path) -> None:
     _engine_run(home)
     path = home / "journal" / "incident.jsonl"
+    latest = max(NOW, (supervise.last_tick_ts(home, VENUE) or 0) + 1)
     tick = _line(
         {
             "kind": "tick",
             "venue": VENUE,
             "pack": "still-readable",
-            "ts": NOW,
+            "ts": latest,
             "detail": {"pair": "ETH-USD", "mode": "paper"},
         }
     )
-    wake = _line({"kind": "supervision", "venue": VENUE, "ts": NOW, "detail": {"event": "wake_gap", "gap_s": 75}})
+    wake = _line({"kind": "supervision", "venue": VENUE, "ts": latest, "detail": {"event": "wake_gap", "gap_s": 75}})
     before = _deployment("before-gap", NOW - 1)
     after = _deployment("after-gap", NOW)
     path.write_bytes(before + DAMAGED + after + tick + wake)
     snapshot = path.read_bytes()
 
-    assert supervise.last_tick_ts(home, VENUE) == NOW
+    assert supervise.last_tick_ts(home, VENUE) == latest
     assert supervise.latest_wake_gap(home, VENUE) == 75
 
     app = _build_app(home)
