@@ -74,7 +74,7 @@ from pathlib import Path
 
 from krellbot import release_policy
 from krellbot.application.distribution_venues import QUALIFIED_LIVE_VENUES
-from krellbot.config import home_file_lock
+from krellbot.config import Config, home_file_lock
 from krellbot.paths import atomic_write
 
 SCHEMA_VERSION = "1"
@@ -809,8 +809,10 @@ def engage_restore_fence(home: Path, *, now: int) -> KillState:
     is written (:func:`restore_fence_path`), the restore hold of each venue
     with a live arm (:func:`_record_restore_holds`), the live grant the
     archive carried is removed (a grant from the saved home never counts),
-    and the record is removed. ``OSError`` propagates with the kill switch
-    engaged. While the record stands, :func:`release_kill` finishes the
+    and the record is removed. If the config may hide a quarantined live
+    run, record a hold on every venue it could belong to. If interrupted,
+    recovery must also fence live runs the restore could not pause.
+    ``OSError`` propagates with the kill switch engaged. While the record stands, :func:`release_kill` finishes the
     fence before it releases anything.
 
     When the record itself cannot be written, nothing will finish the fence,
@@ -825,14 +827,23 @@ def engage_restore_fence(home: Path, *, now: int) -> KillState:
     with _freeze_lock(home):
         # The freeze record keeps this generation, so a later kill switch can be told from this one.
         state = _engage_locked(home, RESTORE_FENCE_REASON, clean_now, restored=True)
+        from krellbot.config import load_config
+
         try:
-            _write_restore_fence(home, now=clean_now)
+            snapshot = load_config(home)
+            hold_recovered_runs = bool(_quarantined_restore_venues(snapshot))
+        except (OSError, ValueError, ArithmeticError, RecursionError):
+            # If the read fails, a later repair may reveal live runs.
+            snapshot = None
+            hold_recovered_runs = True
+        try:
+            _write_restore_fence(home, now=clean_now, hold_recovered_runs=hold_recovered_runs)
         except OSError:
             try:
                 _drop_saved_grant(home)
             except OSError:
                 pass  # the holds are still tried; the record's error is the one raised
-            _hold_every_live_venue(home, now=clean_now)
+            _hold_every_live_venue(home, now=clean_now, snapshot=snapshot)
             raise
         _record_restore_holds(home, now=clean_now)
         _drop_saved_grant(home)
@@ -863,24 +874,28 @@ def release_kill(home: Path) -> KillState:
 # ---------------------------------------------------------------------------
 
 
-def _write_restore_fence(home: Path, *, now: int) -> None:
+def _write_restore_fence(home: Path, *, now: int, hold_recovered_runs: bool) -> None:
     """Record that a restore fence engaged at ``now`` is being recorded. ``OSError`` propagates."""
     path = restore_fence_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"kind": RESTORE_FENCE_KIND, "schema_version": RESTORE_HOLD_SCHEMA, "engaged_at": now}
+    if hold_recovered_runs:
+        payload["hold_recovered_runs"] = True
     atomic_write(path, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"), mode=0o600)
 
 
-def _restore_fence_engaged_at(raw: bytes) -> int | None:
-    """When the fence a record names was engaged; ``None`` when the record cannot be read."""
+def _restore_fence_details(raw: bytes | None) -> tuple[int | None, bool]:
+    """Read the time and whether release must also fence recovered runs."""
+    if raw is None:
+        return None, True
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
-        return None
+        return None, True
     if type(data) is not dict or data.get("kind") != RESTORE_FENCE_KIND:
-        return None
+        return None, True
     engaged_at = data.get("engaged_at")
-    return engaged_at if _hold_int(engaged_at) else None
+    return (engaged_at if _hold_int(engaged_at) else None), "hold_recovered_runs" in data
 
 
 def _drop_saved_grant(home: Path) -> None:
@@ -891,19 +906,18 @@ def _drop_saved_grant(home: Path) -> None:
         pass
 
 
-def _config_arms(home: Path) -> list | None:
+def _config_arms(home: Path, *, must_exist: bool = False) -> list | None:
     """Every armed record in ``home``'s config; ``None`` when the config does not read as one, entry by entry.
 
     A file that is not a JSON object, whose ``armed`` is not a list, or with
     an entry this build cannot read could hide a live arm. A missing file
-    holds none. What keeps ``config.load_config`` from reading the file at
-    all propagates: ``OSError``, ``ValueError`` for bytes that are not
-    UTF-8, ``ArithmeticError`` for a number that is not one.
+    holds none unless recovery requires proof that the file was repaired.
+    Read failures propagate.
     """
     # A leaf module (it imports only ``paths``); needed only for a restore.
-    from krellbot.config import load_config
+    from krellbot.config import load_config, read_existing_config
 
-    config = load_config(home)
+    config = read_existing_config(home) if must_exist else load_config(home)
     if config.loaded is None or config.unread or type(config.loaded.raw.get("armed", [])) is not list:
         return None
     return config.armed
@@ -929,12 +943,16 @@ def _finish_restore_fence(home: Path) -> None:
         return
     except OSError:
         raw = None  # it stands, but cannot be read: finished all the same
-    engaged_at = None if raw is None else _restore_fence_engaged_at(raw)
-    arms = _config_arms(home)
+    engaged_at, hold_recovered_runs = _restore_fence_details(raw)
+    arms = _config_arms(home, must_exist=hold_recovered_runs)
     if arms is None:
         raise ValueError("the config cannot show which live runs the restore paused")
     venues = sorted(
-        {a.venue for a in arms if a.mode == "live" and a.entries_paused and isinstance(a.venue, str) and a.venue}
+        {
+            a.venue
+            for a in arms
+            if a.mode == "live" and (a.entries_paused or hold_recovered_runs) and isinstance(a.venue, str) and a.venue
+        }
     )
     _drop_saved_grant(home)
     clear_restore_holds(home)
@@ -967,6 +985,29 @@ def _journal_extent(home: Path) -> tuple[JournalFile, ...] | None:
     return tuple(extent)
 
 
+def _quarantined_restore_venues(config: Config) -> set[str]:
+    """Venues a rejected numeric record or unreadable config could hide."""
+    if config.unread_file:
+        return set(QUALIFIED_LIVE_VENUES)
+    if not config.unread_numbers:
+        return set()
+    venues: set[str] = set()
+    for entry in config.unread:
+        if isinstance(entry, dict) and entry.get("mode") == "paper":
+            continue
+        name = entry.get("venue") if isinstance(entry, dict) else None
+        if isinstance(name, str) and name in QUALIFIED_LIVE_VENUES:
+            venues.add(name)
+        else:
+            venues.update(QUALIFIED_LIVE_VENUES)
+    return venues
+
+
+def _live_restore_venues(config: Config) -> list[str]:
+    readable = {a.venue for a in config.armed if a.mode == "live" and isinstance(a.venue, str) and a.venue}
+    return sorted(readable | _quarantined_restore_venues(config))
+
+
 def _record_restore_holds(home: Path, *, now: int) -> None:
     """Record the restore hold of each venue with a live arm in the restored ``home``.
 
@@ -980,9 +1021,7 @@ def _record_restore_holds(home: Path, *, now: int) -> None:
     from krellbot.config import load_config
 
     clear_restore_holds(home)
-    venues = sorted(
-        {a.venue for a in load_config(home).armed if a.mode == "live" and isinstance(a.venue, str) and a.venue}
-    )
+    venues = _live_restore_venues(load_config(home))
     if not venues:
         return
     journal = _journal_extent(home)
@@ -990,7 +1029,7 @@ def _record_restore_holds(home: Path, *, now: int) -> None:
         write_restore_hold(home, RestoreHold(venue=venue, engaged_at=now, journal=journal))
 
 
-def _hold_every_live_venue(home: Path, *, now: int) -> None:
+def _hold_every_live_venue(home: Path, *, now: int, snapshot: Config | None) -> None:
     """Write the restore hold of each venue with a live arm, each whether or not the others can be. Never raises.
 
     For a fence whose record could not be written (:func:`engage_restore_fence`):
@@ -1005,10 +1044,13 @@ def _hold_every_live_venue(home: Path, *, now: int) -> None:
     from krellbot.config import load_config
 
     try:
-        arms = load_config(home).armed
+        config = load_config(home)
+        if config.unread_file or (config.unread_numbers and (snapshot is None or config.loaded != snapshot.loaded)):
+            # A new read failure with no durable fence leaves the archived holds intact.
+            return
+        venues = _live_restore_venues(config)
     except (OSError, ValueError, ArithmeticError, RecursionError):  # whatever keeps the config from being read
         return
-    venues = sorted({a.venue for a in arms if a.mode == "live" and isinstance(a.venue, str) and a.venue})
     journal = _journal_extent(home) if venues else ()
     for venue in venues:
         try:

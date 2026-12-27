@@ -74,6 +74,7 @@ from __future__ import annotations
 import copy
 import errno
 import json
+import math
 import os
 import threading
 import time
@@ -211,6 +212,10 @@ class Config:
     live_first_armed: bool = False
     # Armed entries this build cannot read, written back as they were.
     unread: list = field(default_factory=list, compare=False, repr=False)
+    # An unread numeric value makes a new arm's venue check inconclusive.
+    unread_numbers: bool = field(default=False, compare=False, repr=False)
+    # An empty snapshot from a read failure must never replace a recovered file.
+    unread_file: bool = field(default=False, compare=False, repr=False)
     # The file as it was loaded, so a save applies only its own changes to what is there now.
     loaded: LoadedFile | None = field(default=None, compare=False, repr=False)
     # Transient only. A paper arm must still have permission when the save begins.
@@ -298,53 +303,105 @@ def load_config(home: Path) -> Config:
 
 def read_existing_config(home: Path) -> Config:
     """``load_config`` from one read of a file the caller saw: it raises ``FileNotFoundError`` once that file is gone."""
+    raw = _read_object(home)
+    return _decode_config(raw) if raw is not None else Config(unread_file=True)
+
+
+@dataclass(frozen=True)
+class _OverflowingNumber:
+    """Keep the original JSON number so saving other runs does not rewrite it as Infinity."""
+
+    token: str
+
+    def __int__(self) -> int:
+        raise OverflowError
+
+
+def _read_float(token: str) -> float | _OverflowingNumber:
+    value = float(token)
+    return value if math.isfinite(value) else _OverflowingNumber(token)
+
+
+def _encode_with_overflow(value: object) -> str:
+    if isinstance(value, _OverflowingNumber):
+        return value.token
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{json.dumps(key)}: {_encode_with_overflow(value[key])}" for key in sorted(value)) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_encode_with_overflow, value)) + "]"
+    return json.dumps(value)
+
+
+def encode_config_value(value: object) -> str:
+    """Encode config content deterministically, retaining any overflowing numeric literals."""
     try:
-        raw = json.loads(read_config_bytes(home).decode("utf-8"))
-    except json.JSONDecodeError:
-        return Config()
-    if not isinstance(raw, dict):
-        return Config()
-    return _decode_config(raw)
+        return json.dumps(value, sort_keys=True)
+    except TypeError:
+        return _encode_with_overflow(value)
+
+
+def _read_object(home: Path) -> dict | None:
+    """Decode one config object, without mistaking damaged content for an empty home."""
+    try:
+        raw = json.loads(read_config_bytes(home).decode("utf-8"), parse_float=_read_float)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("armed", []), list):
+        return None
+    return raw
+
+
+def _finite_number(value: object) -> Decimal:
+    if isinstance(value, _OverflowingNumber):
+        raise InvalidOperation
+    number = Decimal(str(value))
+    if not number.is_finite():
+        raise InvalidOperation
+    return number
+
+
+def _read_record(entry: dict) -> ArmedPack:
+    generation = entry.get("hold_generation", 0)
+    corrupt = type(generation) is not int or generation < 0
+    return ArmedPack(
+        pack_path=str(entry.get("pack_path", "")),
+        pack_sha256=str(entry.get("pack_sha256", "")),
+        pack_id=str(entry.get("pack_id", "")),
+        pack_version=str(entry.get("pack_version", "")),
+        venue=str(entry.get("venue", "")),
+        pair=str(entry.get("pair", "")),
+        cap=_finite_number(entry.get("cap", "100")),
+        stop=_finite_number(entry.get("stop", "0")),
+        mode=str(entry.get("mode", "paper")),
+        starting_cash=(_finite_number(entry["starting_cash"]) if entry.get("starting_cash") is not None else None),
+        requires_license=bool(entry.get("requires_license", False)),
+        armed_at_ts=int(entry.get("armed_at_ts", 0)),
+        owned_qty=_finite_number(entry.get("owned_qty", "0")),
+        pending_version=(str(entry["pending_version"]) if entry.get("pending_version") is not None else None),
+        entries_paused=bool(entry.get("entries_paused", False)) or (entry.get("mode", "paper") == "paper" and corrupt),
+        hold_generation=0 if corrupt else generation,
+        closed_by_operator_at=_stored_closed_at(entry),
+        daily_loss_limit_pct=_stored_loss_limit(entry),
+        arm_id=_stored_arm_id(entry),
+    )
 
 
 def _decode_config(raw: dict) -> Config:
     armed_raw = raw.get("armed", [])
     armed: list[ArmedPack] = []
     unread: list = []
+    unread_numbers = False
     if isinstance(armed_raw, list):
         for entry in armed_raw:
             if not isinstance(entry, dict):
                 unread.append(entry)
                 continue
             try:
-                generation = entry.get("hold_generation", 0)
-                corrupt = type(generation) is not int or generation < 0
-                record = ArmedPack(
-                    pack_path=str(entry.get("pack_path", "")),
-                    pack_sha256=str(entry.get("pack_sha256", "")),
-                    pack_id=str(entry.get("pack_id", "")),
-                    pack_version=str(entry.get("pack_version", "")),
-                    venue=str(entry.get("venue", "")),
-                    pair=str(entry.get("pair", "")),
-                    cap=Decimal(str(entry.get("cap", "100"))),
-                    stop=Decimal(str(entry.get("stop", "0"))),
-                    mode=str(entry.get("mode", "paper")),
-                    starting_cash=(
-                        Decimal(str(entry["starting_cash"])) if entry.get("starting_cash") is not None else None
-                    ),
-                    requires_license=bool(entry.get("requires_license", False)),
-                    armed_at_ts=int(entry.get("armed_at_ts", 0)),
-                    owned_qty=Decimal(str(entry.get("owned_qty", "0"))),
-                    pending_version=(
-                        str(entry["pending_version"]) if entry.get("pending_version") is not None else None
-                    ),
-                    entries_paused=bool(entry.get("entries_paused", False))
-                    or (entry.get("mode", "paper") == "paper" and corrupt),
-                    hold_generation=0 if corrupt else generation,
-                    closed_by_operator_at=_stored_closed_at(entry),
-                    daily_loss_limit_pct=_stored_loss_limit(entry),
-                    arm_id=_stored_arm_id(entry),
-                )
+                record = _read_record(entry)
+            except (InvalidOperation, OverflowError):
+                unread.append(entry)
+                unread_numbers = True
+                continue
             except (KeyError, ValueError, TypeError):
                 unread.append(entry)
                 continue
@@ -354,6 +411,7 @@ def _decode_config(raw: dict) -> Config:
         armed=armed,
         live_first_armed=bool(raw.get("live_first_armed", False)),
         unread=unread,
+        unread_numbers=unread_numbers,
         loaded=LoadedFile(raw=copy.deepcopy(raw), keys=frozenset(_record_key(a) for a in armed)),
     )
 
@@ -383,7 +441,9 @@ def save_config(home: Path, config: Config) -> None:
         guard = _holding_entries(home)
     # Keep the entry lock outside the config lock, in the same order as resume.
     with guard, _save_lock(home):
-        current = _read_file(path)
+        current = _read_file(home)
+        if current is None or config.unread_file:
+            raise ConfigConflict("", "", "cannot verify venue modes: config.json could not be read")
         # The unchanged-file fast path skips _apply_to. Check both snapshots
         # before allocating an arm ID, including a concurrent writer's additions.
         for record in config.armed:
@@ -407,15 +467,13 @@ def save_config(home: Path, config: Config) -> None:
             payload["live_first_armed"] = config.live_first_armed
             exact = True
             keys = [_record_key(a) for a in config.armed]
-            changed = current is not None and not (
-                config.loaded is not None and config.loaded.exact and current == config.loaded.raw
-            )
+            changed = not (config.loaded is not None and config.loaded.exact and current == config.loaded.raw)
             if config.loaded is not None and len(set(keys)) == len(keys) and changed:
                 payload = _apply_to(current, config)
                 exact = False
             if config.retiring is not None or numbered:
                 _transfer_paper_exits(home, payload, config.retiring, numbered)
-            _publish_config(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+            _publish_config(path, (encode_config_value(payload) + "\n").encode("utf-8"))
         except BaseException:
             for record in numbered:
                 record.arm_id = NEW_ARM_ID  # the numbers stay used: a gap, never a repeat
@@ -431,12 +489,14 @@ def save_paid_provenance(home: Path, arms: list[ArmedPack]) -> set[tuple[str, st
     saved: set[tuple[str, str]] = set()
     with _save_lock(home):
         path = config_path(home)
-        current = _read_file(path)
+        current = _read_file(home)
         entries = current.get("armed") if current else None
         if not isinstance(entries, list):
             return saved
         changed = False
         for entry in entries:
+            if not _readable_entry(entry):
+                continue
             market = _entry_key(entry)
             arm = by_market.pop(market, None) if market is not None else None
             if (
@@ -452,7 +512,7 @@ def save_paid_provenance(home: Path, arms: list[ArmedPack]) -> set[tuple[str, st
                 changed = True
             saved.add(market)
         if changed:
-            _publish_config(path, (json.dumps(current, sort_keys=True) + "\n").encode("utf-8"))
+            _publish_config(path, (encode_config_value(current) + "\n").encode("utf-8"))
     return saved
 
 
@@ -560,12 +620,23 @@ def tick_records(home: Path) -> list[ArmedPack]:
     return _tick_records(home, load_config(home))
 
 
+def unread_tick_records(config: Config) -> list:
+    """Records the tick cannot read, including retired paper exit managers."""
+    raw = config.loaded.raw if config.loaded is not None else {}
+    managers = _decode_config({"armed": raw.get(_EXIT_KEY, [])})
+    return config.unread + managers.unread
+
+
 def _tick_records(home: Path, config: Config) -> list[ArmedPack]:
     raw = config.loaded.raw if config.loaded is not None else {}
     managers = _decode_config({"armed": raw.get(_EXIT_KEY, [])})
     records = list(config.armed)
     for record in managers.armed:
-        if record.mode != "paper" or find_armed(config, record.venue, record.pair) is not None:
+        if (
+            record.mode != "paper"
+            or find_armed(config, record.venue, record.pair) is not None
+            or unread_market(config, record.venue, record.pair)
+        ):
             continue
         if _still_held(home, record):
             record.entries_paused = True
@@ -575,6 +646,9 @@ def _tick_records(home: Path, config: Config) -> list[ArmedPack]:
 
 def unread_mode_conflict(config: Config, venue: str, mode: str) -> bool:
     """An older reader may recover these runs. Never mix modes on recovery."""
+    if config.unread_numbers:
+        return True
+
     from krellbot import secrets as kb_secrets
     from krellbot.pack.venue_registry import PUBLIC_MARKETS
 
@@ -591,7 +665,7 @@ def unread_mode_conflict(config: Config, venue: str, mode: str) -> bool:
     return False
 
 
-def _number_new_arms(home: Path, config: Config, current: dict | None) -> list[ArmedPack]:
+def _number_new_arms(home: Path, config: Config, current: dict) -> list[ArmedPack]:
     """Number the arms made since the last save, after every number given in this home so far.
 
     Called under the save lock. The new count is written before config.json,
@@ -603,12 +677,12 @@ def _number_new_arms(home: Path, config: Config, current: dict | None) -> list[A
     # Two arms on different markets can both validate before either saves.
     # Check the locked snapshot and this batch before consuming any arm IDs.
     # Existing mixed homes must still be able to save stops and disarm.
-    if current is None or not isinstance(current.get("armed", []), list):
-        raise ConfigConflict("", "", "cannot verify venue modes")
     try:
         snapshot = _decode_config(current)
     except (ArithmeticError, TypeError, ValueError, RecursionError) as exc:
         raise ConfigConflict("", "", "cannot verify venue modes") from exc
+    if snapshot.unread_numbers:
+        raise ConfigConflict("", "", "cannot verify venue modes: config.json contains an unread run")
     active = _tick_records(home, snapshot) if any(a.mode == "live" for a in numbered) else snapshot.armed
     candidates = active + config.armed
     for new in numbered:
@@ -664,7 +738,13 @@ def _unread_keys(raw: dict) -> dict:
 
 def _now_loaded(config: Config, payload: dict, *, exact: bool) -> None:
     """Count what was just written as loaded, so the next save applies only what changes after it."""
-    written = {_entry_key(e): e for e in payload["armed"] if _entry_key(e) is not None}
+    snapshot = _decode_config(payload)
+    written = {_record_key(a): a.stored.raw for a in snapshot.armed}
+    if not exact:
+        quarantined = {_entry_key(entry) for entry in snapshot.unread} - written.keys()
+        config.armed[:] = [a for a in config.armed if _record_key(a) not in quarantined]
+        config.unread = snapshot.unread
+        config.unread_numbers = snapshot.unread_numbers
     for record in config.armed:
         entry = written.get(_record_key(record))
         if entry is not None:
@@ -738,15 +818,14 @@ def _save_lock(home: Path) -> Iterator[None]:
         _SAVE_THREAD_LOCK.release()
 
 
-def _read_file(path: Path) -> dict | None:
+def _read_file(home: Path) -> dict | None:
     """The file as it is now: {} without one, None when it cannot be read as a config."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        return _read_object(home)
     except FileNotFoundError:
         return {}
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except OSError:
         return None
-    return raw if isinstance(raw, dict) else None
 
 
 def _record_key(a: ArmedPack) -> tuple[str, str]:
@@ -766,6 +845,16 @@ def _run(entry: object) -> tuple | None:
     return tuple(str(entry.get(name)) for name in _RUN_FIELDS)
 
 
+def _readable_entry(entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    try:
+        _read_record(entry)
+    except (InvalidOperation, OverflowError, KeyError, ValueError, TypeError):
+        return False
+    return True
+
+
 def _apply_to(current: dict, config: Config) -> dict:
     """This save's own changes, applied to ``current``: what another writer saved meanwhile stays.
 
@@ -781,14 +870,14 @@ def _apply_to(current: dict, config: Config) -> dict:
     loaded_entries = loaded.raw.get("armed")
     for entry in loaded_entries if isinstance(loaded_entries, list) else []:
         key = _entry_key(entry)
-        if key is not None:
+        if key is not None and _readable_entry(entry):
             was.setdefault(key, entry)
     theirs = current.get("armed")
     merged: list = []
     seen: set[tuple[str, str]] = set()
     for entry in theirs if isinstance(theirs, list) else []:
         key = _entry_key(entry)
-        if key is None or key in seen:
+        if key is None or key in seen or not _readable_entry(entry):
             merged.append(copy.deepcopy(entry))
             continue
         seen.add(key)
@@ -949,6 +1038,23 @@ def set_daily_loss_limit_locked(home: Path, *, venue: str, pair: str, pct: Decim
 def unread_market(config: Config, venue: str, pair: str) -> bool:
     """An unread run still occupies its named market."""
     return any(_entry_key(entry) == (venue, pair) for entry in config.unread)
+
+
+def unread_paper_balance(config: Config, venue: str, pair: str) -> bool:
+    """Whether a quarantined paper run on this market has a corrupt starting balance."""
+    for entry in config.unread:
+        if (
+            not isinstance(entry, dict)
+            or _entry_key(entry) != (venue, pair)
+            or entry.get("mode", "paper") != "paper"
+            or entry.get("starting_cash") is None
+        ):
+            continue
+        try:
+            _finite_number(entry["starting_cash"])
+        except InvalidOperation:
+            return True
+    return False
 
 
 def find_armed(config: Config, venue: str, pair: str) -> ArmedPack | None:

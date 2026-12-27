@@ -8386,12 +8386,13 @@ def create_app(
         try:
             config = await asyncio.to_thread(kb_config.load_config, s.home)
         except (OSError, ValueError, ArithmeticError, RecursionError):
-            # A damaged config.json: unreadable or not UTF-8, a number that is
-            # not one (decimal.InvalidOperation, OverflowError), an integer too
-            # long to convert, or nesting too deep to read.
+            return unreadable()
+        if config.unread_file:
             return unreadable()
         record = kb_config.find_armed(config, venue, pair)
         if record is None:
+            if config.unread_numbers or kb_config.unread_market(config, venue, pair):
+                return unreadable()
             return refused(404, "not_armed", f"not armed: {venue} {pair}")
         try:
             # Reads and hashes the armed file and the stored revision (bounded, regular files only).
