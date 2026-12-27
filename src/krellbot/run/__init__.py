@@ -483,6 +483,8 @@ def arm_pack(
     conflict = venue_mode_refusal(home, venue, mode)
     try:
         config = kb_config.load_config(home)
+        if config.unread_numbers or config.unread_file:
+            raise ValueError("unread run configuration")
     except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
         print("Krellbot cannot read config.json to verify the saved runs.", flush=True)
         return 1

@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from krellbot import config, run
-from krellbot.application import alerts
+from krellbot.application import alerts, live_gate
+from krellbot.storage import home_backup
 from tests import test_broken_license_cache_keeps_exits_and_free_packs as fake
 from tests import test_close_position_sells_only_owned_qty as positions
 from tests.test_community_pack_paper_arm import _auth, _bootstrap, _get
@@ -245,3 +246,84 @@ def test_a_concurrently_quarantined_arm_is_not_rewritten_by_paid_provenance(home
     assert config.load_config(home).unread == [bad]
     [arm] = config.load_config(home).armed
     assert arm.requires_license is True
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["known-venue", "unidentified-venue"])
+@pytest.mark.parametrize("interrupted", [False, True], ids=["complete-holds", "hold-write-failed"])
+def test_a_restored_quarantined_live_run_cannot_escape_the_venue_hold(home, two_arms, monkeypatch, named, interrupted):
+    bad, healthy = two_arms["armed"]
+    bad.update({"mode": "live", "stop": "NaN"})
+    if not named:
+        bad.pop("venue")
+    _write(home, two_arms)
+    before = config.config_path(home).read_bytes()
+
+    with monkeypatch.context() as patches:
+        if interrupted:
+
+            def refuse_hold(_home, _hold):
+                raise OSError("failed to write venue hold")
+
+            patches.setattr(live_gate, "write_restore_hold", refuse_hold)
+            with pytest.raises(OSError, match="failed to write venue hold"):
+                home_backup._fence_restored_home(home, now=fake.NOW)
+        else:
+            home_backup._fence_restored_home(home, now=fake.NOW)
+            assert live_gate.restore_hold(home, fake.VENUE) is not None
+            assert (live_gate.restore_hold(home, "coinbase") is None) is named
+
+    assert config.config_path(home).read_bytes() == before
+    assert live_gate.kill_state(home).engaged
+    assert live_gate.restore_fence_path(home).exists() is interrupted
+    if interrupted:
+        with pytest.raises(ValueError, match="the config cannot show"):
+            live_gate.release_kill(home)
+        path = config.config_path(home)
+        path.unlink()
+        with pytest.raises(FileNotFoundError):
+            live_gate.release_kill(home)
+        assert live_gate.kill_state(home).engaged
+        assert live_gate.restore_fence_path(home).exists()
+
+    bad.update({"venue": fake.VENUE, "stop": "10"})
+    _write(home, two_arms)
+    assert not live_gate.release_kill(home).engaged
+    assert not live_gate.restore_fence_path(home).exists()
+    hold = live_gate.restore_hold(home, fake.VENUE)
+    assert hold is not None
+    assert (hold.journal is None) is interrupted
+    assert config.load_config(home).armed[0].entries_paused is False
+    assert healthy["mode"] == "paper"
+
+
+def test_a_quarantined_paper_run_does_not_leave_a_live_restore_fence(home, two_arms):
+    two_arms["armed"][0]["stop"] = "NaN"
+    _write(home, two_arms)
+    home_backup._fence_restored_home(home, now=fake.NOW)
+
+    assert not live_gate.restore_fence_path(home).exists()
+    assert live_gate.restore_hold(home, fake.VENUE) is None
+    assert not live_gate.release_kill(home).engaged
+
+
+def test_a_failed_fence_write_still_holds_live_venues_beside_a_quarantined_run(home, two_arms, monkeypatch):
+    damaged, healthy = two_arms["armed"]
+    damaged.update({"venue": "coinbase", "mode": "live", "stop": "NaN"})
+    healthy["mode"] = "live"
+    _write(home, two_arms)
+    write = live_gate.atomic_write
+
+    def refuse_pending_fence(path, *args, **kwargs):
+        if path.name == live_gate.RESTORE_FENCE_FILE:
+            raise OSError("failed to record fence progress")
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(live_gate, "atomic_write", refuse_pending_fence)
+    with pytest.raises(OSError, match="failed to record fence progress"):
+        home_backup._fence_restored_home(home, now=fake.NOW)
+
+    assert live_gate.kill_state(home).engaged
+    assert not live_gate.restore_fence_path(home).exists()
+    assert live_gate.restore_hold(home, fake.VENUE) is not None
+    assert live_gate.restore_hold(home, "coinbase") is not None
+    assert config.load_config(home).unread == [damaged]
