@@ -1040,6 +1040,23 @@ def unread_market(config: Config, venue: str, pair: str) -> bool:
     return any(_entry_key(entry) == (venue, pair) for entry in config.unread)
 
 
+def unread_paper_balance(config: Config, venue: str, pair: str) -> bool:
+    """Whether a quarantined paper run on this market has a corrupt starting balance."""
+    for entry in config.unread:
+        if (
+            not isinstance(entry, dict)
+            or _entry_key(entry) != (venue, pair)
+            or entry.get("mode", "paper") != "paper"
+            or entry.get("starting_cash") is None
+        ):
+            continue
+        try:
+            _finite_number(entry["starting_cash"])
+        except InvalidOperation:
+            return True
+    return False
+
+
 def find_armed(config: Config, venue: str, pair: str) -> ArmedPack | None:
     """Return the armed pack on (venue, pair), or None."""
     for a in config.armed:

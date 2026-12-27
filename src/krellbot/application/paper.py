@@ -4921,6 +4921,8 @@ class PaperService:
         config = kb_config.load_config(self._home)
         armed = kb_config.find_armed(config, venue, pair)
         if armed is None:
+            if kb_config.unread_paper_balance(config, venue, pair):
+                return refuse(CODE_INVALID_BALANCE, "this run records no positive paper balance")
             return refuse(CODE_NOT_ARMED, f"not armed: {venue} {pair}")
         # F01: the stored record's mode decides. Live authority stays with the human arm.
         if armed.mode != "paper":
