@@ -893,12 +893,12 @@ def test_config_entries_the_engine_cannot_read_are_skipped_and_counted(home: Pat
 @pytest.mark.parametrize(
     ("entry", "reason", "check"),
     [
-        (_entry("nan-cap", venue="coinbase", pair="SOL-USD", cap="NaN"), "cap_not_usable", "unavailable"),
+        (_entry("nan-cap", venue="coinbase", pair="SOL-USD", cap="NaN"), "unreadable_entry", "matches"),
         (_entry("big-cap", venue="coinbase", pair="SOL-USD", cap="150"), "cap_not_usable", "mismatch"),
         (
             _entry("inf-cash", venue="coinbase", pair="SOL-USD", cash="Infinity"),
-            "starting_cash_not_usable",
-            "unavailable",
+            "unreadable_entry",
+            "matches",
         ),
         (_entry("no-cash", venue="coinbase", pair="SOL-USD", cash="-5"), "starting_cash_not_usable", "mismatch"),
         (_entry("nowhere", venue="../nowhere", pair="SOL-USD"), "unknown_venue", "mismatch"),
@@ -915,7 +915,8 @@ def test_a_config_entry_with_unusable_values_is_skipped_by_name_and_the_check_sa
     body = _capital(home)
 
     assert [a["pack_id"] for a in body["arms"]] == ["good"]
-    assert body["skipped"] == [{"pack_id": entry["pack_id"], "reason": reason}]
+    pack_id = None if reason == "unreadable_entry" else entry["pack_id"]
+    assert body["skipped"] == [{"pack_id": pack_id, "reason": reason}]
     res = body["reservations"]
     assert (res["check"], res["listed"]) == (check, "300")
     if check == "unavailable":
@@ -945,7 +946,11 @@ def test_a_config_the_engine_cannot_read_never_crashes_and_returns_no_exception_
 
     body = _capital(home)
 
-    assert (body["config"], body["arms"], body["wallets"]) == ("unreadable", [], [])
+    if '"cap": "abc"' in config_text:
+        assert (body["config"], body["arms"], body["wallets"]) == ("ok", [], [])
+        assert body["skipped"] == [{"pack_id": None, "reason": "unreadable_entry"}]
+    else:
+        assert (body["config"], body["arms"], body["wallets"]) == ("unreadable", [], [])
     raw = json.dumps(body)
     for leak in ("InvalidOperation", "ConversionSyntax", "Traceback", "decimal", "JSONDecodeError", "Expecting"):
         assert leak not in raw

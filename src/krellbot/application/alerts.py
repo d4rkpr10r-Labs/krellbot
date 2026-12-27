@@ -768,6 +768,57 @@ def _collect_skipped_packs(home: Path, *, now: int) -> list[Alert]:
     return found
 
 
+KIND_RUN_RECORD_UNREADABLE = "run_record_unreadable"
+KIND_CONFIG_UNREADABLE = "config_unreadable"
+_MAX_UNREAD_RUN_ALERTS = 10
+
+
+def _collect_unread_runs(home: Path) -> list[Alert]:
+    """Report damaged run records by identity, without displaying corrupt values."""
+    from krellbot import config as kb_config
+
+    try:
+        snapshot = kb_config.read_existing_config(home)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        snapshot = kb_config.Config()
+    if snapshot.loaded is None:
+        kind = KIND_CONFIG_UNREADABLE
+        code = "Krellbot cannot read config.json. Any stop already resting at the venue stays in place."
+        try:
+            info = kb_config.config_path(home).stat()
+            fingerprint = f"{info.st_mtime_ns}:{info.st_ctime_ns}:{info.st_size}:{info.st_ino}"
+        except OSError:
+            fingerprint = None
+        return [
+            Alert(_alert_id(kind, code, fingerprint, None), kind, SEVERITY_CRITICAL, code, None, None, 1, 0, 0, False)
+        ]
+
+    seen: dict[str, int] = {}
+    out: list[Alert] = []
+    kind = KIND_RUN_RECORD_UNREADABLE
+    for entry in kb_config.unread_tick_records(snapshot)[:_MAX_UNREAD_RUN_ALERTS]:
+        record = entry if isinstance(entry, dict) else {}
+        pack, venue, pair = (_short_run_name(record.get(key)) for key in ("pack_id", "venue", "pair"))
+        subject = f"Run {pack}" if pack is not None else "A run in config.json"
+        code = f"{subject} cannot be read. Any stop already resting at the venue stays in place."
+        severity = SEVERITY_WARNING if record.get("mode") == "paper" else SEVERITY_CRITICAL
+        # File rewrites for healthy runs do not change the damaged record's identity.
+        content = kb_config.encode_config_value(entry)
+        occurrence = seen.get(content, 0) + 1
+        seen[content] = occurrence
+        alert_id = _alert_id(kind, content, str(occurrence), None)
+        out.append(Alert(alert_id, kind, severity, code, venue, pair, 1, 0, 0, False))
+    return out
+
+
+def _short_run_name(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return json.dumps(value[:100], ensure_ascii=True)[1:-1]
+
+
 def _collect_scheduler_stale(home: Path, *, now: int) -> list[Alert]:
     """Warn when an armed venue's last tick is older than the stale threshold.
 
@@ -1356,6 +1407,8 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
       * a license cache file the tick cannot read as one
         (``license_cache_broken``)
       * armed runs held by a stop cancel record (``stop_cancel_held``)
+      * run records the tick cannot manage, or an unreadable config file
+        (``run_record_unreadable``, ``config_unreadable``)
 
     The function never creates any file. An empty home yields ``[]``
     and leaves the filesystem untouched.
@@ -1371,6 +1424,7 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
     alerts.extend(_collect_stop_price_unavailable(Path(home)))
     alerts.extend(_collect_stop_cancel_held(Path(home), now=now))
     alerts.extend(_collect_skipped_packs(Path(home), now=now))
+    alerts.extend(_collect_unread_runs(Path(home)))
     alerts.extend(_collect_tick_failure(Path(home), now=now))
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
