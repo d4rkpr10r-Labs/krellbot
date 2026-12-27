@@ -282,6 +282,8 @@ it("keeps controls locked across a hold revision and scopes the answer to the st
   view.rerender(panel(1));
   expect((await button("Resume new buys")).disabled).toBe(true);
   expect((await button("Stop live run")).disabled).toBe(true);
+  // The post-command read still shows the held arm until the rearm arrives.
+  read.mockResolvedValueOnce(statusResponse({ ...held, live_arm_ref: arm }));
   await act(async () => { answer(accepted("entries_paused")); });
   expect(post).toHaveBeenCalledTimes(1);
   read.mockResolvedValueOnce(statusResponse({ ...run, live_arm_ref: "4".repeat(64) }));
