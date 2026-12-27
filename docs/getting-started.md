@@ -263,6 +263,13 @@ Replace the damaged file with a known good copy. Other readable runs keep
 checking. If an affected run cannot read its rules or a saved copy, it cannot
 evaluate new signals. An existing exchange stop stays in place.
 
+### If a journal line cannot be read
+
+Run, Operations, and paper fills export still show readable records.
+**More → Operations → Alerts** names the damaged journal file and the first
+unreadable line. Krellbot holds new buys while the journal cannot establish
+what each run owns. Protective stops already resting at the venue stay in place.
+
 ### Report a bug
 
 1. Open **Settings → This computer** and find **Diagnostic report**. Press

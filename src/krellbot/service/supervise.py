@@ -27,7 +27,6 @@ both; ``installed`` and ``enabled`` still describe the tick.
 
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -67,46 +66,17 @@ HEARTBEAT_AWAKE_SECONDS = 3 * render.HEARTBEAT_SECONDS
 
 
 def last_tick_ts(home: Path, venue: str) -> int | None:
-    """Return the maximum ``ts`` of ``kind=tick`` journal records for ``venue``.
-
-    Lines are read as the engine reads them (``run.reconcile._tick_records``):
-    framed on byte LF only, as the writer frames them, with a line that is not
-    UTF-8, not JSON, too deeply nested or not an object skipped, so one damaged
-    line never hides the records around it or stops the tick. A record is
-    skipped too when ``int`` of its ``ts`` fails or is not positive (Infinity,
-    NaN, a list, words, zero). Returns None when no tick record for the venue
-    can be read. ``home`` is the krellbot data home (does not create it).
-    """
-    journal_dir = Path(home) / "journal"
-    if not journal_dir.is_dir():
-        return None
+    """Return the latest positive tick time for this venue, across readable records."""
     latest_ts = 0
-    found = False
-    for path in sorted(journal_dir.glob("*.jsonl")):
-        try:
-            data = path.read_bytes()
-        except OSError:
+    for rec in kb_journal.read_records_lenient(home):
+        if rec.get("kind") != "tick" or rec.get("venue") != venue:
             continue
-        for line in data.split(b"\n"):
-            try:
-                rec = json.loads(line.decode("utf-8"))
-            except (ValueError, RecursionError):
-                continue
-            if not isinstance(rec, dict) or rec.get("kind") != "tick":
-                continue
-            if rec.get("venue") != venue:
-                continue
-            try:
-                ts = int(rec.get("ts", 0) or 0)
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if ts <= 0:
-                continue
-            found = True
-            latest_ts = max(latest_ts, ts)
-    if not found:
-        return None
-    return latest_ts
+        try:
+            ts = int(rec.get("ts", 0) or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        latest_ts = max(latest_ts, ts)
+    return latest_ts or None
 
 
 def record_wake_gap(
@@ -158,47 +128,26 @@ def record_wake_gap(
 
 
 def latest_wake_gap(home: Path, venue: str | None = None) -> int | None:
-    """Return the ``gap_s`` of the newest ``wake_gap`` record, or None.
-
-    When ``venue`` is None, looks across all venues. ``home`` is the
-    data home and is not created.
-    """
-    journal_dir = Path(home) / "journal"
-    if not journal_dir.is_dir():
-        return None
+    """Return the gap in the newest readable wake-gap record, or None."""
     newest_ts = -1
     newest_gap: int | None = None
-    for path in sorted(journal_dir.glob("*.jsonl")):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
+    for rec in kb_journal.read_records_lenient(home):
+        if rec.get("kind") != "supervision" or (venue is not None and rec.get("venue") != venue):
             continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if rec.get("kind") != "supervision":
-                continue
-            detail = rec.get("detail") or {}
-            if detail.get("event") != "wake_gap":
-                continue
-            if venue is not None and rec.get("venue") != venue:
-                continue
-            try:
-                ts = int(rec.get("ts", 0) or 0)
-            except (TypeError, ValueError):
-                continue
-            if ts < newest_ts:
-                continue
-            newest_ts = ts
-            try:
-                newest_gap = int(detail.get("gap_s", 0) or 0)
-            except (TypeError, ValueError):
-                newest_gap = None
+        detail = rec.get("detail")
+        if not isinstance(detail, dict) or detail.get("event") != "wake_gap":
+            continue
+        try:
+            ts = int(rec.get("ts", 0) or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if ts < newest_ts:
+            continue
+        newest_ts = ts
+        try:
+            newest_gap = int(detail.get("gap_s", 0) or 0)
+        except (TypeError, ValueError, OverflowError):
+            newest_gap = None
     return newest_gap
 
 

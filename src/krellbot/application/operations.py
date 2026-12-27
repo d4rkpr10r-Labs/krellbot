@@ -26,6 +26,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from krellbot import config as kb_config
+from krellbot import journal as kb_journal
 from krellbot.application import alerts, live_gate
 
 SCHEMA_VERSION = "1"
@@ -165,26 +166,11 @@ def list_deployment_records(home: Path) -> list[dict]:
     is read, never created or written.
     """
 
-    journal_dir = Path(home) / "journal"
-    if not journal_dir.is_dir():
-        return []
-    rows: list[dict] = []
-    for path in sorted(journal_dir.glob("*.jsonl")):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            row = _deployment_record_row(record)
-            if row is not None:
-                rows.append(row)
+    rows = []
+    for record in kb_journal.read_records_lenient(home):
+        row = _deployment_record_row(record)
+        if row is not None:
+            rows.append(row)
     rows.sort(key=lambda row: row["created_at_ms"], reverse=True)
     return rows[:DEPLOYMENT_HISTORY_LIMIT]
 
