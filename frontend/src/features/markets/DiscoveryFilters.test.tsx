@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { discover, firstPage } from "./discovery";
+import { discover, firstPage } from "./browseFilters";
 import type { Market } from "./client";
 import { MarketsView } from "./MarketsView";
 

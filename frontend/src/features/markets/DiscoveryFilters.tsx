@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatPrice, formatQuantity, groupThousands } from "../../components/format/decimalFormat";
 import { marketPath, readJson, type Market, type MarketDetail, type Provider } from "./client";
-import { thresholds, validLimit, type BrowseState } from "./discovery";
+import { thresholds, validLimit, type BrowseState } from "./browseFilters";
 
 export type EventLabels = Map<string, Pick<Market, "category" | "series_ticker" | "title">>;
 

@@ -6,7 +6,7 @@ import { plainTime } from "../../components/format/timeFormat";
 import { marketPath, PROVIDERS, type Book, type Level, type Market, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
 import { observationAge } from "./predictionFreshness";
 import { useSnapshot } from "./useSnapshot";
-import { discover, firstPage, groupNames, thresholds, type BrowseState } from "./discovery";
+import { discover, firstPage, groupNames, thresholds, type BrowseState } from "./browseFilters";
 import { DiscoveryFilters, metric, Statistics, type EventLabels } from "./DiscoveryFilters";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
