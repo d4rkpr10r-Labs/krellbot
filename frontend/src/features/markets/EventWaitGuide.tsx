@@ -62,6 +62,7 @@ export function EventWaitGuide({ venue }: { venue?: Provider }) {
   const [phase, setPhase] = useState<Phase>("ready");
   const [balance, setBalance] = useState<Balance>();
   const [busy, setBusy] = useState(false);
+  const [hasReplayed, setHasReplayed] = useState(false);
   const [error, setError] = useState("");
   const unit = provider === "kalshi" ? "USD" : "pUSD";
 
@@ -73,6 +74,7 @@ export function EventWaitGuide({ venue }: { venue?: Provider }) {
   async function step() {
     if (busy) return;
     setBusy(true);
+    setHasReplayed(true);
     setError("");
     const example = examples[provider];
     const count = phase === "ready" ? 2 : 3;
@@ -128,7 +130,7 @@ export function EventWaitGuide({ venue }: { venue?: Provider }) {
     </>}
     <p>Start with 100 {unit}. The example estimates a 90% chance of YES and asks for 5 contracts at 0.50 each.</p>
     {phase === "ready" && <p>First, see what happens when the second check returns the original book.</p>}
-    <div role="status">
+    <div role={hasReplayed ? "status" : undefined} aria-live="polite">
       {/* The region is read as a whole, so a running replay hides the previous step. */}
       {busy && <p>Replaying the example…</p>}
       {!busy && phase === "waiting" && <p>Both books have the same timestamp. The decision is waiting. No cash was spent.
