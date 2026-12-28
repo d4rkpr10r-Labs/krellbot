@@ -641,8 +641,13 @@ class EventContractMarket:
     rules_primary: str
     rules_secondary: str
     observed_at_ms: int
+    category: str | None = None
 
     def __post_init__(self) -> None:
+        if self.category is not None:
+            label = _text("category", self.category)
+            if not label.strip() or len(label) > 128 or not label.isprintable():
+                raise ValueError("event contract: invalid category")
         if not isinstance(self.id, EventContractId):
             raise TypeError("event contract: id must be an EventContractId")
         _match("event ticker", _TICKER, self.event_ticker)
@@ -699,6 +704,7 @@ class EventContractMarket:
             "id": self.id.to_dict(),
             "event_ticker": self.event_ticker,
             "series_ticker": self.series_ticker,
+            **({"category": self.category} if self.category is not None else {}),
             "title": self.title,
             "yes_label": self.yes_label,
             "provider_status": self.provider_status,
@@ -758,6 +764,7 @@ class EventContractMarket:
             id=EventContractId.from_dict(data["id"]),
             event_ticker=data["event_ticker"],
             series_ticker=data.get("series_ticker"),
+            category=data.get("category"),
             title=data["title"],
             yes_label=data["yes_label"],
             provider_status=data["provider_status"],

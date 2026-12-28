@@ -3,11 +3,15 @@ import { DisclosureSection } from "../../components/disclosure/DisclosureSection
 import { PageHeader } from "../../components/page/PageHeader";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
-import { marketPath, PROVIDERS, type Book, type Level, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
+import { marketPath, PROVIDERS, type Book, type Level, type Market, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
 import { observationAge } from "./predictionFreshness";
 import { useSnapshot } from "./useSnapshot";
+import { discover, firstPage, groupNames, thresholds, type BrowseState } from "./browseFilters";
+import { DiscoveryFilters, metric, Statistics, type EventLabels } from "./DiscoveryFilters";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
+import { PriceHistory } from "./PriceHistory";
+import { CompareMarkets } from "./CompareMarkets";
 import { KalshiHistory } from "./KalshiHistory";
 import { ForecastPanel } from "./ForecastPanel";
 import { HistoricalForecastPanel } from "./HistoricalForecastPanel";
@@ -17,7 +21,6 @@ import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
 import { PairStudy } from "./PairStudy";
 import { JointPaper } from "./JointPaper";
 import { WalletResearch } from "./WalletResearch";
-import type { MarketSearch } from "./client";
 import "./MarketsView.css";
 
 type Location = { provider: Provider; market: string | null; invalid?: boolean };
@@ -82,16 +85,15 @@ function Source({ snapshot, aged = false, busy = false }: { snapshot: Snapshot; 
   </p>;
 }
 
-type BrowseState = MarketSearch & { pages: string[]; history?: string[]; applied?: MarketSearch };
-const firstPage: BrowseState = { search: "", group: "", closes: "", pages: [""] };
-
-function Browse({ provider, navigate, filters, onFilter, watch, discovery }: {
+function Browse({ provider, navigate, filters, onFilter, watch, discovery, labels, onLabels }: {
   discovery: ReturnType<typeof useDiscovery>;
   watch: ReturnType<typeof useWatchlist>;
   provider: Provider;
   navigate: Navigate;
   filters: BrowseState;
   onFilter: (next: BrowseState) => void;
+  labels: EventLabels;
+  onLabels: (next: EventLabels) => void;
 }) {
   const { search, group, closes, applied, pages } = filters;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -105,20 +107,31 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery }: {
   // While the server serves the last list a busy provider left, the list is read again on a timer.
   const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1], applied, filters.history?.[pages.length - 1]), revision, true);
   const needle = search.trim().toLowerCase();
-  const loaded = !page.loading && "value" in page ? page.value.markets : [];
-  const groupNames = (market: MarketPage["markets"][number]) => [market.category, market.series_ticker, market.event_ticker].filter((name): name is string => Boolean(name));
+  const raw = !page.loading && "value" in page ? page.value.markets : [];
+  const loaded = raw.map(row => {
+    const known = row.provider === "kalshi" && row.event_ticker ? labels.get(row.event_ticker) : undefined;
+    return known ? { ...row, ...known } : row;
+  });
   const checked = "value" in page ? page.value.search : undefined;
   const nextCursor = "value" in page ? page.value.next_cursor : null;
   const repeated = checked?.cycle || (nextCursor !== null && pages.includes(nextCursor));
   const groups = [...new Set([...(checked?.groups ?? []), ...loaded.flatMap(groupNames)])].sort();
   const submitted = applied && search === applied.search && group === applied.group && closes === applied.closes;
   const hasFilter = Boolean(needle || group || closes);
-  const matches = submitted ? loaded : loaded.filter(
-    // The same fields the server searches across pages, so typing previews what Enter finds.
-    market => [market.title, market.yes_label, market.market_id, market.condition_id,
-      market.category, market.series_ticker, market.event_ticker]
-      .some(text => text?.toLowerCase().includes(needle)) && (!group || groupNames(market).includes(group)),
+  const localGroup = Boolean(group && loaded.some((row, index) =>
+    groupNames(row).includes(group) && !groupNames(raw[index]).includes(group)));
+  const searchable = (market: Market) => [market.title, market.yes_label, market.market_id,
+    market.condition_id, market.category, market.series_ticker, market.event_ticker]
+    .some(value => value?.toLowerCase().includes(needle));
+  const localText = Boolean(needle && loaded.some((row, index) =>
+    searchable(row) && !searchable(raw[index])));
+  const localSearch = localGroup || localText;
+  const serverMatches = submitted ? loaded : loaded.filter(
+    market => searchable(market) && (!group || groupNames(market).includes(group)),
   );
+  const local = thresholds.some(key => filters[key]) || Boolean(filters.opened || filters.closing || filters.sort);
+  const matches = discover(serverMatches, { ...filters, search: "", group: "" },
+    "value" in page ? page.value.observed_at_ms : 0);
   return <section className="market-panel" aria-label="Market browser">
     <div className="market-heading"><h2 ref={heading} data-market-destination tabIndex={-1}>Browse contracts</h2>
       <button type="button" disabled={page.loading} onClick={() => setRevision(n => n + 1)}>Refresh list</button>
@@ -126,7 +139,7 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery }: {
     <ScanGroups ids={matches.map(m => m.market_id)} provider={provider} discovery={discovery} />
     <form className="market-filters" role="search" aria-label="Find contracts" onSubmit={event => {
       event.preventDefault();
-      if (!hasFilter || page.loading) return;
+      if (!hasFilter || localSearch || page.loading) return;
       onFilter({ ...filters, pages: [""], history: [""], applied: { search, group, closes } });
       setRevision(n => n + 1);
     }}>
@@ -149,10 +162,14 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery }: {
           <option value="7d">7 days</option>
         </select>
       </label>
-      <button type="submit" disabled={!hasFilter || page.loading}>Search across pages</button>
+      <button type="submit" disabled={!hasFilter || localSearch || page.loading}>Search across pages</button>
     </form>
-    {(hasFilter || applied) && <div className="market-controls">
-      {!submitted && <span className="market-note">Text and group preview this page. Search across pages to apply all filters.</span>}
+    <DiscoveryFilters provider={provider} filters={filters} onFilter={onFilter} rows={loaded} onLabels={onLabels}
+      canLookUp={"value" in page && !page.value.stale && !page.value.provider_busy} />
+    {(hasFilter || applied || local) && <div className="market-controls">
+      {localSearch
+        ? <span className="market-note">Loaded event labels apply to this page. Clear the label or search text to search across pages.</span>
+        : !submitted && <span className="market-note">Text and group preview this page. Search across pages to apply these fields and the closing window.</span>}
       <button type="button" onClick={() => onFilter(applied ? firstPage : { ...firstPage, pages })}>Clear filters</button>
     </div>}
     {page.loading ? <p role="status">Loading {PROVIDERS[provider]} contracts…</p> : "error" in page ? <>
@@ -164,7 +181,7 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery }: {
         <Source snapshot={page.value} aged busy={page.value.provider_busy === true} />
         <div className="market-controls">
           <span className="market-note" role="status">
-            {!submitted && (needle || group) ? `${matches.length} of ${loaded.length}` : loaded.length} {loaded.length === 1 ? "contract" : "contracts"}
+            {local || !submitted && (needle || group) ? `${matches.length} of ${loaded.length}` : loaded.length} {loaded.length === 1 ? "contract" : "contracts"}
           </span>
         </div>
       </div>
@@ -176,8 +193,9 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery }: {
         {checked.missing_close > 0 && ` Excluded ${checked.missing_close} with unknown closing times.`}
       </p>}
       {page.value.provider_busy && <p className="market-caution">{PROVIDERS[provider]} is busy. Showing the last list while Krellbot retries.</p>}
+      {matches.length > 0 && <p className="market-note">Indicative prices from {PROVIDERS[provider]}. Open a contract to check executable depth. A dash means unavailable.</p>}
       {matches.length === 0
-        ? submitted ? <p role="status">No matches in the pages checked.</p> : <div>
+        ? submitted && !local ? <p role="status">No matches in the pages checked.</p> : <div>
           <p role="status">{loaded.length ? "No contracts on this page match your search." : "No contracts on this page."}</p>
           <p className="market-note">{loaded.length ? "Clear the filters to see all loaded contracts." : "Try another page or change providers."}</p>
         </div>
@@ -185,8 +203,12 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery }: {
           const outcome = market.yes_label && market.yes_label !== market.title ? market.yes_label : "";
           return <li key={market.market_id} className="market-watch-row">
             <MarketLink navigate={navigate} to={{ provider, market: market.market_id }} summary={<>
-                <span className="market-state">{market.status}</span>
-                <span className="market-note">{market.close_time ? <>Closes <Stamp time={market.close_time} /></> : "Close time unavailable"}</span>
+                <span className="market-row-meta">
+                  <span className="market-state">{market.status}</span>
+                  <span className="market-note">{market.category ?? market.event_ticker}</span>
+                  <span className="market-note">{market.close_time ? <>Closes <Stamp time={market.close_time} /></> : "Close time unavailable"}</span>
+                </span>
+                <Statistics market={market} />
               </>}>
               {market.title}
               {outcome && <span className="market-note">YES · {outcome}</span>}
@@ -274,6 +296,10 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
             <div><dt>Closes</dt><dd><Stamp time={detail.value.close_time} /></dd></div>
             {detail.value.yes_label && <div><dt>YES outcome</dt><dd>{detail.value.yes_label}</dd></div>}
             <div><dt>Contract ID</dt><dd>{market}</dd></div>
+            <div><dt>Volume · {provider === "kalshi" ? "contracts" : "dollars"}</dt><dd title={detail.value.volume}>{metric(detail.value.volume)}</dd></div>
+            <div><dt>24h volume</dt><dd title={detail.value.volume_24h}>{metric(detail.value.volume_24h)}</dd></div>
+            <div><dt>{provider === "kalshi" ? "Top bid + ask size" : "Liquidity · dollars"}</dt><dd title={detail.value.liquidity}>{metric(detail.value.liquidity)}</dd></div>
+            <div><dt>Last YES trade</dt><dd title={detail.value.last_price}>{detail.value.last_price ? formatPrice(detail.value.last_price) : "—"}</dd></div>
           </dl>
           {unavailable && <p className={detail.value.origin === "Fixture" ? "market-note" : "market-caution"}>{unavailable}</p>}
           <DisclosureSection title="Resolution rules" bare>
@@ -286,6 +312,7 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
               {detail.value.category && <div><dt>Category</dt><dd>{detail.value.category}</dd></div>}
               {detail.value.series_ticker && <div><dt>Series</dt><dd>{detail.value.series_ticker}</dd></div>}
               {detail.value.event_ticker && <div><dt>Event</dt><dd>{detail.value.event_ticker}</dd></div>}
+              {detail.value.created_time && <div><dt>Listed</dt><dd><Stamp time={detail.value.created_time} /></dd></div>}
               {detail.value.open_time && <div><dt>Opens</dt><dd><Stamp time={detail.value.open_time} /></dd></div>}
               {detail.value.expected_expiration_time && <div><dt>Expected expiration</dt><dd><Stamp time={detail.value.expected_expiration_time} /></dd></div>}
             </dl>
@@ -297,6 +324,10 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
         {book.loading ? <p role="status">Loading order book…</p> : "error" in book ? <p role="alert">{book.error}</p> : <OrderBook book={book.value} />}
       </section>
     </div>
+    <PriceHistory provider={provider} market={market} />
+    <CompareMarkets provider={provider} revision={revision} refresh={refresh}
+      detail={"value" in detail && detail.value.provider === provider && detail.value.market_id === market ? detail.value : undefined}
+      book={"value" in book && book.value.provider === provider && book.value.market_id === market ? book.value : undefined} />
     <ArmPredictionRun provider={provider} market={market} onStarted={onStarted} refresh={detail.loading ? undefined : refresh}
       closeTime={"value" in detail ? detail.value.close_time : null}
       canArm={"value" in detail && unavailable === null} />
@@ -315,6 +346,7 @@ export function MarketsView() {
   // Remember each provider's filters and cursor stack when returning from a
   // contract. Only the visible page fetches data and owns a retry timer.
   const [filters, setFilters] = useState({ kalshi: firstPage, polymarket: firstPage });
+  const [labels, setLabels] = useState<EventLabels>(new Map());
   const view = useRef<HTMLDivElement>(null);
   const focusDestination = useRef(false);
   useEffect(() => {
@@ -366,6 +398,7 @@ export function MarketsView() {
       : location.market
       ? <Contract key={location.provider + ":" + location.market} {...location} market={location.market} navigate={navigate} onStarted={() => setStarted(n => n + 1)} />
       : <Browse discovery={discovery} watch={watch} key={location.provider} provider={location.provider} navigate={navigate}
+          labels={labels} onLabels={next => setLabels(current => new Map([...current, ...next].slice(-100)))}
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />

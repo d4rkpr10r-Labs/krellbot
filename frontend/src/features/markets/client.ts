@@ -13,7 +13,17 @@ export type Market = {
   yes_label?: string;
   status: string;
   close_time: string | null;
+  open_time?: string | null;
+  created_time?: string;
   category?: string;
+  /** Indicative public statistics only. Execution reads fresh native depth. */
+  volume?: string;
+  volume_24h?: string;
+  liquidity?: string;
+  spread?: string;
+  yes_bid?: string;
+  yes_ask?: string;
+  last_price?: string;
   series_ticker?: string;
   event_ticker?: string;
 };
@@ -31,17 +41,25 @@ export type MarketPage = Snapshot & {
   provider_busy?: boolean;
   search?: { pages_checked: number; contracts_checked: number; complete: boolean; cycle?: boolean; prior?: string; missing_close: number; groups: string[] };
 };
-export type MarketDetail = Market & Snapshot & {
+export type OutcomeIdentity = {
+  version?: string;
+  condition_id?: string;
+  yes_asset_id?: string;
+  no_asset_id?: string;
+};
+
+export type MarketDetail = Market & Snapshot & OutcomeIdentity & {
   rules: string;
   eligible?: boolean;
   eligibility_reasons?: string[];
   settlement_sources?: { name: string; url: string }[];
   resolution_source?: string;
-  open_time?: string | null;
   expected_expiration_time?: string | null;
 };
 export type Level = { price: string; quantity: string };
-export type Book = Snapshot & {
+export type Book = Snapshot & OutcomeIdentity & {
+  provider?: Provider;
+  market_id?: string;
   yes_bids: Level[];
   yes_asks: Level[];
   no_bids: Level[];

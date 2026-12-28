@@ -1,0 +1,33 @@
+/* KRELL-SIGNAL-20261010 */
+.market-research, .market-venue, .market-path {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+}
+
+.market-research .market-controls { align-items: end; }
+.market-research .market-field { flex: 1 1 16rem; }
+.market-research :is(button[aria-pressed="true"], .market-gap strong) { border-color: var(--accent); color: var(--accent); }
+.market-venue {
+  align-content: start;
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+}
+
+.market-candidates {
+  padding: 0;
+  max-height: 15rem;
+  overflow-y: auto;
+  list-style: none;
+}
+.market-candidates button { text-align: left; width: 100%; justify-content: flex-start; white-space: normal; }
+.market-candidates li + li { margin-top: var(--space-1); }
+.market-path figcaption { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: baseline; font-variant-numeric: tabular-nums; }
+.market-path time { margin-inline-start: auto; color: var(--text-secondary); }
+.market-path-grid { display: grid; grid-template-columns: 2rem minmax(0, 1fr); padding-right: var(--space-2); }
+.market-path-grid > div { display: flex; flex-direction: column; justify-content: space-between; }
+.market-path-grid svg { width: 100%; height: 9rem; overflow: visible; }
+.market-path input[type="range"] { width: calc(100% - 2rem); margin-inline-start: 2rem; accent-color: var(--accent); cursor: pointer; }
