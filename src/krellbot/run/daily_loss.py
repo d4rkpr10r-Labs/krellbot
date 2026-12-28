@@ -264,6 +264,8 @@ def attributed_records(home: Path, identity: OwnershipIdentity) -> list[tuple[st
             continue
         canonical = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+        if identity.mode == "live" and any(_qty(detail, name) != 0 for name in ("exit_qty", "stop_qty")):
+            digest = "whole-sells:" + digest
         occurrence = seen.get(digest, 0)
         seen[digest] = occurrence + 1
         out.append((digest if occurrence == 0 else f"{digest}:{occurrence}", record))
@@ -419,7 +421,17 @@ def _record_cash(
             coids, fill_ids = exit_coids(bar_ts), set()
         else:
             coids, fill_ids = set(), ids
-        value = _cash(identity.pair, side, qty, fills, coids, fill_ids, hold_coid, fee, whole=side == "buy")
+        value = _cash(
+            identity.pair,
+            side,
+            qty,
+            fills,
+            coids,
+            fill_ids,
+            hold_coid,
+            fee,
+            whole=side == "buy" or identity.mode == "live",
+        )
         if value is None:
             return None, "entry_fill_unlinked" if side == "buy" else "fill_price_unknown"
         total += value
