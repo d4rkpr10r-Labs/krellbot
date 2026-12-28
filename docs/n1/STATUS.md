@@ -1,12 +1,12 @@
 # n+1 status
 
-28 December 2026, 16:05 UTC · [main 558bde4c9](https://github.com/d4rkpr10r-Labs/krellbot/commit/558bde4c965062bfe74e92d1ce8afaee590dc74e) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
+28 December 2026, 16:47 UTC · [main 238fde79f](https://github.com/d4rkpr10r-Labs/krellbot/commit/238fde79fce632f5cf5759b7d076a4dc65a28b09) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
 
 ## Paper beta.4
 
 **28 December development evidence.** [#1163](https://github.com/d4rkpr10r-Labs/krellbot/pull/1163) landed restart recovery. [#1242](https://github.com/d4rkpr10r-Labs/krellbot/pull/1242) keeps Run, Operations and export readable around a damaged journal line. [#1244](https://github.com/d4rkpr10r-Labs/krellbot/pull/1244) closed F9. [#1245](https://github.com/d4rkpr10r-Labs/krellbot/pull/1245) closed K18 with all nine merge-group checks, container smoke and frozen package checks. The protected squash at [e7efc539f](https://github.com/d4rkpr10r-Labs/krellbot/commit/e7efc539f61ee8549db111d0187d7be1d2b4e5c4) had the expected single parent and tree. The pinned desktop preview still requires native Windows and Apple silicon verification.
 
-**Protected queue progress.** [#1247](https://github.com/d4rkpr10r-Labs/krellbot/pull/1247) at `1bf4e616f`, [#1078](https://github.com/d4rkpr10r-Labs/krellbot/pull/1078) at `5b1732e22`, [#1026](https://github.com/d4rkpr10r-Labs/krellbot/pull/1026) at `a3b49c79b`, [#1246](https://github.com/d4rkpr10r-Labs/krellbot/pull/1246) at `165fdbfeb`, [#1137](https://github.com/d4rkpr10r-Labs/krellbot/pull/1137) at `558bde4c9` landed. The K19 task remains open pending A6. Native Windows and Apple silicon verification still uses the pinned evidence.
+**Protected queue progress.** [#1247](https://github.com/d4rkpr10r-Labs/krellbot/pull/1247) at `1bf4e616f`, [#1078](https://github.com/d4rkpr10r-Labs/krellbot/pull/1078) at `5b1732e22`, [#1026](https://github.com/d4rkpr10r-Labs/krellbot/pull/1026) at `a3b49c79b`, [#1246](https://github.com/d4rkpr10r-Labs/krellbot/pull/1246) at `165fdbfeb`, [#1137](https://github.com/d4rkpr10r-Labs/krellbot/pull/1137) at `558bde4c9`, [#1077](https://github.com/d4rkpr10r-Labs/krellbot/pull/1077) at `99b17a8f4`, [#1248](https://github.com/d4rkpr10r-Labs/krellbot/pull/1248) at `164cf9da5`, [#1094](https://github.com/d4rkpr10r-Labs/krellbot/pull/1094) at `1af0dd0b4`, [#1093](https://github.com/d4rkpr10r-Labs/krellbot/pull/1093) at `301f37447`, [#1040](https://github.com/d4rkpr10r-Labs/krellbot/pull/1040) at `238fde79f` landed. The K19 task remains open pending A6. Native Windows and Apple silicon verification still uses the pinned evidence.
 
 ### Earlier beta.4 evidence
 
@@ -178,7 +178,7 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 
 ## Pull requests
 
-261 PRs opened · 214 landed on main · 37 in review · 2 drafts · 8 closed unmerged. The open n+1 heads had 28 with nine required checks passed, 0 failed or cancelled, and 11 pending or unreported. The snapshot uses the exact heads below. Landings establish delivery, and the Appendix A gates retain their independent evidence requirements.
+261 PRs opened · 218 landed on main · 33 in review · 2 drafts · 8 closed unmerged. The open n+1 heads had 30 with nine required checks passed, 0 failed or cancelled, and 5 pending or unreported. The snapshot uses the exact heads below. Landings establish delivery, and the Appendix A gates retain their independent evidence requirements.
 
 [Wave 0](waves/0.md) · [Wave 1](waves/1.md) · [Wave 2](waves/2.md) · [Wave 3](waves/3.md)
 
@@ -277,7 +277,7 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 | C-08 | [#986](https://github.com/d4rkpr10r-Labs/krellbot/pull/986) | [Landed on main at 4ee74ffb2](https://github.com/d4rkpr10r-Labs/krellbot/commit/4ee74ffb204d48990787500059eb923d9610b0dd) |
 | S-06 | [#987](https://github.com/d4rkpr10r-Labs/krellbot/pull/987) | Closed unmerged |
 | X-10 | [#988](https://github.com/d4rkpr10r-Labs/krellbot/pull/988) | [Landed on main at edd422dc2](https://github.com/d4rkpr10r-Labs/krellbot/commit/edd422dc26769f5835ec39de7559048041c7afd4) |
-| T-07b | [#989](https://github.com/d4rkpr10r-Labs/krellbot/pull/989) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/989/checks) |
+| T-07b | [#989](https://github.com/d4rkpr10r-Labs/krellbot/pull/989) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/989/checks) |
 | O-02 | [#990](https://github.com/d4rkpr10r-Labs/krellbot/pull/990) | [Landed on main at 789b617e2](https://github.com/d4rkpr10r-Labs/krellbot/commit/789b617e2717d99a91b4702dbea0396594dc9ed1) |
 | V-08 | [#991](https://github.com/d4rkpr10r-Labs/krellbot/pull/991) | [Landed on main at e945be7e2](https://github.com/d4rkpr10r-Labs/krellbot/commit/e945be7e2f55f61d165cb0023eac785cfd547c20) |
 | C-07 | [#992](https://github.com/d4rkpr10r-Labs/krellbot/pull/992) | [Landed on main at 68e550bec](https://github.com/d4rkpr10r-Labs/krellbot/commit/68e550bec0da42243a609fee522757d6c9197c69) |
@@ -325,10 +325,10 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 | T-09c | [#1034](https://github.com/d4rkpr10r-Labs/krellbot/pull/1034) | [Landed on main at 42b0bbd4b](https://github.com/d4rkpr10r-Labs/krellbot/commit/42b0bbd4b4a0900a4ddd36d119ae46e4d4eddf64) |
 | T-09d | [#1035](https://github.com/d4rkpr10r-Labs/krellbot/pull/1035) | [Landed on main at 9fe37bc0b](https://github.com/d4rkpr10r-Labs/krellbot/commit/9fe37bc0b52fb1ace67f61837551bc3adf5a3ef8) |
 | T-10 | [#1036](https://github.com/d4rkpr10r-Labs/krellbot/pull/1036) | [Landed on main at 717203481](https://github.com/d4rkpr10r-Labs/krellbot/commit/717203481da70a8b47d851a32c283a9d55e1867c) |
-| T-09e | [#1037](https://github.com/d4rkpr10r-Labs/krellbot/pull/1037) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1037/checks) |
+| T-09e | [#1037](https://github.com/d4rkpr10r-Labs/krellbot/pull/1037) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1037/checks) |
 | C-09a | [#1038](https://github.com/d4rkpr10r-Labs/krellbot/pull/1038) | [Landed on main at f5e94804b](https://github.com/d4rkpr10r-Labs/krellbot/commit/f5e94804bb77ef7e339777300bacad0e836caa0f) |
 | X-09c | [#1039](https://github.com/d4rkpr10r-Labs/krellbot/pull/1039) | [Landed on main at ee7b59a83](https://github.com/d4rkpr10r-Labs/krellbot/commit/ee7b59a838eefb7893c6cc035f9ed1036724eb10) |
-| F-04a | [#1040](https://github.com/d4rkpr10r-Labs/krellbot/pull/1040) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1040/checks) |
+| F-04a | [#1040](https://github.com/d4rkpr10r-Labs/krellbot/pull/1040) | [Landed on main at 238fde79f](https://github.com/d4rkpr10r-Labs/krellbot/commit/238fde79fce632f5cf5759b7d076a4dc65a28b09) |
 | V-10a | [#1041](https://github.com/d4rkpr10r-Labs/krellbot/pull/1041) | [Landed on main at 6594d7580](https://github.com/d4rkpr10r-Labs/krellbot/commit/6594d7580384b3ef9de5166c2c7e0e8920652ac0) |
 | O-01a | [#1042](https://github.com/d4rkpr10r-Labs/krellbot/pull/1042) | [Landed on main at 86999533a](https://github.com/d4rkpr10r-Labs/krellbot/commit/86999533a86e57c575a6daa70b0833948ece7814) |
 | R-08c | [#1043](https://github.com/d4rkpr10r-Labs/krellbot/pull/1043) | [Landed on main at 0868766ac](https://github.com/d4rkpr10r-Labs/krellbot/commit/0868766acb07ac6e61923a27b45337f634417570) |
@@ -365,26 +365,26 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 | Q-02a | [#1074](https://github.com/d4rkpr10r-Labs/krellbot/pull/1074) | [Landed on main at 208df020d](https://github.com/d4rkpr10r-Labs/krellbot/commit/208df020d204c2e28988600963120825241a88b5) |
 | R-04a | [#1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) | [Landed on main at 72795edf9](https://github.com/d4rkpr10r-Labs/krellbot/commit/72795edf920de085cbd28f770f530182e67b87e3) |
 | D-03b | [#1076](https://github.com/d4rkpr10r-Labs/krellbot/pull/1076) | [Landed on main at 9735ecb2a](https://github.com/d4rkpr10r-Labs/krellbot/commit/9735ecb2a4c04bcae1e257d925425da6340f5101) |
-| D-03c | [#1077](https://github.com/d4rkpr10r-Labs/krellbot/pull/1077) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1077/checks) |
+| D-03c | [#1077](https://github.com/d4rkpr10r-Labs/krellbot/pull/1077) | [Landed on main at 99b17a8f4](https://github.com/d4rkpr10r-Labs/krellbot/commit/99b17a8f412935681471e78fe67cc1d650eea966) |
 | T-10d | [#1078](https://github.com/d4rkpr10r-Labs/krellbot/pull/1078) | [Landed on main at 5b1732e22](https://github.com/d4rkpr10r-Labs/krellbot/commit/5b1732e226b4dca79159a50f9532d5c48d12c187) |
 | R-10b | [#1079](https://github.com/d4rkpr10r-Labs/krellbot/pull/1079) | [Landed on main at 415004d6f](https://github.com/d4rkpr10r-Labs/krellbot/commit/415004d6f561cae7732b1d5ed57d3dff9ea86139) |
 | C-04a | [#1080](https://github.com/d4rkpr10r-Labs/krellbot/pull/1080) | [Landed on main at c28fdf325](https://github.com/d4rkpr10r-Labs/krellbot/commit/c28fdf325526f0fc55b428ef6970f3bf088aa5b4) |
-| T-10e | [#1081](https://github.com/d4rkpr10r-Labs/krellbot/pull/1081) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1081/checks) |
-| R-10c | [#1082](https://github.com/d4rkpr10r-Labs/krellbot/pull/1082) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1082/checks) |
+| T-10e | [#1081](https://github.com/d4rkpr10r-Labs/krellbot/pull/1081) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1081/checks) |
+| R-10c | [#1082](https://github.com/d4rkpr10r-Labs/krellbot/pull/1082) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1082/checks) |
 | X-10c | [#1083](https://github.com/d4rkpr10r-Labs/krellbot/pull/1083) | [Landed on main at c09b6c74d](https://github.com/d4rkpr10r-Labs/krellbot/commit/c09b6c74ddaf7de8b0c82c53578bb346813494cb) |
 | V-10b | [#1084](https://github.com/d4rkpr10r-Labs/krellbot/pull/1084) | [Landed on main at 6dd9eb35a](https://github.com/d4rkpr10r-Labs/krellbot/commit/6dd9eb35aaca1824d26431dc216997bbf16847c6) |
-| O-02b | [#1085](https://github.com/d4rkpr10r-Labs/krellbot/pull/1085) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1085/checks) |
+| O-02b | [#1085](https://github.com/d4rkpr10r-Labs/krellbot/pull/1085) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1085/checks) |
 | S-06c | [#1086](https://github.com/d4rkpr10r-Labs/krellbot/pull/1086) | [Landed on main at 223df2fe8](https://github.com/d4rkpr10r-Labs/krellbot/commit/223df2fe8e75fa3f14c74ff042594fb2cc5d03d0) |
-| F-04c | [#1087](https://github.com/d4rkpr10r-Labs/krellbot/pull/1087) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1087/checks) |
+| F-04c | [#1087](https://github.com/d4rkpr10r-Labs/krellbot/pull/1087) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1087/checks) |
 | E-03b | [#1088](https://github.com/d4rkpr10r-Labs/krellbot/pull/1088) | [Landed on main at 377cedcb1](https://github.com/d4rkpr10r-Labs/krellbot/commit/377cedcb17a381ecfd0a01de97c45d1e0cfedfe2) |
 | T-10f | [#1089](https://github.com/d4rkpr10r-Labs/krellbot/pull/1089) | [Landed on main at f61742eeb](https://github.com/d4rkpr10r-Labs/krellbot/commit/f61742eeba1f281ea4a80291b99f39070beaabc9) |
 | Q-06e | [#1090](https://github.com/d4rkpr10r-Labs/krellbot/pull/1090) | [Landed on main at 204b22f85](https://github.com/d4rkpr10r-Labs/krellbot/commit/204b22f85a705cb3eec002c3aacf4e88218eb348) |
 | R-11a | [#1091](https://github.com/d4rkpr10r-Labs/krellbot/pull/1091) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1091/checks) |
 | Q-06f | [#1092](https://github.com/d4rkpr10r-Labs/krellbot/pull/1092) | [Landed on main at 44fe6d70f](https://github.com/d4rkpr10r-Labs/krellbot/commit/44fe6d70fd49ae047fa758783e61c5eea0b574b8) |
-| Q-06g | [#1093](https://github.com/d4rkpr10r-Labs/krellbot/pull/1093) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1093/checks) |
-| Q-06h | [#1094](https://github.com/d4rkpr10r-Labs/krellbot/pull/1094) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1094/checks) |
+| Q-06g | [#1093](https://github.com/d4rkpr10r-Labs/krellbot/pull/1093) | [Landed on main at 301f37447](https://github.com/d4rkpr10r-Labs/krellbot/commit/301f37447335cd7a785fa49264c473146fce5dd8) |
+| Q-06h | [#1094](https://github.com/d4rkpr10r-Labs/krellbot/pull/1094) | [Landed on main at 1af0dd0b4](https://github.com/d4rkpr10r-Labs/krellbot/commit/1af0dd0b416959bc1536e468fcf8d905dc5ba090) |
 | T-10g | [#1095](https://github.com/d4rkpr10r-Labs/krellbot/pull/1095) | [Landed on main at 6c26f4d2c](https://github.com/d4rkpr10r-Labs/krellbot/commit/6c26f4d2c842629a377dd0b7a38f17313e7e0782) |
-| C-08b | [#1096](https://github.com/d4rkpr10r-Labs/krellbot/pull/1096) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1096/checks) |
+| C-08b | [#1096](https://github.com/d4rkpr10r-Labs/krellbot/pull/1096) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1096/checks) |
 | T-10h | [#1097](https://github.com/d4rkpr10r-Labs/krellbot/pull/1097) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1097/checks) |
 | C-08d | [#1098](https://github.com/d4rkpr10r-Labs/krellbot/pull/1098) | [Landed on main at 0ac16dfef](https://github.com/d4rkpr10r-Labs/krellbot/commit/0ac16dfeffc4a59263c542b1fa371dfd17f2bc96) |
 | C-08c | [#1099](https://github.com/d4rkpr10r-Labs/krellbot/pull/1099) | [Landed on main at df13fa78d](https://github.com/d4rkpr10r-Labs/krellbot/commit/df13fa78d46785c11b209bfbba592ce1594cf244) |
@@ -409,12 +409,12 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 | F-01a | [#1118](https://github.com/d4rkpr10r-Labs/krellbot/pull/1118) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1118/checks) |
 | F-02b | [#1119](https://github.com/d4rkpr10r-Labs/krellbot/pull/1119) | [Landed on main at a5769d88a](https://github.com/d4rkpr10r-Labs/krellbot/commit/a5769d88a8fa7f3cc262e516ce6b0a419c22ffb0) |
 | D-10a | [#1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120/checks) |
-| C-11a | [#1121](https://github.com/d4rkpr10r-Labs/krellbot/pull/1121) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1121/checks) |
+| C-11a | [#1121](https://github.com/d4rkpr10r-Labs/krellbot/pull/1121) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1121/checks) |
 | F-04d | [#1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122/checks) |
 | X-07e | [#1123](https://github.com/d4rkpr10r-Labs/krellbot/pull/1123) | [Landed on main at 50336e30a](https://github.com/d4rkpr10r-Labs/krellbot/commit/50336e30afcdb7d190252038b4362b4203cc3c1d) |
 | C-11b | [#1124](https://github.com/d4rkpr10r-Labs/krellbot/pull/1124) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1124/checks) |
 | Q-04e | [#1125](https://github.com/d4rkpr10r-Labs/krellbot/pull/1125) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1125/checks) |
-| E-02a | [#1126](https://github.com/d4rkpr10r-Labs/krellbot/pull/1126) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1126/checks) |
+| E-02a | [#1126](https://github.com/d4rkpr10r-Labs/krellbot/pull/1126) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1126/checks) |
 | E-02b | [#1127](https://github.com/d4rkpr10r-Labs/krellbot/pull/1127) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1127/checks) |
 | V-10d | [#1128](https://github.com/d4rkpr10r-Labs/krellbot/pull/1128) | [Landed on main at 0634c068d](https://github.com/d4rkpr10r-Labs/krellbot/commit/0634c068d47e90410341abee63a12647a83936f2) |
 | C-11c | [#1129](https://github.com/d4rkpr10r-Labs/krellbot/pull/1129) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1129/checks) |
@@ -430,15 +430,15 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 | V-10f | [#1139](https://github.com/d4rkpr10r-Labs/krellbot/pull/1139) | [Landed on main at 141bc0eab](https://github.com/d4rkpr10r-Labs/krellbot/commit/141bc0eaba2b81220b8446e78a849431293b72d7) |
 | Q-04f | [#1140](https://github.com/d4rkpr10r-Labs/krellbot/pull/1140) | [Landed on main at 2afe1d2c7](https://github.com/d4rkpr10r-Labs/krellbot/commit/2afe1d2c7f94c300e9311a21fef1082b7fbb6db5) |
 | E-03c | [#1141](https://github.com/d4rkpr10r-Labs/krellbot/pull/1141) | [Landed on main at 0cb83d368](https://github.com/d4rkpr10r-Labs/krellbot/commit/0cb83d368a94e0aea7fb294c40cb9d4cc2e3ea14) |
-| X-02a | [#1142](https://github.com/d4rkpr10r-Labs/krellbot/pull/1142) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1142/checks) |
+| X-02a | [#1142](https://github.com/d4rkpr10r-Labs/krellbot/pull/1142) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1142/checks) |
 | X-06b | [#1143](https://github.com/d4rkpr10r-Labs/krellbot/pull/1143) | [Landed on main at e9dfc3519](https://github.com/d4rkpr10r-Labs/krellbot/commit/e9dfc35190bb5d65d12e5392fe1b10c7d86bd49a) |
 | D-08c | [#1144](https://github.com/d4rkpr10r-Labs/krellbot/pull/1144) | [Landed on main at 55bd587eb](https://github.com/d4rkpr10r-Labs/krellbot/commit/55bd587ebe01c078ed391d7bd5f6c5898ed76fb9) |
 | E-03d | [#1145](https://github.com/d4rkpr10r-Labs/krellbot/pull/1145) | [Landed on main at f06d565d5](https://github.com/d4rkpr10r-Labs/krellbot/commit/f06d565d51f87928bf0abefb321b8c0c04d2b6fc) |
 | D-05a | [#1146](https://github.com/d4rkpr10r-Labs/krellbot/pull/1146) | [Landed on main at 8a8df731d](https://github.com/d4rkpr10r-Labs/krellbot/commit/8a8df731d4ce6a14ac2e06b5af16d1bc88b04c8f) |
 | E-03e | [#1147](https://github.com/d4rkpr10r-Labs/krellbot/pull/1147) | [Landed on main at 804395019](https://github.com/d4rkpr10r-Labs/krellbot/commit/8043950192f57391cdf92adf10c3f42fde56ea48) |
 | C-05e | [#1148](https://github.com/d4rkpr10r-Labs/krellbot/pull/1148) | [Landed on main at 0ad844940](https://github.com/d4rkpr10r-Labs/krellbot/commit/0ad844940353800876006b5cdae4b01e74f7fdc3) |
-| X-03a | [#1149](https://github.com/d4rkpr10r-Labs/krellbot/pull/1149) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1149/checks) |
-| M-07a | [#1150](https://github.com/d4rkpr10r-Labs/krellbot/pull/1150) | In review · [pending or unreported required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1150/checks) |
+| X-03a | [#1149](https://github.com/d4rkpr10r-Labs/krellbot/pull/1149) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1149/checks) |
+| M-07a | [#1150](https://github.com/d4rkpr10r-Labs/krellbot/pull/1150) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1150/checks) |
 | R-12b | [#1151](https://github.com/d4rkpr10r-Labs/krellbot/pull/1151) | [Landed on main at 80cafda00](https://github.com/d4rkpr10r-Labs/krellbot/commit/80cafda008f612e44207ed35263df134c6f028ea) |
 | P-04c | [#1152](https://github.com/d4rkpr10r-Labs/krellbot/pull/1152) | [Landed on main at 1808108b9](https://github.com/d4rkpr10r-Labs/krellbot/commit/1808108b9d6284e43e38ac1e109fc704997cbcf9) |
 | V-05b | [#1153](https://github.com/d4rkpr10r-Labs/krellbot/pull/1153) | [Landed on main at 01cb65073](https://github.com/d4rkpr10r-Labs/krellbot/commit/01cb65073c4b260c04349c04986846c377e612cf) |
@@ -461,7 +461,7 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 | Risk and portfolio | in progress |
 | Forecast validity | in progress |
 | Access to both markets | in progress |
-| Funded operations | met with evidence · `PAPER_ONLY_RELEASE = True` on audited main and 42 current n+1 heads. [Earlier full-file comparison](PAPER_BOUNDARY.md). |
+| Funded operations | met with evidence · `PAPER_ONLY_RELEASE = True` on audited main and 42 previously audited n+1 heads. [Earlier full-file comparison](PAPER_BOUNDARY.md). |
 | Speed | in progress |
 
 ## Decision records
@@ -775,9 +775,9 @@ Recomputed 18 December from [the paired v2 receipt](measurements/local-49225970.
 
 ## Blockers and parallel work
 
-- The 214 tracked merge commits resolve on [current main](https://github.com/d4rkpr10r-Labs/krellbot/commit/558bde4c965062bfe74e92d1ce8afaee590dc74e). #1163 shipped restart recovery. Native Windows and Apple silicon verification still uses the pinned preview in #918. #1161 landed the DigitalOcean configuration independently of any image publication or boot authorization.
+- The 218 tracked merge commits resolve on [current main](https://github.com/d4rkpr10r-Labs/krellbot/commit/238fde79fce632f5cf5759b7d076a4dc65a28b09). #1163 shipped restart recovery. Native Windows and Apple silicon verification still uses the pinned preview in #918. #1161 landed the DigitalOcean configuration independently of any image publication or boot authorization.
 - #1137's cancelled Windows 3.10 job remains a cancellation. The replay production paths on main already use fixed arithmetic. The remaining ADR and regression prove the shipped receipts independent of the caller and decimal prototype settings. [Historical job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/50038695474/job/154254919249)
-- #1040 passed all nine checks and entered the protected squash queue. #1054 and the reporting descendants follow after the actual squash. [#1040 checks](https://github.com/d4rkpr10r-Labs/krellbot/pull/1040/checks)
+- #1040 landed through the protected squash queue with its verified tree. #1054 is testing the remaining paper-policy audit on main. #1087, #1118 and #1122 follow in order. [#1040 checks](https://github.com/d4rkpr10r-Labs/krellbot/pull/1040/checks)
 
 ### Earlier blocker and parallel-work evidence
 
