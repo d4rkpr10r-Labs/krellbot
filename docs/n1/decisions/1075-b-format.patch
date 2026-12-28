@@ -1,0 +1,30 @@
+diff --git a/src/krellbot/api/app.py b/src/krellbot/api/app.py
+--- a/src/krellbot/api/app.py
++++ b/src/krellbot/api/app.py
+@@ -2066,9 +2066,7 @@
+         if command == "operations.release_kill":
+             paper_release = release_policy.paper_only_release_active()
+             generation = inner.get("reviewed_generation") if paper_release else None
+-            if paper_release and (
+-                type(generation) is not int or not 1 <= generation <= 2**53 - 1
+-            ):
++            if paper_release and (type(generation) is not int or not 1 <= generation <= 2**53 - 1):
+                 return JSONResponse(
+                     {
+                         "schema_version": SCHEMA_VERSION,
+diff --git a/src/krellbot/application/live_gate.py b/src/krellbot/application/live_gate.py
+--- a/src/krellbot/application/live_gate.py
++++ b/src/krellbot/application/live_gate.py
+@@ -590,11 +590,7 @@
+     with _freeze_lock(home):
+         if reviewed_generation is not None:
+             record = _generation(home)
+-            if (
+-                type(reviewed_generation) is not int
+-                or not record.engaged
+-                or record.generation != reviewed_generation
+-            ):
++            if type(reviewed_generation) is not int or not record.engaged or record.generation != reviewed_generation:
+                 raise EntryFrozen("freeze_generation_changed")
+         if freeze_state(home).engaged:
+             path.parent.mkdir(parents=True, exist_ok=True)
