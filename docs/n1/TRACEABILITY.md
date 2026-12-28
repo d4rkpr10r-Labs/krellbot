@@ -2,7 +2,7 @@
 
 [The binding plan](PLAN.md) defines every acceptance test. All parent items stay open until the full gate passes. Foundations supports all rows. A child PR alone never closes a parent. See [status](STATUS.md) and the [deferred ledger](DEFERRED.md).
 
-28 December 2026, 19:08 UTC · [main 4ab02f1d8](https://github.com/d4rkpr10r-Labs/krellbot/commit/4ab02f1d816271b60dea9c726c28d9c006f9a661) · 261 PRs opened · 230 landed on main · 21 in review · 2 drafts · 8 closed unmerged. The open n+1 heads had 23 with nine required checks passed, 0 failed or cancelled, and 0 pending or unreported. The snapshot uses the exact heads below. Landings establish delivery, and the Appendix A gates retain their independent evidence requirements.
+28 December 2026, 20:07 UTC · [main 9636c8883](https://github.com/d4rkpr10r-Labs/krellbot/commit/9636c8883975469b6b7911eb89ba465a1e75b2d5) · 261 PRs opened · 231 landed on main · 20 in review · 2 drafts · 8 closed unmerged. The open n+1 heads had 19 with nine required checks passed, 0 failed or cancelled, and 3 pending or unreported. The snapshot uses the exact heads below. Landings establish delivery, and the Appendix A gates retain their independent evidence requirements.
 
 ## Appendix A · Delta
 
