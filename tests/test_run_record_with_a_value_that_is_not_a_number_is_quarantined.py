@@ -327,3 +327,57 @@ def test_a_failed_fence_write_still_holds_live_venues_beside_a_quarantined_run(h
     assert live_gate.restore_hold(home, fake.VENUE) is not None
     assert live_gate.restore_hold(home, "coinbase") is not None
     assert config.load_config(home).unread == [damaged]
+
+
+def test_invalid_quantity_with_a_bad_timestamp_still_holds_the_restored_venue(home, two_arms, live_capable_release):
+    damaged, healthy = two_arms["armed"]
+    damaged.update({"mode": "live", "owned_qty": "NaN", "armed_at_ts": "soon"})
+    _write(home, two_arms)
+    before = config.config_path(home).read_bytes()
+
+    home_backup._fence_restored_home(home, now=fake.NOW)
+    assert config.config_path(home).read_bytes() == before
+    assert live_gate.kill_state(home).engaged
+    assert live_gate.restore_hold(home, fake.VENUE) is not None
+    assert [arm.pack_id for arm in config.load_config(home).armed] == [healthy["pack_id"]]
+
+    damaged.update({"owned_qty": "0", "armed_at_ts": fake.NOW})
+    _write(home, two_arms)
+    assert not live_gate.release_kill(home).engaged
+    result = live_gate.check_live_send(home, venue=fake.VENUE, pair=BAD_PAIR)
+    assert result.code == live_gate.CODE_RESTORE_UNCONFIRMED
+    assert not result.ok
+
+
+@pytest.mark.parametrize("overflow", [False, True], ids=["plain-json", "overflowing-number"])
+@pytest.mark.parametrize("shape", ["list", "object"])
+def test_deeply_nested_invalid_cap_survives_a_healthy_run_save(home, two_arms, overflow, shape):
+    damaged, _ = two_arms["armed"]
+    # This document parses as JSON. Only the record's cap has the wrong type.
+    invalid_cap = "nonnumeric"
+    for _ in range(600):
+        invalid_cap = [invalid_cap] if shape == "list" else {"inner": invalid_cap}
+    damaged["cap"] = invalid_cap
+    if overflow:
+        damaged["owned_qty"] = "overflow-token"
+    path = config.config_path(home)
+    serialized = json.dumps(two_arms).replace('"overflow-token"', "1e400")
+    path.write_text(serialized, encoding="utf-8")
+
+    loaded = config.load_config(home)
+    assert loaded.unread_numbers
+    [quarantined] = loaded.unread
+    assert quarantined["cap"] == invalid_cap
+    assert quarantined["pack_id"] == BAD
+    [diagnostic] = _operations_alerts(home, RECORD_ALERT)
+    assert BAD in diagnostic["code"]
+    [healthy] = loaded.armed
+    assert healthy.pack_id == GOOD
+    healthy.entries_paused = True
+    config.save_config(home, loaded)
+
+    after = config.load_config(home)
+    assert after.unread == [quarantined]
+    assert [(arm.pack_id, arm.entries_paused) for arm in after.armed] == [(GOOD, True)]
+    if overflow:
+        assert '"owned_qty": 1e400' in path.read_text(encoding="utf-8")
