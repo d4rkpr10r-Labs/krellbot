@@ -53,10 +53,10 @@ def update_trace(text, pulls):
     return "\n".join(out) + "\n"
 
 
-def render(pulls, date, blockers, benchmarks, root=ROOT, waiting=(), decisions=()):
+def render(pulls, date, blockers, benchmarks, root=ROOT, waiting=(), decisions=(), *, deferred=None):
     folder = root / "docs/n1"
     trace = (folder / "TRACEABILITY.md").read_text(encoding="utf-8")
-    ledger = (folder / "DEFERRED.md").read_text(encoding="utf-8").strip()
+    ledger = ((folder / "DEFERRED.md").read_text(encoding="utf-8") if deferred is None else deferred).strip()
     if not isinstance(pulls, list):
         raise TypeError("Expected a list of pull requests")
     lines = [
