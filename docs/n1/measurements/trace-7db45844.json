@@ -1,0 +1,844 @@
+{
+  "candidate": "7db4584473a1ab006e4ba977ccf37ebfd3d82c12",
+  "purpose": "Instrumented diagnostic on a shared machine. No qualification. All 30 selections after one cold and one warm observation. Intervals within the click event include only main-thread UpdateLayoutTree or Layout events with an application source frame on top, starting after the click capture mark. They exclude subsequent style and rendering work. The animation callback is not a paint measurement.",
+  "script_sha256": "ef97650b0528599392f033e2e3644453dab4bff8f2fb17436ea07db25c61f406",
+  "trace_sha256": "0548fcb24dad3842cbf8de2aef700e1d34366b1967b87a0eeeb330ee1cd710d8",
+  "output_columns": [
+    "median_ms",
+    "p95_ms",
+    "maximum_ms"
+  ],
+  "summary": {
+    "click_ms": [
+      204.0,
+      735,
+      756
+    ],
+    "detail_ms": [
+      341.0,
+      835,
+      963
+    ],
+    "dom": [
+      5.6,
+      23.3,
+      35.3
+    ],
+    "paintBoundary": [
+      41.1,
+      120.7,
+      443.1
+    ]
+  },
+  "clicks_with_synchronous_style_or_layout": 30,
+  "pair": [
+    {
+      "pair": 0,
+      "state": "cold",
+      "browser": "156.0.8078.79",
+      "node": "v24.22.3",
+      "selected_bar_ts": "1880000000000",
+      "detail_close": "69.6489",
+      "run_ms": 30973,
+      "bottom_ms": 126,
+      "middle_ms": 112,
+      "detail_ms": 416,
+      "first_summary_ms": 30269.2,
+      "stages_ms": {
+        "queue": 6.587,
+        "load": 1145.172,
+        "compute": 19935.05,
+        "store": 2840.158,
+        "poll": 536.234,
+        "serialization": 3025.159,
+        "dispatch_and_transfer": 656.54,
+        "parse": 936.9,
+        "summary_render": 1187.4
+      },
+      "ordered_event_sha256": "a7845a75c9b71c0761dca8f19c236fa76c12e2f3c9d761816849a01e60b5a981",
+      "receipt_sha256": "57f1dfc5981501e8417df9e15056692b6a74dd08cfc38e901f012f0e70bcd708",
+      "fills_sha256": "9560b0563792c6f059ac2562c56e216c6584936a025e9e88194766cc7c6c6378",
+      "final_ledger_sha256": "bdcc41b46e8cc6171ce2d816db167c184b4da51cb7359836446159eb6573df9e"
+    },
+    {
+      "pair": 0,
+      "state": "warm",
+      "browser": "156.0.8078.79",
+      "node": "v24.22.3",
+      "selected_bar_ts": "1880000000000",
+      "detail_close": "69.6489",
+      "run_ms": 46018,
+      "bottom_ms": 119,
+      "middle_ms": 62,
+      "detail_ms": 765,
+      "first_summary_ms": 45371.0,
+      "stages_ms": {
+        "queue": 5.445,
+        "load": 3359.03,
+        "compute": 31351.994,
+        "store": 2808.515,
+        "poll": 186.745,
+        "serialization": 3725.734,
+        "dispatch_and_transfer": 691.538,
+        "parse": 1045.8,
+        "summary_render": 2196.2
+      },
+      "ordered_event_sha256": "a7845a75c9b71c0761dca8f19c236fa76c12e2f3c9d761816849a01e60b5a981",
+      "receipt_sha256": "57f1dfc5981501e8417df9e15056692b6a74dd08cfc38e901f012f0e70bcd708",
+      "fills_sha256": "9560b0563792c6f059ac2562c56e216c6584936a025e9e88194766cc7c6c6378",
+      "final_ledger_sha256": "bdcc41b46e8cc6171ce2d816db167c184b4da51cb7359836446159eb6573df9e"
+    }
+  ],
+  "selections": [
+    {
+      "index": 1000,
+      "bar_ts": "1703600000000",
+      "close": "117.2058",
+      "expected": "117.2058",
+      "mounted": 37,
+      "detail_ms": 963,
+      "click_ms": 756,
+      "dom_ms": 18.1,
+      "paintBoundary_ms": 97.6,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 4.205,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 2.477,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 4300,
+      "bar_ts": "1715480000000",
+      "close": "165.298",
+      "expected": "165.298",
+      "mounted": 37,
+      "detail_ms": 592,
+      "click_ms": 376,
+      "dom_ms": 3.3,
+      "paintBoundary_ms": 60.6,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.44,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.349,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 7600,
+      "bar_ts": "1727360000000",
+      "close": "186.7836",
+      "expected": "186.7836",
+      "mounted": 37,
+      "detail_ms": 820,
+      "click_ms": 735,
+      "dom_ms": 6.3,
+      "paintBoundary_ms": 76.7,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.142,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.686,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 10900,
+      "bar_ts": "1739240000000",
+      "close": "183.5194",
+      "expected": "183.5194",
+      "mounted": 37,
+      "detail_ms": 339,
+      "click_ms": 217,
+      "dom_ms": 7.9,
+      "paintBoundary_ms": 54.6,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.906,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.388,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 14200,
+      "bar_ts": "1751120000000",
+      "close": "175.3748",
+      "expected": "175.3748",
+      "mounted": 37,
+      "detail_ms": 211,
+      "click_ms": 140,
+      "dom_ms": 5.1,
+      "paintBoundary_ms": 34.3,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 1.124,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.535,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 17500,
+      "bar_ts": "1763000000000",
+      "close": "166.7966",
+      "expected": "166.7966",
+      "mounted": 37,
+      "detail_ms": 685,
+      "click_ms": 267,
+      "dom_ms": 15.7,
+      "paintBoundary_ms": 74.6,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 3.63,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 2.834,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 20800,
+      "bar_ts": "1774880000000",
+      "close": "111.1177",
+      "expected": "111.1177",
+      "mounted": 37,
+      "detail_ms": 569,
+      "click_ms": 363,
+      "dom_ms": 9.1,
+      "paintBoundary_ms": 120.7,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 1.711,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.376,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 24100,
+      "bar_ts": "1786760000000",
+      "close": "77.2823",
+      "expected": "77.2823",
+      "mounted": 37,
+      "detail_ms": 343,
+      "click_ms": 134,
+      "dom_ms": 3.7,
+      "paintBoundary_ms": 33.2,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.255,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.317,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 27400,
+      "bar_ts": "1798640000000",
+      "close": "74.2779",
+      "expected": "74.2779",
+      "mounted": 37,
+      "detail_ms": 835,
+      "click_ms": 671,
+      "dom_ms": 15.7,
+      "paintBoundary_ms": 443.1,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 2.524,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 1.632,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 30700,
+      "bar_ts": "1810520000000",
+      "close": "65.3524",
+      "expected": "65.3524",
+      "mounted": 37,
+      "detail_ms": 394,
+      "click_ms": 309,
+      "dom_ms": 5.5,
+      "paintBoundary_ms": 104.4,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 1.164,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.957,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 34000,
+      "bar_ts": "1822400000000",
+      "close": "73.291",
+      "expected": "73.291",
+      "mounted": 37,
+      "detail_ms": 226,
+      "click_ms": 151,
+      "dom_ms": 4.2,
+      "paintBoundary_ms": 28.9,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.65,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.392,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 37300,
+      "bar_ts": "1834280000000",
+      "close": "67.1928",
+      "expected": "67.1928",
+      "mounted": 37,
+      "detail_ms": 346,
+      "click_ms": 162,
+      "dom_ms": 6.0,
+      "paintBoundary_ms": 30.1,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 1.694,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.448,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 40600,
+      "bar_ts": "1846160000000",
+      "close": "67.0473",
+      "expected": "67.0473",
+      "mounted": 37,
+      "detail_ms": 423,
+      "click_ms": 292,
+      "dom_ms": 35.3,
+      "paintBoundary_ms": 106.8,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 8.129,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 2.721,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 43900,
+      "bar_ts": "1858040000000",
+      "close": "77.0632",
+      "expected": "77.0632",
+      "mounted": 37,
+      "detail_ms": 206,
+      "click_ms": 125,
+      "dom_ms": 3.5,
+      "paintBoundary_ms": 38.5,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.21,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.716,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 47200,
+      "bar_ts": "1869920000000",
+      "close": "107.8796",
+      "expected": "107.8796",
+      "mounted": 37,
+      "detail_ms": 281,
+      "click_ms": 180,
+      "dom_ms": 3.6,
+      "paintBoundary_ms": 26.3,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.469,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.476,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 50500,
+      "bar_ts": "1881800000000",
+      "close": "68.0871",
+      "expected": "68.0871",
+      "mounted": 37,
+      "detail_ms": 557,
+      "click_ms": 453,
+      "dom_ms": 8.0,
+      "paintBoundary_ms": 43.7,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 1.192,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.997,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 53800,
+      "bar_ts": "1893680000000",
+      "close": "78.6597",
+      "expected": "78.6597",
+      "mounted": 37,
+      "detail_ms": 135,
+      "click_ms": 104,
+      "dom_ms": 2.4,
+      "paintBoundary_ms": 20.6,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.416,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.351,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 57100,
+      "bar_ts": "1905560000000",
+      "close": "96.3284",
+      "expected": "96.3284",
+      "mounted": 37,
+      "detail_ms": 100,
+      "click_ms": 68,
+      "dom_ms": 2.1,
+      "paintBoundary_ms": 22.1,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.211,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.219,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 60400,
+      "bar_ts": "1917440000000",
+      "close": "107.1187",
+      "expected": "107.1187",
+      "mounted": 37,
+      "detail_ms": 118,
+      "click_ms": 80,
+      "dom_ms": 2.1,
+      "paintBoundary_ms": 21.4,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.274,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.282,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 63700,
+      "bar_ts": "1929320000000",
+      "close": "91.0705",
+      "expected": "91.0705",
+      "mounted": 37,
+      "detail_ms": 387,
+      "click_ms": 282,
+      "dom_ms": 15.7,
+      "paintBoundary_ms": 65.5,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 4.498,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.739,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 67000,
+      "bar_ts": "1941200000000",
+      "close": "69.8421",
+      "expected": "69.8421",
+      "mounted": 37,
+      "detail_ms": 650,
+      "click_ms": 490,
+      "dom_ms": 8.8,
+      "paintBoundary_ms": 47.7,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.445,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.471,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 70300,
+      "bar_ts": "1953080000000",
+      "close": "54.5548",
+      "expected": "54.5548",
+      "mounted": 37,
+      "detail_ms": 225,
+      "click_ms": 138,
+      "dom_ms": 4.8,
+      "paintBoundary_ms": 32.4,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 1.198,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.365,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 73600,
+      "bar_ts": "1964960000000",
+      "close": "51.7232",
+      "expected": "51.7232",
+      "mounted": 37,
+      "detail_ms": 335,
+      "click_ms": 233,
+      "dom_ms": 23.3,
+      "paintBoundary_ms": 61.6,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 6.245,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 3.069,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 76900,
+      "bar_ts": "1976840000000",
+      "close": "51.8346",
+      "expected": "51.8346",
+      "mounted": 37,
+      "detail_ms": 168,
+      "click_ms": 111,
+      "dom_ms": 2.3,
+      "paintBoundary_ms": 20.1,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.23,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.582,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 80200,
+      "bar_ts": "1988720000000",
+      "close": "61.4404",
+      "expected": "61.4404",
+      "mounted": 37,
+      "detail_ms": 416,
+      "click_ms": 278,
+      "dom_ms": 4.9,
+      "paintBoundary_ms": 35.1,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 1.282,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.615,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 83500,
+      "bar_ts": "2000600000000",
+      "close": "81.7108",
+      "expected": "81.7108",
+      "mounted": 37,
+      "detail_ms": 171,
+      "click_ms": 106,
+      "dom_ms": 4.4,
+      "paintBoundary_ms": 28.4,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 0.434,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.825,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 86800,
+      "bar_ts": "2012480000000",
+      "close": "58.8403",
+      "expected": "58.8403",
+      "mounted": 37,
+      "detail_ms": 283,
+      "click_ms": 191,
+      "dom_ms": 5.7,
+      "paintBoundary_ms": 37.6,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 1.679,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.339,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 90100,
+      "bar_ts": "2024360000000",
+      "close": "100.1879",
+      "expected": "100.1879",
+      "mounted": 37,
+      "detail_ms": 197,
+      "click_ms": 126,
+      "dom_ms": 13.9,
+      "paintBoundary_ms": 53.7,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 3.637,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 1.144,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 93400,
+      "bar_ts": "2036240000000",
+      "close": "51.6845",
+      "expected": "51.6845",
+      "mounted": 37,
+      "detail_ms": 587,
+      "click_ms": 436,
+      "dom_ms": 12.8,
+      "paintBoundary_ms": 52.8,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 1.156,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.392,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    },
+    {
+      "index": 96700,
+      "bar_ts": "2048120000000",
+      "close": "65.5748",
+      "expected": "65.5748",
+      "mounted": 37,
+      "detail_ms": 185,
+      "click_ms": 137,
+      "dom_ms": 5.0,
+      "paintBoundary_ms": 29.3,
+      "style_or_layout_in_click_with_application_stack": [
+        {
+          "event": "UpdateLayoutTree",
+          "ms": 2.856,
+          "source_line": 25,
+          "source_column": 70220
+        },
+        {
+          "event": "Layout",
+          "ms": 0.461,
+          "source_line": 25,
+          "source_column": 70220
+        }
+      ]
+    }
+  ]
+}

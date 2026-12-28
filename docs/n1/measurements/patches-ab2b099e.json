@@ -1,0 +1,38 @@
+{
+  "base": "e8dd7090a9dbd2be612f4d7a9c2befa5bf0146a3",
+  "revision": "ab2b099eebe4c7dfcc98a10a256dd7356eba1aa5",
+  "tree": "331c81c3b2468e4301ae2a2bca24d923dd57cf00",
+  "patches": [
+    {
+      "pr": 1152,
+      "input": "75ffa62671f03241432996407fcfd6d40ffc9ac8",
+      "head": "ebcf8c9b3a0bc753177725b346a9f9252a74183c",
+      "result_tree": "94cf0d51ccef584236e6a7f6191ae9ffd5dd2dcb",
+      "paths": [
+        "docs/adr/1180-single-trace-decision.md",
+        "docs/adr/1181-trace-row-transitions.md",
+        "docs/adr/1183-trace-keyboard-offset.md",
+        "docs/adr/1184-research-setup-renders.md",
+        "docs/backtest.md",
+        "frontend/e2e/trace-row-motion.spec.ts",
+        "frontend/src/features/research/ResearchView.setupIsolation.test.tsx",
+        "frontend/src/features/research/ResearchView.signal.css",
+        "frontend/src/features/research/ResearchView.stopEvidence.test.tsx",
+        "frontend/src/features/research/ResearchView.traceKeyOffsets.test.tsx",
+        "frontend/src/features/research/ResearchView.tsx"
+      ]
+    },
+    {
+      "pr": 1151,
+      "input": "e8045560e180261e09b76aa1a70bae0fb10c60a0",
+      "head": "fab6eb752e5dc5947adb9740fab00113abed2f8d",
+      "result_tree": "331c81c3b2468e4301ae2a2bca24d923dd57cf00",
+      "paths": [
+        "docs/adr/1182-observed-mark-window-binding.md",
+        "docs/global-paper-loss.md",
+        "src/krellbot/application/global_loss.py",
+        "tests/test_observed_mark_binding.py"
+      ]
+    }
+  ]
+}
