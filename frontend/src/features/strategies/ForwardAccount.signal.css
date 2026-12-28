@@ -1,0 +1,22 @@
+/* With the replay panel's rules for labels, fields, targets, lists and headings (GridReplay.signal.css). */
+.kbot-forward {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.kbot-forward__controls {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3);
+}
+/* The close's confirmation field reads like the bars beside it. */
+.kbot-forward input:not([type="file"]) {
+  padding: 10px;
+  background: var(--navy);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-field);
+  font-family: var(--font-mono);
+}
+.kbot-forward__needs li { border-top: 0; padding: var(--space-1) 0; }
+.kbot-forward__state { display: grid; gap: var(--space-1); }
+/* The status region stays mounted so a change of its text is announced. Empty, it leaves the grid and adds no gap. */
+.kbot-forward__controls > [role="status"]:empty { position: absolute; }

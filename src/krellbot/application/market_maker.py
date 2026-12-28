@@ -7,7 +7,6 @@ import re
 from contextlib import closing
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
-from itertools import count
 
 from krellbot.application.capture import INTERVAL_MS
 from krellbot.application.observation_store import ObservationStore
@@ -98,6 +97,21 @@ def replay(plan, rows) -> dict:
         return _run(plan, books, _fee_bps_for(plan["venue"]))
 
 
+def _book(row):
+    """One recorded row's book, its levels as Decimals, best first. A book that is not whole, sorted and uncrossed
+    raises."""
+    book = recorded_book(row)
+    walk(book, side="buy", quantity=LOT, limit=None, fee_bps=0)  # Every level well formed, sorted, uncrossed.
+    return {
+        "sequence": row["sequence"],
+        "observed_ms": row["observed_ms"],
+        "source": None if book["source_sequence"] is None else int(book["source_sequence"]),
+        "sample": book,
+        "bids": [(Decimal(p), Decimal(q)) for p, q in book["bids"]],
+        "asks": [(Decimal(p), Decimal(q)) for p, q in book["asks"]],
+    }
+
+
 def _books(plan, rows):
     """Check the rows and return each book's levels as Decimals, best first.
 
@@ -111,12 +125,11 @@ def _books(plan, rows):
         raise ValueError("A recorded book belongs to another market")
     books, seen, previous = [], set(), None
     for row in rows:
-        book = recorded_book(row)
-        walk(book, side="buy", quantity=LOT, limit=None, fee_bps=0)  # Every level well formed, sorted, uncrossed.
-        source = None if book["source_sequence"] is None else int(book["source_sequence"])
+        book = _book(row)
+        source = book["source"]
         if (
             row["gap"] is not None
-            or book["payload_sha256"] in seen
+            or book["sample"]["payload_sha256"] in seen
             or (
                 previous is not None
                 and (
@@ -126,17 +139,8 @@ def _books(plan, rows):
             )
         ):
             raise ValueError("The window is not an unbroken run of recorded books")
-        seen.add(book["payload_sha256"])
-        books.append(
-            {
-                "sequence": row["sequence"],
-                "observed_ms": row["observed_ms"],
-                "source": source,
-                "sample": book,
-                "bids": [(Decimal(p), Decimal(q)) for p, q in book["bids"]],
-                "asks": [(Decimal(p), Decimal(q)) for p, q in book["asks"]],
-            }
-        )
+        seen.add(book["sample"]["payload_sha256"])
+        books.append(book)
         previous = books[-1]
     return books
 
@@ -155,51 +159,139 @@ def _text(value: Decimal) -> str:
     return format(value, "f")
 
 
-def _run(plan, books, fee_bps):
-    rate = Decimal(fee_bps) / 10000
-    cash, units = Decimal(plan["cash"]), Decimal(plan["inventory"])
-    lot, cap = Decimal(plan["quantity"]), Decimal(plan["max_inventory"])
-    frozen = set(plan["frozen"])
-    # Opposing size each side can take: asks for the bid, bids for the offer.
-    depth = {"buy": Depth(asks=True), "sell": Depth(asks=False)}
-    numbers = count(1)
-    quotes: dict[str, _Quote] = {}
-    shown, events, fills, ledger = [], [], [], []
+def _amounts(pairs):
+    return [[_text(price), _text(qty)] for price, qty in pairs]
 
-    def note(sequence, quote, status, reason=None):
-        events.append(
-            {
-                "sequence": sequence,
-                "order": quote.order,
-                "side": quote.side,
-                "price": _text(quote.price),
-                "status": status,
-                "reason": reason,
-                "remaining": _text(quote.remaining),
-                "queue_ahead": _text(quote.ahead),
-            }
-        )
 
-    for index, book in enumerate(books):
+class Quoter:
+    """One bid and one offer on one market, their cash and units, read one recorded book at a time.
+
+    The one-shot replay reads every book of its window through one quoter. A forward maker account
+    (``application.forward_maker``) saves a quoter's ``state()`` between steps and restores it, so a book read in a
+    later step meets exactly the quotes, balances and spent size the replay carries to it. Run it in the depth
+    walk's decimal context: every amount stays exact or raises.
+    """
+
+    def __init__(self, plan, fee_bps, state=None):
+        self.fee_bps = fee_bps
+        self.rate = Decimal(fee_bps) / 10000
+        self.lot, self.cap = Decimal(plan["quantity"]), Decimal(plan["max_inventory"])
+        self.lifetime, self.reprice = plan["lifetime"], plan["reprice_bps"]
+        self.cash, self.units = Decimal(plan["cash"]), Decimal(plan["inventory"])
+        # Opposing size each side can take: asks for the bid, bids for the offer.
+        self.depth = {"buy": Depth(asks=True), "sell": Depth(asks=False)}
+        self.number = 0  # The last order number given.
+        self.quotes: dict[str, _Quote] = {}
+        if state is not None:
+            self.cash, self.units, self.number = Decimal(state["cash"]), Decimal(state["units"]), state["number"]
+            for q in state["quotes"]:
+                self.quotes[q["side"]] = _Quote(
+                    q["order"],
+                    q["side"],
+                    Decimal(q["price"]),
+                    Decimal(q["remaining"]),
+                    q["placed"],
+                    Decimal(q["ahead"]),
+                )
+            for side, saved in state["depth"].items():
+                self.depth[side].spent = {Decimal(p): Decimal(q) for p, q in saved["spent"]}
+                self.depth[side].beyond = [(Decimal(p), Decimal(q)) for p, q in saved["beyond"]]
+
+    def state(self) -> dict:
+        """Everything the next book needs, as JSON. Amounts are plain decimals that restore exactly."""
+        return {
+            "cash": _text(self.cash),
+            "units": _text(self.units),
+            "number": self.number,
+            "quotes": [
+                {
+                    "order": q.order,
+                    "side": q.side,
+                    "price": _text(q.price),
+                    "remaining": _text(q.remaining),
+                    "placed": q.placed,
+                    "ahead": _text(q.ahead),
+                }
+                for q in self.quotes.values()
+            ],
+            "depth": {
+                side: {"spent": _amounts(depth.spent.items()), "beyond": _amounts(depth.beyond)}
+                for side, depth in self.depth.items()
+            },
+        }
+
+    @staticmethod
+    def _event(sequence, quote, status, reason=None):
+        return {
+            "sequence": sequence,
+            "order": quote.order,
+            "side": quote.side,
+            "price": _text(quote.price),
+            "status": status,
+            "reason": reason,
+            "remaining": _text(quote.remaining),
+            "queue_ahead": _text(quote.ahead),
+        }
+
+    def cancel(self, sequence, reason) -> list:
+        """Cancel every resting quote at once, the bid first. Returns the events."""
+        return [
+            self._event(sequence, self.quotes.pop(side), "cancelled", reason)
+            for side in ("buy", "sell")
+            if side in self.quotes
+        ]
+
+    def _fill(self, sequence, order, side, price, quantity, taken, digest) -> dict:
+        """Book ``quantity`` at ``price`` from the levels ``taken``, with the exact fee. Returns the fill's row."""
+        notional = quantity * price
+        fee = notional * self.fee_bps / 10000
+        if side == "buy":
+            self.cash -= notional + fee
+            self.units += quantity
+        else:
+            self.cash += notional - fee
+            self.units -= quantity
+        return {
+            "sequence": sequence,
+            "order": order,
+            "side": side,
+            "price": _text(price),
+            "quantity": _text(quantity),
+            "fee": _text(fee),
+            "cash": _text(self.cash),
+            "inventory": _text(self.units),
+            "levels": _amounts(taken),
+            "book_sha256": digest,
+        }
+
+    def read(self, book, *, frozen=False, last=False, gap=False, closing=False):
+        """Read one book. Returns its row for the receipt's books, its events, its fills and its ledger row.
+
+        The replay passes only ``frozen`` and ``last``. An account passes ``gap`` for a book that does not follow
+        the last one it read, and ``closing`` once its close has cancelled every quote: the book then only sells
+        what the account holds into the bids it shows.
+        """
         sequence, bids, asks = book["sequence"], book["bids"], book["asks"]
-        last = index == len(books) - 1
         digest = _digest(book["sample"])
-        shown.append(
-            {
-                "sequence": sequence,
-                "observed_ms": book["observed_ms"],
-                "source_sequence": book["sample"]["source_sequence"],
-                "best_bid": book["sample"]["bids"][0][0],
-                "best_ask": book["sample"]["asks"][0][0],
-                "book_sha256": digest,
-            }
-        )
+        events, fills = [], []
+        shown = {
+            "sequence": sequence,
+            "observed_ms": book["observed_ms"],
+            "source_sequence": book["sample"]["source_sequence"],
+            "best_bid": book["sample"]["bids"][0][0],
+            "best_ask": book["sample"]["asks"][0][0],
+            "book_sha256": digest,
+        }
+        quotes, depth, rate = self.quotes, self.depth, self.rate
         with localcontext(CONTEXT):
             depth["buy"].show(asks)
             depth["sell"].show(bids)
+        # Size could have come and gone unseen since the last book, so a gap withdraws both quotes before it is read.
+        if gap:
+            events += self.cancel(sequence, "gap")
         # A frozen book withdraws the bid before the book is read.
-        if sequence in frozen and "buy" in quotes:
-            note(sequence, quotes.pop("buy"), "cancelled", "frozen")
+        if frozen and "buy" in quotes:
+            events.append(self._event(sequence, quotes.pop("buy"), "cancelled", "frozen"))
         for side in ("buy", "sell"):
             quote = quotes.get(side)
             if quote is None:
@@ -219,33 +311,12 @@ def _run(plan, books, fee_bps):
                 with localcontext(CONTEXT):
                     taken = depth[side].take(quote.remaining, quote.price)
             if not taken:
-                note(sequence, quote, "queued")
+                events.append(self._event(sequence, quote, "queued"))
                 continue
             quantity = sum((qty for _, qty in taken), ZERO)
-            notional = quantity * quote.price
-            fee = notional * fee_bps / 10000
-            if side == "buy":
-                cash -= notional + fee
-                units += quantity
-            else:
-                cash += notional - fee
-                units -= quantity
+            fills.append(self._fill(sequence, quote.order, side, quote.price, quantity, taken, digest))
             quote.remaining -= quantity
-            fills.append(
-                {
-                    "sequence": sequence,
-                    "order": quote.order,
-                    "side": side,
-                    "price": _text(quote.price),
-                    "quantity": _text(quantity),
-                    "fee": _text(fee),
-                    "cash": _text(cash),
-                    "inventory": _text(units),
-                    "levels": [[_text(price), _text(qty)] for price, qty in taken],
-                    "book_sha256": digest,
-                }
-            )
-            note(sequence, quote, "partially_filled" if quote.remaining else "filled")
+            events.append(self._event(sequence, quote, "partially_filled" if quote.remaining else "filled"))
             if not quote.remaining:
                 del quotes[side]
         best = {"buy": bids[0][0], "sell": asks[0][0]}
@@ -255,43 +326,64 @@ def _run(plan, books, fee_bps):
                 continue
             moved = abs(quote.price - best[side])
             if last:
-                note(sequence, quotes.pop(side), "cancelled", "end_of_window")
-            elif sequence - quote.placed >= plan["lifetime"]:
-                note(sequence, quotes.pop(side), "expired")
-            elif moved and moved * 10000 >= quote.price * plan["reprice_bps"]:
-                note(sequence, quotes.pop(side), "cancelled", "reprice")
-        if not last:
+                events.append(self._event(sequence, quotes.pop(side), "cancelled", "end_of_window"))
+            elif sequence - quote.placed >= self.lifetime:
+                events.append(self._event(sequence, quotes.pop(side), "expired"))
+            elif moved and moved * 10000 >= quote.price * self.reprice:
+                events.append(self._event(sequence, quotes.pop(side), "cancelled", "reprice"))
+        if closing:
+            # A close sells what is held into the bids this book shows, best first, at their own prices, and buys
+            # nothing. Size taken stays spent while its price is shown, as for a quote.
+            with localcontext(CONTEXT):
+                taken = depth["sell"].take(self.units) if self.units else []
+            for price, quantity in taken:
+                fills.append(self._fill(sequence, None, "sell", price, quantity, [(price, quantity)], digest))
+        elif not last:
             for side in ("buy", "sell"):
                 price, other = best[side], quotes.get("sell" if side == "buy" else "buy")
                 if side == "buy":
-                    size = min(lot, cap - units)
+                    size = min(self.lot, self.cap - self.units)
                     # The whole bid and its fee must be funded. No quote meets its own other side.
                     blocked = (
-                        sequence in frozen
-                        or size * price * (1 + rate) > cash
-                        or (other is not None and price >= other.price)
+                        frozen or size * price * (1 + rate) > self.cash or (other is not None and price >= other.price)
                     )
                 else:
-                    size = min(lot, units)
+                    size = min(self.lot, self.units)
                     blocked = other is not None and price <= other.price
                 if side in quotes or size <= 0 or blocked:
                     continue
-                quotes[side] = _Quote(
-                    next(numbers), side, price, size, sequence, (bids if side == "buy" else asks)[0][1]
-                )
-                note(sequence, quotes[side], "placed")
-        bid, ask = quotes.get("buy"), quotes.get("sell")
-        ledger.append(
-            {
-                "sequence": sequence,
-                "observed_ms": book["observed_ms"],
-                "frozen": sequence in frozen,
-                "cash": _text(cash),
-                "inventory": _text(units),
-                "reserved_cash": _text(bid.remaining * bid.price * (1 + rate) if bid else ZERO),
-                "reserved_units": _text(ask.remaining if ask else ZERO),
-            }
-        )
+                self.number += 1
+                quotes[side] = _Quote(self.number, side, price, size, sequence, (bids if side == "buy" else asks)[0][1])
+                events.append(self._event(sequence, quotes[side], "placed"))
+        balance = {
+            "sequence": sequence,
+            "observed_ms": book["observed_ms"],
+            "frozen": frozen,
+            "cash": _text(self.cash),
+            "inventory": _text(self.units),
+            **self.reserved(),
+        }
+        return shown, events, fills, balance
+
+    def reserved(self) -> dict:
+        """What the resting quotes hold back: the bid's whole cost and fee, and the units the offer would sell."""
+        bid, ask = self.quotes.get("buy"), self.quotes.get("sell")
+        return {
+            "reserved_cash": _text(bid.remaining * bid.price * (1 + self.rate) if bid else ZERO),
+            "reserved_units": _text(ask.remaining if ask else ZERO),
+        }
+
+
+def _run(plan, books, fee_bps):
+    quoter = Quoter(plan, fee_bps)
+    frozen = set(plan["frozen"])
+    shown, events, fills, ledger = [], [], [], []
+    for index, book in enumerate(books):
+        row, moved, filled, balance = quoter.read(book, frozen=book["sequence"] in frozen, last=index == len(books) - 1)
+        shown.append(row)
+        events.extend(moved)
+        fills.extend(filled)
+        ledger.append(balance)
     receipt = {
         "schema_version": "1",
         "mode": "paper_replay",
@@ -304,8 +396,8 @@ def _run(plan, books, fee_bps):
         "events": events,
         "fills": fills,
         "ledger": ledger,
-        "cash": _text(cash),
-        "inventory": _text(units),
+        "cash": _text(quoter.cash),
+        "inventory": _text(quoter.units),
         "books_sha256": _digest(shown),
         "ordered_events_sha256": _digest(events),
         "ordered_fill_sha256": _digest(fills),

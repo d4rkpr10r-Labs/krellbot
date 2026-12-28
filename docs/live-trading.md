@@ -162,8 +162,11 @@ stricter than the kill switch:
   records out) or released its kill switch, or the record of the restore
   cannot be read.
 
-**Pause new buys** works on paper runs only. It refuses a live run. To stop
-a live run's buys, use the kill switch.
+**Pause new buys** holds new buys for the selected live run, including after a
+restart. Exits, protective stops and order reconciliation continue. Use
+**Resume new buys** to release that run's Pause or Close hold. Resume checks
+the live authorization and independent holds. The next check still applies
+the normal entry checks. The emergency kill switch controls all live runs.
 
 **Close position** appears under **Live status** when this session confirms
 the build allows live trading. Check the strategy and exchange, then type
@@ -172,8 +175,9 @@ stop first, then sends a market sell for only the quantity the strategy
 owns on that pair. Other holdings of the coin stay untouched. If the
 exchange refuses the sell, the position has no stop. Krellbot tries to
 replace it at the next check. Verify protection at the exchange. After a
-close, new buys stay off until the run is stopped and armed again. The
-workstation cannot stop a live run yet.
+close, new buys stay off until you choose **Resume new buys** and the safety
+checks pass, or replace the run. **Stop live run** leaves any position and any
+resting exchange stop in place and ends Krellbot's management of the position.
 
 **If you sell on the exchange yourself,** Krellbot cannot link that sale to
 its own order. It then holds that run's exits until you resolve the sale in

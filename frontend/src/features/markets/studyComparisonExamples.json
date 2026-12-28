@@ -1,0 +1,3292 @@
+{
+  "counts": {
+    "common": {
+      "market": {
+        "clusters": 1,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 99
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 29
+          }
+        ],
+        "n": 1,
+        "paired": 1,
+        "unmatched": 0
+      },
+      "removed": {
+        "clusters": 1,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 99
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 29
+          }
+        ],
+        "n": 1,
+        "paired": 1,
+        "unmatched": 0
+      },
+      "spot": {
+        "clusters": 1,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 99
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 29
+          }
+        ],
+        "n": 1,
+        "paired": 1,
+        "unmatched": 0
+      }
+    },
+    "coverage": {
+      "market": {
+        "decisions": 3,
+        "forecasts": 3,
+        "no_forecast": {},
+        "resolved": 2
+      },
+      "removed": {
+        "decisions": 3,
+        "forecasts": 3,
+        "no_forecast": {},
+        "resolved": 2
+      },
+      "spot": {
+        "decisions": 3,
+        "forecasts": 2,
+        "no_forecast": {
+          "no_available_close": 1
+        },
+        "resolved": 1
+      }
+    },
+    "decisions": [
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "a21b77ae1831ba7c60016acae77ada0aaf1be57a06e154154d9e2f6086140d6b",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": null,
+            "skip": "no_available_close"
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "skipped",
+        "input_sha256": "79fe07ddb1e04910f70d0a66f18b864d6efc8d492096df91f73f0f101be19f04",
+        "outcome": "settled",
+        "reason": "no_available_close",
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "unknown",
+        "input_sha256": "80a9581d329042a5b63353077511f75c67cfa98a30416c7695d1ea87cdced859",
+        "outcome": "no_final",
+        "reason": "no_final",
+        "target_yes": null
+      }
+    ],
+    "format": "krellbot.btc-study-comparison.v1",
+    "study_sha256": "a87695998f292c93cea11f13d1aac5826f0cf2b0a2cf6132dce703a36de7b748"
+  },
+  "invalid_cases": {
+    "body": {
+      "error": {
+        "code": "invalid_study_cases",
+        "message": "Check the cases: a JSON list of 1 to 128 complete BTC study cases, one per contract."
+      }
+    },
+    "status": 400
+  },
+  "none": {
+    "common": {
+      "market": {
+        "clusters": 0,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 100
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 30
+          }
+        ],
+        "n": 0,
+        "paired": 0,
+        "unmatched": 0
+      },
+      "removed": {
+        "clusters": 0,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 100
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 30
+          }
+        ],
+        "n": 0,
+        "paired": 0,
+        "unmatched": 0
+      },
+      "spot": {
+        "clusters": 0,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 100
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 30
+          }
+        ],
+        "n": 0,
+        "paired": 0,
+        "unmatched": 0
+      }
+    },
+    "coverage": {
+      "market": {
+        "decisions": 1,
+        "forecasts": 0,
+        "no_forecast": {
+          "no_midpoint": 1
+        },
+        "resolved": 0
+      },
+      "removed": {
+        "decisions": 1,
+        "forecasts": 1,
+        "no_forecast": {},
+        "resolved": 1
+      },
+      "spot": {
+        "decisions": 1,
+        "forecasts": 1,
+        "no_forecast": {},
+        "resolved": 1
+      }
+    },
+    "decisions": [
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": null,
+            "skip": "no_midpoint"
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "080ca3887247cb12d36284ac7c0214df9d541dd2ff98fbbd6b75f16667e67ae8",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      }
+    ],
+    "format": "krellbot.btc-study-comparison.v1",
+    "study_sha256": "34794df4579bf1a18a88c8b9940ab532ee032efdb04575bf93f183cdaa8cd38b"
+  },
+  "paths": {
+    "common": {
+      "market": {
+        "clusters": 1,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 97
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 29
+          }
+        ],
+        "n": 3,
+        "paired": 3,
+        "unmatched": 0
+      },
+      "removed": {
+        "clusters": 1,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 97
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 29
+          }
+        ],
+        "n": 3,
+        "paired": 3,
+        "unmatched": 0
+      },
+      "spot": {
+        "clusters": 1,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 97
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 29
+          }
+        ],
+        "n": 3,
+        "paired": 3,
+        "unmatched": 0
+      }
+    },
+    "coverage": {
+      "market": {
+        "decisions": 11,
+        "forecasts": 7,
+        "no_forecast": {
+          "holdout_overlap": 1,
+          "no_midpoint": 1,
+          "past_cutoff": 1,
+          "unknown_reference": 1
+        },
+        "resolved": 6
+      },
+      "removed": {
+        "decisions": 11,
+        "forecasts": 8,
+        "no_forecast": {
+          "holdout_overlap": 1,
+          "past_cutoff": 1,
+          "unknown_reference": 1
+        },
+        "resolved": 7
+      },
+      "spot": {
+        "decisions": 11,
+        "forecasts": 6,
+        "no_forecast": {
+          "holdout_overlap": 1,
+          "no_available_close": 2,
+          "past_cutoff": 1,
+          "unknown_reference": 1
+        },
+        "resolved": 5
+      }
+    },
+    "decisions": [
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "fd04f15dcd926450c556922064b1e34b17e23a7192f91132a604261fc567379e",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "aabf20509cdc3ae14e43b275db72bbd239946c0c1df857bad6fda75fb73d1fe5",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.60",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.6",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "unchanged",
+        "input_sha256": "1d6b8925aa3ac164243cbda866a03eeb1f33c6b20ec175a17ba3849dcb1e0938",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": null,
+            "skip": "no_available_close"
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "skipped",
+        "input_sha256": "8da45d1a67c4669da7196e5c2e370ede475491019ffc2d93adb9a34addb03e21",
+        "outcome": "settled",
+        "reason": "no_available_close",
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": null,
+            "skip": "unknown_reference"
+          },
+          "removed": {
+            "probability_yes": null,
+            "skip": "unknown_reference"
+          },
+          "spot": {
+            "probability_yes": null,
+            "skip": "unknown_reference"
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": null,
+        "decision_ms": 1796256000101,
+        "effect": "skipped",
+        "input_sha256": "8dade50c7a4a293b90666ce30d630b7b85970c77a38fab73734b69ee5c795d78",
+        "outcome": null,
+        "reason": "unknown_reference",
+        "target_yes": null
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": null,
+            "skip": "past_cutoff"
+          },
+          "removed": {
+            "probability_yes": null,
+            "skip": "past_cutoff"
+          },
+          "spot": {
+            "probability_yes": null,
+            "skip": "past_cutoff"
+          }
+        },
+        "as_of_ms": 1796256000949,
+        "cutoff_ms": null,
+        "decision_ms": 1796256000950,
+        "effect": "too_late",
+        "input_sha256": "87e77ff512001f73b987721d195d18b1a80285f88ee3625399675d8f90d071cd",
+        "outcome": null,
+        "reason": "past_cutoff",
+        "target_yes": null
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "too_late",
+        "input_sha256": "445c11fc4cf07a5c885ce882417ea69d820c2183b373e9b76a79f90fa28f141b",
+        "outcome": "settled",
+        "reason": "outcome_known",
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": null,
+            "skip": "no_available_close"
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "too_late",
+        "input_sha256": "5807f6d1ab93ccc4f6024d7b20b3161542f32fe5b8a64998f5f921e225323607",
+        "outcome": "settled",
+        "reason": "late_publication",
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "unknown",
+        "input_sha256": "ea7506d602cf7a26ca80993b5ef3c41f40be6b950eb408a7e96aed5e1a7d2bd6",
+        "outcome": "no_final",
+        "reason": "no_final",
+        "target_yes": null
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": null,
+            "skip": "no_midpoint"
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "080ca3887247cb12d36284ac7c0214df9d541dd2ff98fbbd6b75f16667e67ae8",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": null,
+            "skip": "holdout_overlap"
+          },
+          "removed": {
+            "probability_yes": null,
+            "skip": "holdout_overlap"
+          },
+          "spot": {
+            "probability_yes": null,
+            "skip": "holdout_overlap"
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": null,
+        "decision_ms": 1796256000101,
+        "effect": "blocked",
+        "input_sha256": "8886aea0864c4e5b478e87beda96a609b0e30628668ceb8cd996c326ae35c273",
+        "outcome": null,
+        "reason": "holdout_overlap",
+        "target_yes": null
+      }
+    ],
+    "format": "krellbot.btc-study-comparison.v1",
+    "study_sha256": "b14d8f93831f8b06c2fd8ae66e45e131c7e5e205063bda84b79f5021d883763e"
+  },
+  "refused": {
+    "body": {
+      "error": {
+        "code": "holdout_locks_unreadable",
+        "message": "The local holdout locks could not be read, so no study ran."
+      }
+    },
+    "status": 503
+  },
+  "scores": {
+    "common": {
+      "market": {
+        "brier": "0.2775",
+        "clusters": 30,
+        "coverage_only": false,
+        "difference": "0",
+        "interval": [
+          "0",
+          "0"
+        ],
+        "midpoint_brier": "0.2775",
+        "n": 100,
+        "paired": 100,
+        "paired_brier": "0.2775",
+        "seed": 4703,
+        "unmatched": 0
+      },
+      "removed": {
+        "brier": "0.252225",
+        "clusters": 30,
+        "coverage_only": false,
+        "difference": "0.025275",
+        "interval": [
+          "-0.00194444444444444444444444444444444444444444444444",
+          "0.0553535353535353535353535353535353535353535353535"
+        ],
+        "midpoint_brier": "0.2775",
+        "n": 100,
+        "paired": 100,
+        "paired_brier": "0.252225",
+        "seed": 4703,
+        "unmatched": 0
+      },
+      "spot": {
+        "brier": "0.22675625",
+        "clusters": 30,
+        "coverage_only": false,
+        "difference": "0.05074375",
+        "interval": [
+          "0.0271940104166666666666666666666666666666666666667",
+          "0.074935747663551401869158878504672897196261682243"
+        ],
+        "midpoint_brier": "0.2775",
+        "n": 100,
+        "paired": 100,
+        "paired_brier": "0.22675625",
+        "seed": 4703,
+        "unmatched": 0
+      }
+    },
+    "coverage": {
+      "market": {
+        "decisions": 100,
+        "forecasts": 100,
+        "no_forecast": {},
+        "resolved": 100
+      },
+      "removed": {
+        "decisions": 100,
+        "forecasts": 100,
+        "no_forecast": {},
+        "resolved": 100
+      },
+      "spot": {
+        "decisions": 100,
+        "forecasts": 100,
+        "no_forecast": {},
+        "resolved": 100
+      }
+    },
+    "decisions": [
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "065751a2feec8c2b736a69572d3bab731afc89bef6fec8d68e7f5fa8a34ef095",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001799,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "6a76fd6db0d5316a91a16b3be4de70bfd38a35974b34e5699cc63b834dffecb0",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001798,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "cc2a314ec652cb11509316f572363bcb6de0989f77fc6669a1731d1111afab8c",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001797,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "96ad118ed7aac567cad46f93713019545707b6f811d29efe1a3e6463b3c96b4b",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001796,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "cc2c53352e20d4bc2c760884725f6f87d049c20bc0751ff76707afb3fcc55789",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001795,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "16f61704c1d08ff4cd43fed10ec07ec0e9a272c58c0bbcceb3abbcbceee529cc",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001794,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "5e6ca75d293e113ad83e2b2b2f6dc3113ee2ae33f88af1ba3ad9001fedc1eade",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001793,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "fbd152a651e5a96696948a1ae71a05899db97ff477a5e27be956a710d170d1cf",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001792,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "6324260af0e2ca317d337e9d0a687dd2bd65c3e68ec72fa5403eced8fb23295e",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001791,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "b4b52c359c284f43eed234c21ba679b2491cfff4c5f2f76b03ce8f865daf7cdf",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001790,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "d9206cb2e6e4635aa7976fae32d263b9931d3fd197e2ce9252e9d414e16ab975",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001789,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "72f9b51a255f4d7a6d4ff35488846282867f90d6ad0ab267fea95bf28f4b83e1",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001788,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "9f204a7c18511782dd7e6c012627f56ed9b64bb51f0397928e32d9f94630c438",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001787,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "c690d838c3444c2f0581045540fc2413a310a92a9748735ff5f7e152945b3051",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001786,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "21631766f53b8f394f3b213237773c48c0c608396af4ea7fc52f5380b42aae59",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001785,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "c6c7c8ec2dd7c35ef54960220ea156d65564444163e6b986422e0fe5fd2a2215",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001784,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "e022be5421195f5bc3419f5fc0a63050bcaa9da71e2b823c4e7046a5f8d42e1d",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001783,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "082443e62c5a91896817189986d8a0faa4375f9270bc4512171c01ea30b89c65",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001782,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "78cd2b278f4fcecc944157c66edaae5b4d874f52473fc96689e091ef7fe20d4a",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001781,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "54a1ed77ff6ee093f600c6e304e94d26def0b0bcf342045bb2b01a76adab0ac5",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001780,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "7a60ed10ba667cc08b298b384264c198ce697998f2c8e3236b57ba473e496e45",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001779,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "d6719bb19032d3559753acc9b1de4b96815c200770208148a7627435f36281ba",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001778,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "e313212970c069dbe0ba9301d0c58e735ad8a07bb4df8e1dc47ec29790df4d32",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001777,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "c446b76ac7c0e20560484d285d8290312415d620620e29fd47eece797983add4",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001776,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "8c86191b69ff66ca16af93f092f3c45a6111e00843a42b331cfdb1e5227e9f86",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001775,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "2b6867e6b4303859a58e8e7ce439841fb7534eb220ae47b8b71ef6babd47d1f1",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001774,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "beaa0cf7788b890438ebd692a12b574d94d7bbe992c5ea6fd0a6c69b2597ba06",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001773,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "1a6637b9cf3fb9aece3d5218b8bb4a0112bd3aa824c5758720a6f1b9b9fc0a96",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001772,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "df403fe5e682e87071784ebd8980d5522e93a260b0895096507f289932e4bab7",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001771,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "4cb01f9c01d55618bfae5496fbb2d00c40dff952181e960ca2ccd01c227bfa03",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "cb987e7e5dae1d936b961f6eb03bee07208a9bc0bdf9cdefb73c50603227a973",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001799,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "6447b22cf7ca23c323146644673c41ef290b6327ff2080b9a390f7737a1cd15b",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001798,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "8e15ca450d7bc11855d4dbe9b462b44ac153805e1ed1281b62020b06587799c0",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001797,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "03e56164aaa6fd9bde59e95cbc0f6cdc2c691041ba0d5ee7dfad0707641b24b3",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001796,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "2706f3a2d05685da23e0752560e0f03133d292883a1575ae5b98ac1a8a8a2bb1",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001795,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "322ffc14a7074adc28eb2a95683d868a572e3706ef1a625b2eed858c9ead137f",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001794,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "b31a24a5413a8b245067263de9bf0cbfada802a921fb7e11f491c4fd63dd7a89",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001793,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "c78e4289cbd1c240580656729fb501c27a5c2c77dd87f3b7ab56a7191c4ec047",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001792,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "2f1638d0dcfd9ab385e1eeb42be80b143226f199bcf10c778116653fb9a1b83b",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001791,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "ba88bdc5b46627a7d9da1dabe631c0ec65a522fecd89b58ace585e2824c17ee5",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001790,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "0deab24af866892cb584e02e2643365ed463ec3ceb8d8e70d79991e9e785fcff",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001789,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "35ac92e26c23946ff0638e032c44f4363e0c3ab4c48a6c23cd0998bf16550415",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001788,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "105d728e9d17c9106422f1308e8f80de499490567c3f6b5839e8d6316ea93106",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001787,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "a894002defc2c5ca2d375716d71e568396a039a4f76571e0a07a8e69add5d72e",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001786,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "d652e8a03eec48442bdf015f6a2bad5f13aa1fa2e75e8376031e52d71a4d250b",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001785,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "1b2b7b9b7c0368797c686c87eb7a858748561dee2d94667b94c9afbee6ccaac4",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001784,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "925a18bf8cd3d1808de131ee37a3c57482e0342afe062d094cc3d26b445136b7",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001783,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "8bc8d0a76240a6285b4d72111d3e9942c21b42314bd6a1c2256329ee8af8fe84",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001782,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "f5aa0a3a7dab9c004a316c5894dfa863590f67cf15d561f2b4a082d01f8d6979",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001781,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "bb81799531dbe0483c1f81a473c1b0c53fec52ad4ae5ec95547d07c5c41e585c",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001780,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "89f82fbf9adca7bc06909cfed42f9e79d4a90501d3cc83c1398ee62aaacdd3af",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001779,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "f733c915c86a4234a07184f218bdaf75f0cffabd9470e57d08b6e8fef9b0128c",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001778,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "b68ebe23fe2aad5ce6e6bf847cc46cec2ecee3ca48eb02be5a0ca51dd580547b",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001777,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "b8d05289db176e2c5ee8f90e60ad8eeccd897fe0d440353ab3b6234c9c62589a",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001776,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "471d7ea933a438d2058e343f978f3c67f0bf47a9b0494ede8b74b22936b47eef",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001775,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "8d655fedf3bf13fb99c73605e111e7e86d3ff7fe463836391eaa7864f4b09e84",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001774,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "6ee85219938c4eb5a9ea35c108e44d475050c20f2a780f58292d04ee4cf88587",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001773,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "b918d48f8478032f58ad93047e0cbae307c346f5deb7da1c229de176f24c393e",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001772,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "38066851184019cf101be4fa74144840d65b39db2fd45607d452011459c33d9c",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001771,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "67888ccb8c7a58d3031cfcc426837256049fb1531a1aaf9b4e6dfd2870bdbf51",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "3bc8de97ce9c7d6bd1a0ca8200094e572edd7ff2e615c3a9eef405afb6a9e137",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001799,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "28bc49c333e6d3baf4d0f2bfd7453c8c67f749b2360c241048afdff25d1193cb",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001798,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "dc8cb14f424ea752be84bb20d0a9f9968ca6cced76b3b7990a54b117a4f12727",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001797,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "3813949cbc8416ba547b50f0882806dd00bc639d307e32f910790453d98a3ce6",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001796,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "0ef8ac43fce29b1a389844d3d51b47d07e62360656c96d2a36865fb05f7defd7",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001795,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "ea6a1aa8845ea6675e91431a3a413dec18af104023ede77329b671b72ed1b44d",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001794,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "765d4c4da8d848739f5347101868b5fbf0c98677bbd1daf7f45062e54de711c8",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001793,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "6995118267086f499fa680bc09c25acb58075dee6315bc6942ba660c169bddc6",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001792,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "a472138bc1f1ec2faf9cfce077f78b10572c562e0092405cce94436a4a89c6eb",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001791,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "fbecc26f1ac214f20fad78d2f8daeca1977c4e02992f9baad5742b545a48c97e",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001790,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "c35e6aad0737b3c969b89462fbe61d1b8d8c15b0f2ac23c3bf91bdeee1306292",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001789,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "ee5f77a8f0cf077534e2639f2dc9749d0e1160ef188a71aea14a01ce86ad8040",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001788,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "ed5d40ff3658f302f1dd549f68779f5afc2ea495775a9cc0e74f9363cc4620cf",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001787,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "8866e5160d372660891f67a8e44427bb1d6aabbd4481a5fe1284dc6d981b7f81",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001786,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "e027c68273ec7efc8dedb064ca833e9b1d827aa03e0d894161e9e0b09b044f77",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001785,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "7738bbe2d57ebde961ebd6a57c7c40afd147b6e7dcf041cab2283b779d8b97b5",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001784,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "20362f130601d4e4907ea409a9bc6a9a771197ea8ab303714f4da2354663c889",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001783,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "0353886c90ef5902c2844c8e4189a7d3a19bc2089051a1ec5b5c66e885f96798",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001782,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "74ded752f62eb2f277fc835354250ffe2bc74c3755d9a8266eb617f719e0bacd",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001781,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "58d19d3bbf0935e6351aa7c1a4e1675e073866cca59a3970a3d91fc3f699970c",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001780,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "3cd9b7a44fdc938c7f5b88fc827f7221471b7682d2ffb7777b00d255549d3e6b",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001779,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "3de405567b4947739fc1f176d65054cebd0842f1a18f6fec317e15d621693564",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001778,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "d8b555b7fd7b7b6cfd63212d1a5f720d14ccd9d31039c66ad82ee0230b1073cd",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001777,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "82e8daa599f2a482d07ab3a9a4b35cd5a14f6058da12a19516706efc65a6e697",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001776,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "8b7b3ff9ffcd48e5be485bc0f7fe4033baf21e855a3e9c9ded9f208ccd38d296",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001775,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "5ee39ece97c3c6b8f000803ca756a9abfac73f4213aa0e22736d4a8f996ade73",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001774,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "3dfd6fcd2c1f6fd26bc8f433db0ffba8060cfa3cc2864519960e7b53ce5d5f9e",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001773,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "90e4d3af05fc6eb711c6e8f00e5f9003d01c6680cc15101c60d0bf47b31d47a0",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001772,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "fa053768ee842319f79dfd0cb4f1633ceb18d393ec53e3c60ab836e711906fc5",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001771,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "66f09e5d6e700ccb45651031dceb8338e9a8aa6b55cc037040bc39628c506f8a",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "1bfa8ca6122cc4392a18048efb86380447607fb485ff4e24d23d8e5d8e5d131c",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001799,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "3706cf573d3c27d7075fd2ed2a0a6dfd46ae8bb6485bd453941d02c3fa1675af",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001798,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "f3ba5d2162c8fdece5bff09df87778b5002b0ab39d2694848c29634fe919beb7",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001797,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "34c55d343368bb19d020a660d2247a50708b6459f9a1de6ecc1accff931d5067",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001796,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "794a654d2bd10a25759642556bab3f08aff95e1c519e6277f896e41021186614",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001795,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "60c89ec8c7dd4d413a7c8341590d85958b0bc0bfcd788134eecea638b745d95c",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001794,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "2e162eae419c934b53389f1960d623d2d635b54865614e3095f0109468b86146",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.40",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.5",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001793,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "82d27d162ebcb561849328eea663f9112df419b456384b5ef45c3f4284704a58",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.65",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.625",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001792,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "8d39d490a0647807629620fc3774525cf4443a36d806baa914c7982459c01e62",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001791,
+        "decision_ms": 1796256000101,
+        "effect": "failed",
+        "input_sha256": "ff6a11f15fae2fa693cf16503e4b774894b24ee9105dcfcc4467c43311c08845",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "0"
+      }
+    ],
+    "format": "krellbot.btc-study-comparison.v1",
+    "study_sha256": "58e3e4a4f1f2d6fd9e770ef162aad43f3e746ceaa5a6a37b227d7076dafb8b00"
+  },
+  "withheld": {
+    "common": {
+      "market": {
+        "clusters": 1,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 99
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 29
+          }
+        ],
+        "n": 1,
+        "paired": 1,
+        "unmatched": 0
+      },
+      "removed": {
+        "clusters": 1,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 99
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 29
+          }
+        ],
+        "n": 1,
+        "paired": 1,
+        "unmatched": 0
+      },
+      "spot": {
+        "clusters": 1,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 99
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 29
+          }
+        ],
+        "n": 1,
+        "paired": 1,
+        "unmatched": 0
+      }
+    },
+    "coverage": {
+      "market": {
+        "decisions": 3,
+        "forecasts": 1,
+        "no_forecast": {
+          "forecast_withheld": 2
+        },
+        "resolved": 1
+      },
+      "removed": {
+        "decisions": 3,
+        "forecasts": 1,
+        "no_forecast": {
+          "forecast_withheld": 2
+        },
+        "resolved": 1
+      },
+      "spot": {
+        "decisions": 3,
+        "forecasts": 1,
+        "no_forecast": {
+          "forecast_withheld": 2
+        },
+        "resolved": 1
+      }
+    },
+    "decisions": [
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": null,
+            "skip": "forecast_withheld"
+          },
+          "removed": {
+            "probability_yes": null,
+            "skip": "forecast_withheld"
+          },
+          "spot": {
+            "probability_yes": null,
+            "skip": "forecast_withheld"
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": null,
+        "decision_ms": 1796256000101,
+        "effect": "blocked",
+        "input_sha256": "deeaf9e53789b5eeefb4eee9927b5acc2b99cabb13dc141695d89a116a5a811a",
+        "outcome": null,
+        "reason": "forecast_withheld",
+        "target_yes": null
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": null,
+            "skip": "forecast_withheld"
+          },
+          "removed": {
+            "probability_yes": null,
+            "skip": "forecast_withheld"
+          },
+          "spot": {
+            "probability_yes": null,
+            "skip": "forecast_withheld"
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": null,
+        "decision_ms": 1796256000101,
+        "effect": "blocked",
+        "input_sha256": "fb2f2e15597031b5ddd47f8b06ffae66959231d823f57a1d3fcff83d67fc65e1",
+        "outcome": null,
+        "reason": "forecast_withheld",
+        "target_yes": null
+      },
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": "0.45",
+            "skip": null
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "d138d346b1a054d8fe57ee19be97ecc99c524f2676e39218661c6c53be7e63e4",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      }
+    ],
+    "format": "krellbot.btc-study-comparison.v1",
+    "study_sha256": "780bf80e1144d186a97cf8be0669eac235ef6ef79a7a6c30eb3d24c752d5573d"
+  }
+}

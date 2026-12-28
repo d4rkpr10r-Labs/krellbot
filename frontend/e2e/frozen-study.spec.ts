@@ -80,7 +80,8 @@ test("make a frozen BTC study in one home, then verify it and replay its decisio
     }
     // Nothing here saves, arms or runs. A file field also has the button role, so count the buttons themselves.
     await expect(receiver.locator("button")).toHaveText(
-      ["Frozen BTC studies", "Create study file", "Inspect study file", "Verify every decision", "Replay this decision"]);
+      ["Frozen BTC studies", "Compare your cases", "Create study file", "Inspect study file", "Verify every decision",
+        "Replay this decision"]);
     await expect(receiver.getByRole("link")).toHaveCount(0);
     // At phone width the panel does not scroll sideways, and each control is a 44 px target.
     expect(await receiver.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);

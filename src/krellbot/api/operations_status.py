@@ -7,7 +7,7 @@ import time
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from krellbot.application import live_gate, operations_status
+from krellbot.application import live_gate, observation_summary, operations_status
 from krellbot.service import supervise
 
 _BASE = "/api/v1/operations/status"
@@ -25,7 +25,11 @@ _RETRY = b"retry: 1000\r\n\r\n"  # Reopen a renewed stream after one second.
 
 
 class SharedStatus:
-    """Run data shared for up to ten seconds, never past its next tick. The freeze is read every time."""
+    """Run data shared for up to ten seconds, never past its next tick.
+
+    The freeze and the last capture pass's record are read every time. Reading the record takes no lock and writes
+    nothing, and a record that cannot be read is unknown, never a failed read (ADR 0627).
+    """
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -59,7 +63,11 @@ class SharedStatus:
                 # The snapshot reads the clock after the scheduler and the runs.
                 data = operations_status.snapshot(state.home, clock_ms=clock_ms, scheduler=scheduler)
                 self._data, self._read_at = data, time.monotonic()
-        return {**data, "frozen": live_gate.freeze_state(state.home).engaged}
+        return {
+            **data,
+            "frozen": live_gate.freeze_state(state.home).engaged,
+            "capture": observation_summary.read(state.home, clock_ms=clock_ms),
+        }
 
 
 async def stream(snapshot, permitted, *, interval=INTERVAL_S, frames=FRAMES):

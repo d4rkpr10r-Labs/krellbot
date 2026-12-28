@@ -7,6 +7,8 @@ library function `krellbot.execution.grid.replay_grid(plan, recording)`.
 
 Start from a copy of a spot pack. Change `schema_version` to `1.1`. Keep
 your entry, exit, market and risk rules. Add the following top-level field.
+**Strategies → Plan examples** also opens this grid as a draft, on candles
+or on an order book ([plan examples](trading-modes.md#start-from-a-plan-example)).
 
 ```json
 "execution": {
@@ -18,8 +20,10 @@ your entry, exit, market and risk rules. Add the following top-level field.
 }
 ```
 
-Validate accepts the plan. The paper engine cannot arm or backtest it, so
-it stays inspection-only. V1 teaching packs keep their original behavior.
+Validate accepts the plan. The paper engine cannot arm or backtest it, and
+Run cannot open it. Strategies replays it on a recording and runs it in a
+[forward paper account](forward-paper.md) on bars you send. V1 teaching
+packs keep their original behavior.
 The grid accepts the account cap and protective stop. It refuses packs
 with other risk controls that the replay cannot model.
 
@@ -112,7 +116,8 @@ JSON still equals its id, so a plan whose content changed on disk is refused. It
 also checks the plan again as validation does, so a plan marked validated by
 hand, or validated before a newer rule, is refused. The simulation starts
 from the recording's cash. It saves nothing, never arms a run and never
-writes to a paper wallet.
+writes to a paper wallet. To carry a validated grid forward on paper one
+closed bar at a time, see [Forward paper accounts](forward-paper.md).
 
 The local route is `POST /api/v1/strategies/drafts/{revision_id}/grid-replay`
 with the recording as its `application/json` body. A revision that does not

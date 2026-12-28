@@ -1,4 +1,5 @@
 import { DepthFill } from "./DepthFill";
+import { MakerAccount } from "./MakerAccount";
 import { MakerReplay } from "./MakerReplay";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCsrf } from "../../session";
@@ -195,7 +196,8 @@ function Recording({ venue, pair }: Market) {
     <div>
       <p>
         Watch up to 64 pairs. Each manual pass reads up to two due pairs per venue from public data. Pairs
-        become due after 15 seconds. Stopping keeps the recording. Paper runs and orders never use it.
+        become due after 15 seconds. Stopping keeps the recording. A maker account below steps on it. Scheduled
+        paper runs and real orders never use it.
       </p>
       <p>
         For continuous capture, the observation worker accepts <code>--spot-budget</code> from 0 to 10 per
@@ -245,6 +247,15 @@ function Recording({ venue, pair }: Market) {
       {error && view && <p>Showing the last recordings that could be read.</p>}
       {/* Mounted before any pass, so the summary is announced when it arrives. */}
       <p role="status">{view?.pass && summary(view.pass)}</p>
+      {/* The selected market's account, beside the passes that record its books. The watch list as last read says
+          whether the pair it reads is still recorded. */}
+      {pair && (
+        <MakerAccount
+          venue={venue}
+          pair={pair}
+          watched={view ? view.items.map((item) => ({ venue: item.venue, pair: item.pair })) : null}
+        />
+      )}
       {items.map((item) => (
         <div key={item.venue + ":" + item.pair}>
           <h4>

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
 import { PROVIDERS, type Market, type Provider } from "./client";
+import { ContinuousCapture } from "./ContinuousCapture";
 import { WatchCapture, WatchRecording } from "./WatchRecording";
 
 type Item = Pick<Market, "market_id" | "title" | "provider">;
@@ -66,6 +67,7 @@ export function Watchlist({ watch, url }: { watch: Watch; url: (item: Item) => s
         ? "Saved contracts across all pages. Open a contract to check current rules, prices and book coverage."
         : "Watch a contract to keep it here across pages and restarts."} Saving a contract does not arm a run.</p>
       {list.items.length > 0 && <WatchCapture coverage={list.coverage} />}
+      {list.items.length > 0 && <ContinuousCapture />}
       <ul className="market-list">{list.items.map(item => (
         <li className="market-watch-row" key={item.provider + ":" + item.market_id}>
           <div>

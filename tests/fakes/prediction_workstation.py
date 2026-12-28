@@ -43,6 +43,10 @@ class BrowserVenueFixtures(VenueFixtures):
 
 if __name__ == "__main__":
     venues = BrowserVenueFixtures(Path(os.environ["KRELLBOT_HOME"]))
+    # A spec can start the event clock later, so a restart finds the next closed bar of a forward paper account.
+    clock = venues.home / "fixture-clock-ms"
+    if clock.is_file():
+        venues.ms = max(venues.ms, int(clock.read_text(encoding="utf-8")))
     create_workstation = workstation.create_app
 
     def create_fixture_app(*args, **kwargs):

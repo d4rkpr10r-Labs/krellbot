@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
+import "./LastRunsPanel.signal.css";
 
 type Snapshot = { sequence: number; observed_ms: number; gap: string | null };
 type Item = { venue: string; pair: string; recent: Snapshot[] };
 type Queue = { model: "fifo_takers_v1"; ahead: string; repeats: number };
 type Compare = { model: "recorded_latency_v1"; delay_ms: number };
+// Where a Research fill came from: its job and bar, and the run and receipt that recorded it.
+type Source = { job_id: string; bar_ts: number; run_id: string; receipt_canonical_sha256: string };
 type Request = {
   venue: string;
   pair: string;
@@ -15,6 +18,24 @@ type Request = {
   limit: string | null;
   queue?: Queue;
   sensitivity?: Compare;
+  research?: Source & { book_sha256: string };
+};
+/**
+ * A Research fill its bar's check compared with the book recorded at the bar's open, as that check stated
+ * it (ADR 0715). A study carries exactly this, and the server finds the fill and the book again before each
+ * estimate (ADR 0717).
+ */
+type Carried = Source & {
+  venue: string;
+  pair: string;
+  fee_bps: number;
+  order: { side: string; quantity: string; price: string };
+  book: { sequence: number; observed_ms: number; age_ms: number; book_sha256: string };
+};
+/** A Research check as its panel holds it. Only a compared one, with its book's digest, can be carried. */
+export type CheckedFill = Omit<Carried, "book"> & {
+  status: string;
+  book: { sequence: number; observed_ms: number; age_ms: number; book_sha256: string | null } | null;
 };
 type Leg = { quantity: string; price: string; fee: string; order?: number };
 // One row of a depth and delay comparison. A row the recording can't support has no amounts at all.
@@ -73,6 +94,7 @@ type Result = {
   ordered_fill_sha256?: string;
   ledger_delta_sha256?: string;
   sensitivity?: Study;
+  research?: Source;
 };
 
 const unfilled = {
@@ -86,15 +108,33 @@ const unknownBecause = {
   not_recorded: "Unknown. No book was recorded this long after the snapshot.",
   read_failed: "Unknown. The recording couldn't be read just now. Try again.",
 };
+// A carried fill's delay counts from its bar's open, not from the book (ADR 0717).
+const unknownFromOpen = {
+  ...unknownBecause,
+  not_recorded: "Unknown. No book was recorded this long after the bar opened.",
+};
 // Any answer that can't be read or checked gets this. Raw error text never reaches the page.
 const unavailable = "Estimate unavailable. Refresh the recording and try again.";
 
-function refusal(status: number, code: unknown, shared: boolean, compared = false) {
+// A carried fill whose records or book changed, or could not be read. Nothing stands in for them.
+const NO_LONGER =
+  "The run's records or the recording no longer match the fill and book this study carries, or couldn't be " +
+  "read just now, so nothing was estimated. Check again above. If the check changed, reopen this study.";
+
+function refusal(status: number, code: unknown, shared: boolean, compared = false, carried = false) {
   const delay = compared ? " The delay is a whole number of milliseconds from 1 to 300,000." : "";
+  // A carried order's quantity and limit are the run's, so only what was typed here can be wrong.
+  if (status === 400 && carried)
+    return (shared ? "Check the size ahead. Use a plain decimal, and 1 to 16 orders." + delay : delay.trim()) || unavailable;
+  if (status === 409 && carried) return NO_LONGER;
   if (status === 400 && shared)
     return "Check the quantity, limit and size ahead. Use plain decimals, and 1 to 16 orders." + delay;
   if (status === 400) return "Check the quantity and limit. Use plain decimals above zero." + delay;
-  if (status === 409) return "That snapshot can't be used. Choose one with a book, or refresh the recording.";
+  if (status === 409)
+    return (
+      "That snapshot can't be used: it has no usable book, it is no longer among the pair's latest 64 recordings, " +
+      "or it couldn't be read just now. Choose another, or refresh the recording."
+    );
   // Only Tailscale answers 401: it no longer knows this login, as after a restart.
   if (status === 401) return "This page's session has ended. Reload the page and log in again.";
   if (code === "remote_read_only")
@@ -130,6 +170,26 @@ function sameQueue(queue: Result["queue"], sent: Request): boolean {
   );
 }
 
+/**
+ * Whether an answer names the Research fill that was sent, inside its receipt, on the book that was sent.
+ * Without one sent, none may come back.
+ */
+function sameSource(row: Result, sent: Request): boolean {
+  const asked = sent.research;
+  const named = row.research;
+  if (asked === undefined) return named === undefined;
+  return (
+    typeof named === "object" &&
+    named !== null &&
+    Object.keys(named).length === 4 &&
+    named.job_id === asked.job_id &&
+    named.bar_ts === asked.bar_ts &&
+    named.run_id === asked.run_id &&
+    named.receipt_canonical_sha256 === asked.receipt_canonical_sha256 &&
+    row.book_sha256 === asked.book_sha256
+  );
+}
+
 /** Whether a level names the order it went to: one of the orders sent, or none for a single order. */
 function placed(leg: Leg, sent: Request): boolean {
   const { order } = leg;
@@ -139,13 +199,16 @@ function placed(leg: Leg, sent: Request): boolean {
 
 /**
  * Whether an answer is the estimate that was asked for, with every shown field well formed and every
- * amount adding up. Amounts are compared as exact decimals, never as floats.
+ * amount adding up. Amounts are compared as exact decimals, never as floats. A carried fill's answer must
+ * also charge the run's own fee rate, `feeBps`.
  */
-function verified(row: Result, sent: Request, observedMs: number | undefined): boolean {
+function verified(row: Result, sent: Request, observedMs: number | undefined, feeBps?: number): boolean {
   if (
     typeof row !== "object" ||
     row === null ||
     row.schema_version !== "1" ||
+    !sameSource(row, sent) ||
+    (feeBps !== undefined && row.fee_bps !== feeBps) ||
     row.venue !== sent.venue ||
     row.pair !== sent.pair ||
     row.sequence !== sent.sequence ||
@@ -438,6 +501,77 @@ export function DepthFill({ item }: { item: Item }) {
   );
 }
 
+/** A compared check, as the study carries it, or null when there is nothing to carry. */
+function carriable(check: CheckedFill | null): Carried | null {
+  const book = check?.book;
+  if (!check || check.status !== "compared" || !book || book.book_sha256 === null) return null;
+  return {
+    job_id: check.job_id,
+    bar_ts: check.bar_ts,
+    venue: check.venue,
+    pair: check.pair,
+    fee_bps: check.fee_bps,
+    run_id: check.run_id,
+    receipt_canonical_sha256: check.receipt_canonical_sha256,
+    order: { side: check.order.side, quantity: check.order.quantity, price: check.order.price },
+    book: { sequence: book.sequence, observed_ms: book.observed_ms, age_ms: book.age_ms, book_sha256: book.book_sha256 },
+  };
+}
+
+/** Whether two checks carry the same fill on the same book, for the same run and receipt, at the same fee. */
+function sameCarry(a: Carried, b: Carried | null): boolean {
+  return (
+    b !== null &&
+    [a.job_id, a.bar_ts, a.venue, a.pair, a.fee_bps, a.run_id, a.receipt_canonical_sha256].every(
+      (value, i) => value === [b.job_id, b.bar_ts, b.venue, b.pair, b.fee_bps, b.run_id, b.receipt_canonical_sha256][i],
+    ) &&
+    a.order.side === b.order.side &&
+    a.order.quantity === b.order.quantity &&
+    a.order.price === b.order.price &&
+    a.book.sequence === b.book.sequence &&
+    a.book.observed_ms === b.book.observed_ms &&
+    a.book.book_sha256 === b.book.book_sha256
+  );
+}
+
+/**
+ * The same study for a Research fill its bar's check compared (M-04b, ADR 0717). It carries the check as it
+ * stood when opened: the order, the book and the run's fee rate are not typed here, and a later check never
+ * replaces them, or anything typed, while it is open. Closing it and opening it again carries the latest
+ * check. A check in flight keeps the one before it, so the study stays open while the panel checks again.
+ */
+export function CarriedDepthFill({ latest, busy }: { latest: CheckedFill | null; busy: boolean }) {
+  const [settled, setSettled] = useState<CheckedFill | null>(latest);
+  const [carried, setCarried] = useState<Carried | null>(null);
+  if (!busy && latest !== settled) setSettled(latest);
+  const ready = carriable(settled);
+  if (carried === null && ready === null) return null;
+  return (
+    <div className="kbot-paper-runs">
+      <details
+        className="kbot-paper-runs__export-details"
+        onToggle={(e) => setCarried(e.currentTarget.open ? ready : null)}
+      >
+        <summary>Vary depth, delay and queue for this fill</summary>
+        {/* Mounted empty with the study, so a notice is announced once, politely, when it appears. */}
+        {carried && (
+          <p aria-live="polite">
+            {sameCarry(carried, ready)
+              ? ""
+              : ready
+                ? "The check above now names another fill or book. This study keeps the ones it opened with: close " +
+                  "it and open it again to carry the new check."
+                : "The latest check did not compare this fill, for the reason shown above. This study keeps the " +
+                  "fill and book it opened with, and an estimate is refused if they no longer match the run's " +
+                  "records and the recording."}
+          </p>
+        )}
+        {carried && <Simulation item={{ venue: carried.venue, pair: carried.pair, recent: [] }} carried={carried} />}
+      </details>
+    </div>
+  );
+}
+
 function Estimate({ result }: { result: Result }) {
   const at = plainTime(result.observed_ms, { seconds: true });
   return (
@@ -502,7 +636,22 @@ function BookUsed({ sequence, observedMs }: { sequence: number; observedMs: numb
   );
 }
 
-function Comparison({ study, observedMs }: { study: Study; observedMs: number }) {
+/**
+ * `observedMs` is the chosen book's time, and a delayed row's recorded delay counts from `originMs`: the bar's
+ * open when `fromOpen`, as for a carried fill.
+ */
+function Comparison({
+  study,
+  observedMs,
+  originMs,
+  fromOpen,
+}: {
+  study: Study;
+  observedMs: number;
+  originMs: number;
+  fromOpen: boolean;
+}) {
+  const because = fromOpen ? unknownFromOpen : unknownBecause;
   return (
     <>
       <p>
@@ -526,11 +675,14 @@ function Comparison({ study, observedMs }: { study: Study; observedMs: number })
                 <th scope="row">{v.levels === 1 ? "Best level only" : `Up to ${v.levels} levels`}</th>
                 <td>{v.delay_ms === 0 ? "None" : milliseconds(v.delay_ms)}</td>
                 {v.status === "unavailable" ? (
-                  <td colSpan={6}>{unknownBecause[v.reason as keyof typeof unknownBecause]}</td>
+                  <td colSpan={6}>{because[v.reason as keyof typeof unknownBecause]}</td>
                 ) : (
                   <>
                     <td>
-                      <BookUsed sequence={v.sequence} observedMs={observedMs + v.effective_delay_ms} />
+                      <BookUsed
+                        sequence={v.sequence}
+                        observedMs={v.delay_ms === 0 ? observedMs : originMs + v.effective_delay_ms}
+                      />
                     </td>
                     <td className="kbot-paper-runs__num">{milliseconds(v.effective_delay_ms)}</td>
                     <td className="kbot-paper-runs__num">{v.filled}</td>
@@ -551,7 +703,49 @@ function Comparison({ study, observedMs }: { study: Study; observedMs: number })
   );
 }
 
-function Simulation({ item }: { item: Item }) {
+// The amounts a depth study takes, as the server checks them: a carried quantity must already be one.
+const AMOUNT = /^[0-9]{1,12}(?:\.[0-9]{1,18})?$/;
+const EARLIER_LABEL = "Show earlier snapshots";
+const UNLISTED = "Earlier snapshots couldn't be listed just now. Refresh the recording and try again.";
+
+/** Each sequence once, the first given winning, in the study's order: by sequence, oldest first. */
+function inOrder(rows: Snapshot[]): Snapshot[] {
+  const seen = new Map<number, Snapshot>();
+  for (const row of rows) if (!seen.has(row.sequence)) seen.set(row.sequence, row);
+  return [...seen.values()].sort((a, b) => a.sequence - b.sequence);
+}
+
+/**
+ * The pair's latest recordings as the server listed them, or null unless the answer is that list: this
+ * market, at most 64 rows, each sequence once and in order. Times stay as recorded, so a clock that stepped
+ * back shows an earlier time on a later row.
+ */
+function listedSnapshots(raw: unknown, item: Item): Snapshot[] | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { schema_version: version, venue, pair, snapshots } = raw as Record<string, unknown>;
+  if (version !== "1" || venue !== item.venue || pair !== item.pair || !Array.isArray(snapshots) || snapshots.length > 64)
+    return null;
+  const rows: Snapshot[] = [];
+  for (const row of snapshots as unknown[]) {
+    if (typeof row !== "object" || row === null) return null;
+    const { sequence, observed_ms: observedMs, gap } = row as Record<string, unknown>;
+    if (
+      typeof sequence !== "number" ||
+      !Number.isSafeInteger(sequence) ||
+      sequence < 1 ||
+      typeof observedMs !== "number" ||
+      !Number.isSafeInteger(observedMs) ||
+      observedMs < 0 ||
+      (gap !== null && typeof gap !== "string") ||
+      (rows.length > 0 && sequence <= rows[rows.length - 1].sequence)
+    )
+      return null;
+    rows.push({ sequence, observed_ms: observedMs, gap });
+  }
+  return rows;
+}
+
+function Simulation({ item, carried }: { item: Item; carried?: Carried }) {
   // The snapshot as it was when picked. A refresh can drop it from the five rows listed, but the server
   // still accepts the pair's latest 64, so it stays an option and every answer is checked against it.
   const [chosen, setChosen] = useState<Snapshot | null>(null);
@@ -566,8 +760,21 @@ function Simulation({ item }: { item: Item }) {
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The pair's latest recordings, listed on request: a typed order may use any of them.
+  const [earlier, setEarlier] = useState<Snapshot[] | null>(null);
+  const [listing, setListing] = useState(false);
+  const [listError, setListError] = useState("");
+  // What the last listing found, cleared while the next one loads so each is announced once.
+  const [listed, setListed] = useState("");
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  const lister = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      active.current?.abort();
+      lister.current?.abort();
+    },
+    [],
+  );
 
   // Any edit also stops a running estimate, so an answer for the old fields never shows beside new ones.
   function clear() {
@@ -577,18 +784,56 @@ function Simulation({ item }: { item: Item }) {
     setResult(null);
     setError("");
   }
-  const snapshots = chosen
-    ? [...item.recent.filter((r) => r.sequence !== chosen.sequence), chosen].sort(
-        (a, b) => a.sequence - b.sequence,
-      )
-    : item.recent;
+  // The chosen snapshot as picked, then the latest five, then any listed on request.
+  const snapshots = inOrder([...(chosen ? [chosen] : []), ...item.recent, ...(earlier ?? [])]);
   function choose(value: string) {
     const row = snapshots.find((r) => String(r.sequence) === value);
     setChosen(row ? { sequence: row.sequence, observed_ms: row.observed_ms, gap: row.gap } : null);
   }
+  async function showEarlier() {
+    // Like the estimate, a repeated press while the list loads sends nothing more.
+    if (lister.current) return;
+    const controller = new AbortController();
+    lister.current = controller;
+    setListing(true);
+    setListError("");
+    setListed("");
+    try {
+      const query = new URLSearchParams({ venue: item.venue, pair: item.pair });
+      const response = await fetch(`/api/v1/paper/depth-fill/snapshots?${query}`, {
+        credentials: "same-origin",
+        signal: controller.signal,
+        redirect: "error",
+      });
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        const ended = response.status === 401 || response.status === 403;
+        setListError(ended ? refusal(response.status, null, false) : UNLISTED);
+        return;
+      }
+      const rows = listedSnapshots(await response.json(), item);
+      if (controller.signal.aborted) return;
+      if (rows === null) setListError(UNLISTED);
+      else {
+        setEarlier(rows);
+        setListed(
+          rows.length
+            ? `Listed the pair's latest ${rows.length} recordings, oldest first, at their recorded times.`
+            : "The pair has no recordings to list.",
+        );
+      }
+    } catch {
+      if (!controller.signal.aborted) setListError(UNLISTED);
+    } finally {
+      if (!controller.signal.aborted) {
+        lister.current = null;
+        setListing(false);
+      }
+    }
+  }
   async function simulate() {
     // The button stays focusable while an estimate runs, so a repeated press must not send a second one.
-    const snapshot = chosen;
+    const snapshot = carried ? { sequence: carried.book.sequence, observed_ms: carried.book.observed_ms } : chosen;
     if (active.current || snapshot === null) return;
     clear();
     const controller = new AbortController();
@@ -598,11 +843,23 @@ function Simulation({ item }: { item: Item }) {
       venue: item.venue,
       pair: item.pair,
       sequence: snapshot.sequence,
-      side,
-      quantity,
-      limit: limit || null,
+      // A carried fill's side, quantity and limit are the run's, sent exactly as its check stated them.
+      side: carried ? carried.order.side : side,
+      quantity: carried ? carried.order.quantity : quantity,
+      limit: carried ? null : limit || null,
       ...(share ? { queue: { model: "fifo_takers_v1" as const, ahead, repeats: Number(repeats) } } : {}),
       ...(compare ? { sensitivity: { model: "recorded_latency_v1" as const, delay_ms: Number(delay) } } : {}),
+      ...(carried
+        ? {
+            research: {
+              job_id: carried.job_id,
+              bar_ts: carried.bar_ts,
+              run_id: carried.run_id,
+              receipt_canonical_sha256: carried.receipt_canonical_sha256,
+              book_sha256: carried.book.book_sha256,
+            },
+          }
+        : {}),
     };
     try {
       const response = await fetch("/api/v1/paper/depth-fill", {
@@ -617,12 +874,14 @@ function Simulation({ item }: { item: Item }) {
       if (!response.ok) {
         const code = response.status === 403 ? (await response.json().catch(() => null))?.code : null;
         if (!controller.signal.aborted)
-          setError(refusal(response.status, code, sent.queue !== undefined, sent.sensitivity !== undefined));
+          setError(
+            refusal(response.status, code, sent.queue !== undefined, sent.sensitivity !== undefined, Boolean(carried)),
+          );
         return;
       }
       const row = (await response.json()) as Result;
       if (controller.signal.aborted) return;
-      if (verified(row, sent, snapshot.observed_ms)) setResult(row);
+      if (verified(row, sent, snapshot.observed_ms, carried?.fee_bps)) setResult(row);
       else setError(unavailable);
     } catch {
       if (!controller.signal.aborted) setError(unavailable);
@@ -633,47 +892,88 @@ function Simulation({ item }: { item: Item }) {
       }
     }
   }
+  if (carried && !AMOUNT.test(carried.order.quantity))
+    return <p>This fill's quantity has more digits than a depth study takes, so it is not carried: nothing is rounded.</p>;
   return (
     <div>
-      <p>
-        This is an estimate from one recorded book, not a fill. Depth-constrained v1 uses only the
-        displayed quantities at that time. It assumes enough cash or inventory, with no latency. It assumes
-        no queue unless you share depth in arrival order. Each level is charged the paper venue's taker
-        rate, exactly, with no rounding. Paper fills round fees down to the pair's price decimals.
-        Snapshots with a failed read have no book. Nothing here changes a balance, a run or an order.
-      </p>
+      {carried ? (
+        <>
+          <p>
+            {carried.order.side === "buy" ? "Buy" : "Sell"} {carried.order.quantity}, the backtest's first fill on this
+            bar at {carried.order.price}, in job <code>{carried.job_id}</code>. Book #{carried.book.sequence}, recorded{" "}
+            {milliseconds(carried.book.age_ms)} before the bar opened. Fee: the run's {carried.fee_bps} bps.
+          </p>
+          <p>
+            Carried exactly as checked above, so only depth, delay and queue change here. Before each estimate,
+            Krellbot finds this fill and this book again in the run's records and the recording, and refuses if
+            either changed. A delay counts from the bar's open. Each estimate walks recorded books for this order
+            alone or, with depth shared in arrival order, for identical copies of it after a hypothetical order
+            ahead. It is not a fill. Nothing here changes the backtest, a balance, a run or an order. Reloading the
+            page closes this study.
+          </p>
+        </>
+      ) : (
+        <p>
+          This is an estimate from one recorded book, not a fill. Depth-constrained v1 uses only the
+          displayed quantities at that time. It assumes enough cash or inventory, with no latency. It assumes
+          no queue unless you share depth in arrival order. Each level is charged the paper venue's taker
+          rate, exactly, with no rounding. Paper fills round fees down to the pair's price decimals.
+          Snapshots with a failed read have no book. Nothing here changes a balance, a run or an order.
+        </p>
+      )}
+      {!carried && (
+        // Beside the order, not in it: listing changes the snapshots offered, never a typed field.
+        <div>
+          <button
+            type="button"
+            className="kbot-paper-runs__action"
+            aria-busy={listing}
+            aria-disabled={listing}
+            onClick={showEarlier}
+          >
+            {EARLIER_LABEL}
+          </button>
+          {/* Mounted empty, so each listing is announced once, politely, when it lands. */}
+          <p aria-live="polite">{listed}</p>
+          {listError && <p role="alert">{listError}</p>}
+        </div>
+      )}
       <fieldset className="kbot-paper-runs__intrabar" onChange={clear}>
-        <legend>Historical order</legend>
-        <label>
-          Book sequence
-          <select value={chosen ? String(chosen.sequence) : ""} onChange={(e) => choose(e.target.value)}>
-            <option value="">Choose a snapshot</option>
-            {snapshots.map((r) => (
-              <option
-                key={r.sequence}
-                value={r.sequence}
-                disabled={r.gap !== null && r.gap !== "missed_interval"}
-              >
-                #{r.sequence} · {plainTime(r.observed_ms, { seconds: true }).text}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Side
-          <select value={side} onChange={(e) => setSide(e.target.value)}>
-            <option value="buy">Buy</option>
-            <option value="sell">Sell</option>
-          </select>
-        </label>
-        <label>
-          Base quantity
-          <input inputMode="decimal" value={quantity} onChange={(e) => setQuantity(e.target.value)} />
-        </label>
-        <label>
-          Limit price (optional)
-          <input inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />
-        </label>
+        <legend>{carried ? "Depth, delay and queue" : "Historical order"}</legend>
+        {!carried && (
+          <>
+            <label>
+              Book sequence
+              <select value={chosen ? String(chosen.sequence) : ""} onChange={(e) => choose(e.target.value)}>
+                <option value="">Choose a snapshot</option>
+                {snapshots.map((r) => (
+                  <option
+                    key={r.sequence}
+                    value={r.sequence}
+                    disabled={r.gap !== null && r.gap !== "missed_interval"}
+                  >
+                    #{r.sequence} · {plainTime(r.observed_ms, { seconds: true }).text}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Side
+              <select value={side} onChange={(e) => setSide(e.target.value)}>
+                <option value="buy">Buy</option>
+                <option value="sell">Sell</option>
+              </select>
+            </label>
+            <label>
+              Base quantity
+              <input inputMode="decimal" value={quantity} onChange={(e) => setQuantity(e.target.value)} />
+            </label>
+            <label>
+              Limit price (optional)
+              <input inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />
+            </label>
+          </>
+        )}
         <label className="kbot-paper-runs__check">
           <input type="checkbox" checked={share} onChange={(e) => setShare(e.target.checked)} />
           Share depth in arrival order
@@ -721,7 +1021,7 @@ function Simulation({ item }: { item: Item }) {
         <button
           type="button"
           className="kbot-paper-runs__action"
-          disabled={!chosen || !quantity || (share && (!ahead || !repeats)) || (compare && !delay)}
+          disabled={(!carried && (!chosen || !quantity)) || (share && (!ahead || !repeats)) || (compare && !delay)}
           aria-disabled={busy}
           onClick={simulate}
         >
@@ -732,7 +1032,14 @@ function Simulation({ item }: { item: Item }) {
       {/* Mounted before any estimate, so a new one is announced when it arrives. */}
       <div role="status">
         {result && <Estimate result={result} />}
-        {result?.sensitivity && <Comparison study={result.sensitivity} observedMs={result.observed_ms} />}
+        {result?.sensitivity && (
+          <Comparison
+            study={result.sensitivity}
+            observedMs={result.observed_ms}
+            originMs={carried ? carried.bar_ts : result.observed_ms}
+            fromOpen={Boolean(carried)}
+          />
+        )}
       </div>
     </div>
   );

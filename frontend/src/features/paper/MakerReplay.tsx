@@ -89,7 +89,7 @@ const PLAN = "venue pair first last cash inventory max_inventory quantity lifeti
 const BOOK_SPACING_MS = 30_000;
 // The engine's words for model maker_book, the only ones shown. The workstation's own answers in
 // makerReplayExamples.json hold this copy to them.
-const ASSUMPTIONS =
+export const ASSUMPTIONS =
   "Requires an unbroken run of recorded books. A quote joins the best price of one book and fills only from " +
   "later books, at its own price, from opposing size shown at or beyond that price once no recorded size can be " +
   "ahead of it. Size shown at its price bounds the queue ahead. Size taken stays spent while its price is shown. " +
@@ -121,13 +121,13 @@ function refusal(status: number, code: unknown) {
   return UNAVAILABLE;
 }
 
-const HEX = /^[0-9a-f]{64}$/;
+export const HEX = /^[0-9a-f]{64}$/;
 const plain = (value: unknown): value is string => typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value);
 const whole = (value: unknown): value is number => Number.isSafeInteger(value);
 const isSide = (value: unknown): value is Side => value === "buy" || value === "sell";
 
 /** Whether `value` is an object with exactly these keys, so nothing unexpected is shown or saved. */
-function shaped(value: unknown, keys: string): value is Record<string, unknown> {
+export function shaped(value: unknown, keys: string): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const wanted = keys.split(" ");
   return Object.keys(value).length === wanted.length && wanted.every((key) => Object.hasOwn(value, key));
@@ -497,8 +497,8 @@ function counted(n: number, noun: string) {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
-const SIDES: Record<Side, string> = { buy: "Bid", sell: "Offer" };
-const EVENTS: Record<string, string> = {
+export const SIDES: Record<Side, string> = { buy: "Bid", sell: "Offer" };
+export const EVENTS: Record<string, string> = {
   placed: "Placed",
   queued: "Waiting",
   partially_filled: "Partly filled",
@@ -518,7 +518,7 @@ function download(bytes: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function Table({ label, head, children }: { label: string; head: string[]; children: ReactNode }) {
+export function Table({ label, head, children }: { label: string; head: string[]; children: ReactNode }) {
   return (
     <div className="kbot-paper-runs__scroll" tabIndex={0} role="region" aria-label={label}>
       <table className="kbot-paper-runs__fills">

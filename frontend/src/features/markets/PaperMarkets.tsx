@@ -1,4 +1,5 @@
 import { EventWaitGuide, WaitingCondition } from "./EventWaitGuide";
+import { FillExplanation } from "./FillExplanation";
 import { entryGate, forecastWindow, hasScheduledWork, observationAge, rotation, type EntryGate, type Slot } from "./predictionFreshness";
 import coverage from "../paper/paperCoverage.json";
 import { EventContract, useCapabilities } from "../paper/PaperContract";
@@ -147,6 +148,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
     <div id={id} className="market-setup" hidden={!show}>
       {draft !== "empty" && <>
         {show && closeTime !== undefined && <EventContract provider={provider} market={market} closeTime={closeTime} />}
+        <EventWaitGuide venue={provider} />
         <label className="market-field">Strategy setup
           <select value={setup} disabled={busy} onChange={event => setSetup(event.target.value)}>
             <option value="manual">Enter a forecast</option><option value="pack">Import a strategy pack</option>
@@ -266,6 +268,7 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
     <p>{run.last_decision
       ? <>Last decision · {run.last_decision.status.replaceAll("_", " ")}{run.last_decision.reason && " · " + run.last_decision.reason.replaceAll("_", " ")}</>
       : "Waiting for the first paper check."}</p>
+    <FillExplanation run={run} />
     <WaitingCondition provider={run.provider} state={run.state} status={run.last_decision?.status}
       reason={run.last_decision?.reason} expired={now >= run.expires_at_ms} gate={gate}
       created={run.signal?.created_ms} now={now} maxAge={coverage.events[run.provider].max_age_ms} />

@@ -1,48 +1,50 @@
-.kbot-grid-replay {
+/* The grid, basket and margin replay panel. The forward paper account panel below it shares these rules and adds its
+   own (ForwardAccount.signal.css). */
+:is(.kbot-grid-replay, .kbot-forward) {
   display: grid;
   min-width: 0;
   gap: 12px;
   overflow-wrap: anywhere;
 }
-.kbot-grid-replay label {
+:is(.kbot-grid-replay, .kbot-forward) label {
   display: grid;
   gap: 6px;
   min-width: 0;
 }
-.kbot-grid-replay :is(input, textarea) {
+:is(.kbot-grid-replay, .kbot-forward) :is(input, textarea) {
   width: 100%;
   min-width: 0;
   min-height: 44px;
   box-sizing: border-box;
   color: var(--text);
 }
-.kbot-grid-replay textarea {
+:is(.kbot-grid-replay, .kbot-forward) textarea {
   padding: 10px;
   background: var(--navy);
   border: 1px solid var(--line);
   font-family: var(--font-mono);
   resize: vertical;
 }
-.kbot-grid-replay :is(button, summary) {
+:is(.kbot-grid-replay, .kbot-forward) :is(button, summary) {
   min-height: 44px;
   min-width: 44px;
   align-content: center;
 }
-.kbot-grid-replay li {
+:is(.kbot-grid-replay, .kbot-forward) li {
   padding: 8px;
   border-top: 1px solid var(--line);
 }
-.kbot-grid-replay [role="alert"] { color: var(--danger-text); }
-.kbot-grid-replay h4 {
+:is(.kbot-grid-replay, .kbot-forward) [role="alert"] { color: var(--danger-text); }
+:is(.kbot-grid-replay, .kbot-forward) h4 {
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-title);
 }
-.kbot-grid-replay h5 {
+:is(.kbot-grid-replay, .kbot-forward) h5 {
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-title);
 }
-/* Replay keeps focus while busy, so it looks turned off without the disabled attribute. */
-.kbot-grid-replay button[aria-disabled="true"] {
+/* A busy panel's buttons keep focus, so they look turned off without the disabled attribute. */
+:is(.kbot-grid-replay, .kbot-forward) button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }

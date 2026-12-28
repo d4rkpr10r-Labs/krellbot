@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type JSX } from "react";
 import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
+import { ForwardAccount } from "./ForwardAccount";
 import { GridReplay } from "./GridReplay";
 import { parsePackJson, REPEATED_FIELD, REPEATED_FIELD_IN_FILE, repeatsAField } from "./packJson";
 import { EditorCsvExport } from "./EditorCsvExport";
@@ -13,6 +14,7 @@ import type {
   ValidationError,
 } from "./client";
 import { OwnedStrategyForm } from "./OwnedStrategyForm";
+import { PlanExamples } from "./PlanExamples";
 import { StarterPicker } from "./StarterPicker";
 import type { StarterExample } from "./StarterPicker.client";
 import {
@@ -286,8 +288,13 @@ export function Editor({
   // edits deliberately do NOT bump it: saving the currently edited draft
   // keeps applying its result (existing policy).
   const draftLifetime = useRef(0);
+  // The copy a mount opened stays named until a fresh draft replaces it.
+  const [copyShown, setCopyShown] = useState(copiedDraft !== undefined);
   const seedFreshDraft = (): void => {
     draftLifetime.current += 1;
+    // A starter, a plan example, a pack file or a new strategy is not that copy.
+    setCopyShown(false);
+    setRunningCopyOrigin(null);
   };
   // Latest-value mirrors readable from promise continuations after awaits.
   const clientRef = useRef(client);
@@ -868,6 +875,11 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <StarterPicker onPick={handleStarterPick} compact={hasDraft} />
+              <PlanExamples
+                onOpen={handleStarterPick}
+                draft={rawJson}
+                unsavedWork={hasDraft && (lastSummary === null || editedSinceSave)}
+              />
               {ownedForm && formSupported ? (
                 <OwnedStrategyForm
                   state={ownedForm}
@@ -909,7 +921,7 @@ export function Editor({
                     : `Copy of the running revision ${runningCopyOrigin.revision_id} — unsaved draft; Save creates a new revision`}
                 </p>
               ) : null}
-              {copiedDraft ? (
+              {copiedDraft && copyShown ? (
                 <p
                   className="kbot-strategy-editor__copy-origin"
                   data-testid="editor-copy-origin"
@@ -1169,6 +1181,10 @@ export function Editor({
               {replayKind && lastSummary && (
                 <GridReplay key={replayKind + lastSummary.revision_id} revision={lastSummary.revision_id}
                   kind={replayKind} plan={lastSummary.pack} />
+              )}
+              {replayKind && lastSummary && (
+                <ForwardAccount key={"forward" + replayKind + lastSummary.revision_id}
+                  revision={lastSummary.revision_id} kind={replayKind} plan={lastSummary.pack} />
               )}
               <div className="kbot-strategy-editor__actions">
                 <button

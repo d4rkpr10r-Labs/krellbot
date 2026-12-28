@@ -70,22 +70,50 @@ def _mark_path(home, key):
     return home / "run" / "observed-marks-v1" / (digest + ".json")
 
 
-def record_mark(home, venue, market, side, price, stamp):
-    """Only validated book bids or closed spot candles enter this cache."""
+def record_mark(home, venue, market, side, price, stamp, *, hours=None):
+    """Only validated book bids or closed spot candles enter this cache.
+
+    An event bid comes with its market's trading hours, ``(opened, closed)`` with the close exclusive or ``math.inf``,
+    and was read within them (ADR 1173). In the same lock hold, a cached bid read outside them loses its price and
+    keeps its time, unless this read replaces it. With ``stamp`` None the call only withdraws, and takes the lock only
+    to do so.
+    """
     key = [venue, market, side]
     path = _mark_path(home, key)
+    if stamp is None and not _cached_outside(path, key, hours):
+        return
     with home_file_lock(home, ".observed-marks.lock") as acquired:
         if not acquired:
             raise ValueError("mark_lock_busy")
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             old = json.loads(path.read_bytes())
-            if old["key"] == key and stamp < old["at_ms"] <= time.time_ns() // 1_000_000:
-                return
+            if stamp is None or (old["key"] == key and stamp < old["at_ms"] <= time.time_ns() // 1_000_000):
+                # The cached mark stays, unless it is a bid read outside the hours.
+                if not _outside(old, key, hours):
+                    return
+                price, stamp = None, old["at_ms"]
         except (FileNotFoundError, KeyError, ValueError, TypeError, RecursionError):
-            pass
+            if stamp is None:
+                return
         row = {"key": key, "price": None if price is None else format(price, "f"), "at_ms": stamp}
         atomic_write(path, json.dumps(row, sort_keys=True).encode(), mode=0o600)
+
+
+def _outside(row, key, hours):
+    """Whether a cached mark is a bid for ``key`` read outside the trading hours ``(opened, closed)``."""
+    if hours is None or row["key"] != key or row["price"] is None:
+        return False
+    stamp = row["at_ms"]
+    return type(stamp) is int and not hours[0] <= stamp < hours[1]
+
+
+def _cached_outside(path, key, hours):
+    # Without the lock, as every reader: a mark that cannot be read already reads unknown, so none is withdrawn.
+    try:
+        return _outside(json.loads(path.read_bytes()), key, hours)
+    except (OSError, KeyError, ValueError, TypeError, RecursionError):
+        return False
 
 
 def read_mark(home, venue, market, side, *, now_ms, age):
@@ -192,11 +220,24 @@ def _usage(home, pools, unit, limit, now_ms, age):
     return {"state": "breach" if loss >= Decimal(limit) else "clear", "loss": format(loss, "f")}
 
 
+def _fresh_for(pools, unit):
+    """The figure's time left: its oldest mark's, from the pass that valued them. None without an open holding."""
+    left = [
+        position["valuation"]["fresh_for_ms"]
+        for pool in pools
+        if pool["currency"] == unit
+        for position in pool["positions"]
+    ]
+    return min(left, default=None)
+
+
 def report(home):
     from krellbot.application.exposure import paper_exposure
 
     policy = _policy(home)
     usage = {}
+    # How long each loss figure holds, in milliseconds from now_ms. A stale or unknown loss has no figure: none.
+    fresh_for_ms = {}
     if policy["limits"]:
         with localcontext() as ctx:
             ctx.prec = 128
@@ -208,7 +249,8 @@ def report(home):
                     usage[unit] = {"state": "unknown", "loss": None}
                 else:
                     usage[unit] = _usage(home, snapshot["pools"], unit, limit, now_ms, policy["max_age_seconds"])
-    return {"schema_version": 1, **policy, "usage": usage}
+                fresh_for_ms[unit] = 0 if usage[unit]["loss"] is None else _fresh_for(snapshot["pools"], unit)
+    return {"schema_version": 1, **policy, "usage": usage, "fresh_for_ms": fresh_for_ms}
 
 
 def refusal(home):

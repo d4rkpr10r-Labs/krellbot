@@ -32,21 +32,39 @@ function expired(mark: Mark | undefined, age: number) {
     (mark?.state === "fresh" && Number.isSafeInteger(mark.fresh_for_ms) && age >= mark.fresh_for_ms);
 }
 
-function Observation({ mark, spot, forward, unit, age }: {
-  mark?: Mark; spot: boolean; forward: boolean; unit: string; age: number;
+function Observation({ mark, spot, forward, margin, maker, unit, age }: {
+  mark?: Mark; spot: boolean; forward: boolean; margin: boolean; maker: boolean; unit: string; age: number;
 }) {
   // Without a valuation the pool decides, so an event row never reads as a closed candle.
   const bid = mark?.source === "held_bid" || (mark?.source !== "closed_candle" && !spot);
-  const source = bid ? "Bid" : "Closed candle";
+  // A forward margin account's position is priced at the close of its last mark bar, not of a trade bar.
+  const source = bid ? "Bid" : margin ? "Mark" : "Closed candle";
   if (current(mark, age)) {
     return <span>{source} · {amount(mark!.price, unit)} · {new Date(mark!.observed_ms!).toLocaleString()}</span>;
   }
   if (!expired(mark, age)) return <span>{source} unknown</span>;
   const from = Number.isSafeInteger(mark!.observed_ms) && mark!.observed_ms! > 0
     ? " · " + source.toLowerCase() + " from " + new Date(mark!.observed_ms!).toLocaleString() : "";
-  // A forward paper account is priced only by the bars sent to it.
-  const next = bid ? "a new market check" : forward ? "the next bar is sent" : "the next bar closes";
+  // A forward paper account is priced only by the bars sent to it, and a maker account only by the books it steps on.
+  const next = maker ? "a step reads a newer book" : bid ? "a new market check"
+    : forward ? "the next bar is sent" : "the next bar closes";
   return <span>Stale observation{from} · refresh after {next}</span>;
+}
+
+const KINDS: Record<string, string> = { grid: "Grid", basket: "Basket", margin: "Margin", maker: "Maker" };
+
+/**
+ * A forward paper account's kind and a name a person can read: the plan's id, which every holding of the account carries,
+ * and the start of its revision. The pool names no plan label, and a flat account holds nothing to name it by.
+ * A maker account belongs to a market, not a revision: the start of the account id its answers carry names it.
+ */
+function account(pool: Pool) {
+  const [source, kind, id] = pool.pool_id.split(":");
+  if (source !== "forward" || !Object.hasOwn(KINDS, kind) || !/^[a-f0-9]{64}$/.test(id ?? "")) return null;
+  const owner = pool.positions[0]?.owner;
+  const name = kind === "maker" ? "account " + id.slice(0, 12)
+    : (owner ? owner + " · " : "") + "revision " + id.slice(0, 12);
+  return { kind, label: KINDS[kind] + " forward paper account · " + name };
 }
 
 function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
@@ -72,14 +90,18 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
   }, [pool, age]);
 
   const spot = pool.pool_id.startsWith("spot:");
-  const label = spot ? pool.venue + " wallet" : pool.venue + " · " + pool.pool_id.split(":").slice(2).join(":");
+  const forward = account(pool);
+  const margin = forward?.kind === "margin";
+  const label = spot ? pool.venue + " wallet" : forward ? pool.venue + " · " + forward.label
+    : pool.venue + " · " + pool.pool_id.split(":").slice(2).join(":");
   return <article className="kbot-pools__row" aria-label={label + " · " + pool.currency}>
     <h3>{label} · {pool.currency}</h3>
     <dl>
       <div><dt>Available</dt><dd>{amount(pool.available, pool.currency)}</dd></div>
       {!spot && <div><dt>Reserved for orders</dt><dd>{amount(pool.reserved, pool.currency)}</dd></div>}
-      <div><dt>Open cost</dt><dd>{amount(pool.open_cost, pool.currency)}</dd></div>
-      <div><dt>Observed open value</dt><dd>{amount(valid ? pool.valuation!.open_value : null, pool.currency)}</dd></div>
+      <div><dt>{margin ? "Margin posted" : "Open cost"}</dt><dd>{amount(pool.open_cost, pool.currency)}</dd></div>
+      <div><dt>{margin ? "Collateral at last mark" : "Observed open value"}</dt>
+        <dd>{amount(valid ? pool.valuation!.open_value : null, pool.currency)}</dd></div>
       <div><dt>Paper result after fees</dt><dd>{valid && typeof pool.valuation!.net_after_fees === "string" &&
         /^-?\d+(\.\d+)?$/.test(pool.valuation!.net_after_fees) ? pool.valuation!.net_after_fees + " " + pool.currency : "Unknown"}</dd></div>
     </dl>
@@ -89,8 +111,8 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
     {pool.positions.length > 0 && <ul>
       {pool.positions.map((p, index) => <li key={index}>
         {p.market} · {p.owner} · {amount(p.quantity, p.side)}<br />
-        <Observation mark={p.valuation} spot={spot} forward={pool.pool_id.startsWith("forward:")}
-          unit={pool.currency} age={age} />
+        <Observation mark={p.valuation} spot={spot} forward={forward !== null} margin={margin}
+          maker={forward?.kind === "maker"} unit={pool.currency} age={age} />
       </li>)}
     </ul>}
   </article>;
@@ -139,6 +161,9 @@ export function CapitalPools({ refreshKey, Controls }: {
         Open cost excludes fees and reflects what was paid for remaining holdings. Currencies stay separate.</p>
       <p>Values use the latest observed closed candle or bid for the held outcome. The paper result includes
         sales and open gains or losses, less recorded fees. Actual sale prices and available size can differ.</p>
+      <p>A forward paper account has its own cash and is valued only from the bars sent to it. A maker account is
+        valued instead at the best bid of the last recorded book a step read. A margin account is
+        worth its collateral at its last mark, before fees, and posts margin rather than paying for its position.</p>
       <button type="button" disabled={report === undefined} onClick={() => setRetry(n => n + 1)}>Refresh pools</button>
       {report === undefined ? <p role="status">Reading paper accounts…</p> : !report ?
         <p role="alert">Paper exposure unavailable.</p> : <>

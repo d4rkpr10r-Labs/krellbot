@@ -1,7 +1,8 @@
 """Replay a saved, validated grid, basket or margin revision over a recording sent in the request.
 
-A replay saves nothing, arms nothing and sends nothing to a venue. A validated grid or basket can also open a
-forward paper account (``application.forward``), advanced one closed bar at a time.
+A replay saves nothing, arms nothing and sends nothing to a venue. A validated grid, basket or margin plan can also
+open a forward paper account (``application.forward``), advanced one closed bar at a time. A recorded market can open
+one forward maker account (``application.forward_maker``), advanced one recorded book at a time.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from krellbot.api.predictions import _unique_keys
-from krellbot.application import forward
+from krellbot.application import forward, forward_maker
 from krellbot.application.basket import replay_basket
 from krellbot.application.margin_replay import replay_margin
 from krellbot.application.strategy import StrategyDraftService
@@ -92,7 +93,8 @@ _FORWARD_REFUSALS = {
         400,
         (
             "Start with 2 to 2,048 bars of each market that end with the latest closed bar. Then send exactly the "
-            "next bar of every market once it has closed."
+            "next bar of every market once it has closed, and for a margin plan its mark and any rate due at its "
+            "open."
         ),
     ),
     "forward_plan_refused": (
@@ -113,6 +115,74 @@ _FORWARD_REFUSALS = {
     "forward_busy": (409, "Another paper entry change is in progress. Try again."),
     "forward_account_unreadable": (500, "The forward paper account could not be read."),
     "forward_account_unwritable": (500, "The forward paper account could not be saved."),
+}
+
+
+# A maker command names a market and at most a receipt or five settings, so the quote replay's limit fits it.
+MAKER_BYTES = 4096
+_MAKER_ACTIONS = {
+    "start": {"action", "venue", "pair", "settings"},
+    "read": {"action", "venue", "pair"},
+    "advance": {"action", "venue", "pair", "receipt"},
+    "close": {"action", "venue", "pair", "receipt"},
+}
+_MAKER_REQUEST = (400, "invalid_request", "Send the command as a JSON body, without query parameters.")
+_MAKER_TOO_LARGE = (413, "maker_request_too_large", "Send a command of at most 4,096 bytes.")
+# Every refusal leaves the account as it was. A maker account is a forward paper account, so the forward account's
+# own checks give most of them: each has its own code here.
+_MAKER_REFUSALS = {
+    "invalid_maker_command": (
+        400,
+        "invalid_maker_command",
+        (
+            "Send one action, start, read, advance or close, with exactly its fields, for a Coinbase or Kraken pair "
+            "the recorder supports. A start also needs a pair that reads as one base and quote: a Kraken symbol "
+            "that reads two ways, such as SHIBUSD, has no maker account. A start's settings are cash, quantity, "
+            "max_inventory, lifetime and reprice_bps, within the quote replay's limits."
+        ),
+    ),
+    "maker_book_unavailable": (
+        409,
+        "maker_book_unavailable",
+        (
+            "The newest book recorded under the pair the account started with, or for a start the pair sent, cannot "
+            "be used: none is recorded, it cannot be read or its time is ahead of this computer's clock. A start "
+            "also needs one recorded in the last 30 seconds."
+        ),
+    ),
+    "maker_no_new_book": (
+        409,
+        "maker_no_new_book",
+        "No newer book has been recorded under the pair the account started with since its last one.",
+    ),
+    "forward_account_not_found": (404, "maker_account_not_found", "This market has no maker account."),
+    "forward_account_exists": (
+        409,
+        "maker_account_exists",
+        "This market already has a maker account. Its settings cannot be replaced.",
+    ),
+    "forward_entries_frozen": (
+        409,
+        "maker_entries_frozen",
+        "Entries are frozen. Release them before starting a maker account.",
+    ),
+    "forward_receipt_stale": (409, "maker_receipt_stale", "The account has changed since this receipt. Read it again."),
+    "forward_close_requested": (409, "maker_close_requested", "A close was already requested for this account."),
+    "forward_account_closed": (409, "maker_account_closed", "This account is closed."),
+    "forward_history_full": (409, "maker_history_full", "The account has read its limit of 10,000 books."),
+    "forward_busy": (409, "maker_busy", "Another paper entry change is in progress. Try again."),
+    "maker_fill_model_changed": (
+        409,
+        "maker_fill_model_changed",
+        (
+            "This version fills the account's quotes differently, so it was not changed. While it holds units, a "
+            "paper loss limit in its currency freezes new entries once its last book goes stale: step or close it "
+            "with the version that opened it, or retire its file by hand as the Forward paper accounts guide "
+            "describes."
+        ),
+    ),
+    "forward_account_unreadable": (500, "maker_account_unreadable", "The maker account could not be read."),
+    "forward_account_unwritable": (500, "maker_account_unwritable", "The maker account could not be saved."),
 }
 
 
@@ -169,6 +239,22 @@ def register(app: FastAPI) -> None:
         # Every replay, file and lock wait of a step runs in a worker thread.
         return await run_in_threadpool(_forward, _draft_service(state), state.home, revision_id, raw)
 
+    @app.post("/api/v1/paper/forward-maker")
+    async def forward_maker_command(request: Request):
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        if request.query_params or request.headers.get("content-type", "").split(";")[0] != "application/json":
+            return _refused(*_MAKER_REQUEST)
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > MAKER_BYTES:
+                return _refused(*_MAKER_TOO_LARGE)
+            raw.extend(chunk)
+        # The freeze, the recording, the account file and the lock are all read in a worker thread.
+        return await run_in_threadpool(_forward_maker, state.home, bytes(raw))
+
 
 def _too_deep(pack: object) -> bool:
     """Whether a pack nests past 64 levels, far beyond any valid plan. The check itself recurses, so it cannot say."""
@@ -188,7 +274,8 @@ def _too_deep(pack: object) -> bool:
 def _plan(drafts: StrategyDraftService, revision_id: str, kind: str | None) -> dict | JSONResponse:
     """The saved revision this id names if it is a validated plan of this kind, or the refusal.
 
-    A forward account's start names no kind: a saved basket is checked as a basket and anything else as a grid.
+    A forward account's start names no kind: a saved basket or margin plan is checked as one, and anything else as a
+    grid.
     """
     not_validated, unreadable, _invalid = _REFUSALS[kind or "grid"]
     try:
@@ -200,7 +287,8 @@ def _plan(drafts: StrategyDraftService, revision_id: str, kind: str | None) -> d
     pack = draft["pack"]
     if kind is None:
         execution = pack.get("execution") if isinstance(pack, dict) else None
-        kind = "basket" if isinstance(execution, dict) and "basket" in execution else "grid"
+        named = [name for name in ("basket", "margin") if isinstance(execution, dict) and name in execution]
+        kind = named[0] if named else "grid"
         not_validated = _REFUSALS[kind][0]
     # The id is the SHA-256 of the pack's canonical JSON. A saved state can be edited by hand or predate a
     # lint rule, so the document is checked again, as the engine will check it, before any replay.
@@ -253,6 +341,33 @@ def _forward(drafts: StrategyDraftService, home, revision_id: str, raw: bytes) -
             view = forward.close(home, revision_id, command["receipt"])
     except forward.Refusal as refusal:
         response = _refused(_FORWARD_REFUSALS[refusal.code][0], refusal.code, _FORWARD_REFUSALS[refusal.code][1])
+        if refusal.code == "forward_busy":
+            response.headers["Retry-After"] = "1"
+        return response
+    return JSONResponse(view, headers=_NO_STORE)
+
+
+def _forward_maker(home, raw: bytes) -> JSONResponse:
+    """Run one maker account command in a worker thread."""
+    try:
+        command = json.loads(raw, object_pairs_hook=_unique_keys)
+    except (ValueError, RecursionError):
+        command = None
+    action = command.get("action") if isinstance(command, dict) else None
+    try:
+        if not isinstance(action, str) or set(command) != _MAKER_ACTIONS.get(action):
+            raise forward.Refusal("invalid_maker_command")
+        venue, pair = command["venue"], command["pair"]
+        if action == "start":
+            view = forward_maker.start(home, venue, pair, command["settings"])
+        elif action == "read":
+            view = forward_maker.read(home, venue, pair)
+        elif action == "advance":
+            view = forward_maker.advance(home, venue, pair, command["receipt"])
+        else:
+            view = forward_maker.close(home, venue, pair, command["receipt"])
+    except forward.Refusal as refusal:
+        response = _refused(*_MAKER_REFUSALS[refusal.code])
         if refusal.code == "forward_busy":
             response.headers["Retry-After"] = "1"
         return response

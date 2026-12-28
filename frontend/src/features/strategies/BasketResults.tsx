@@ -9,7 +9,7 @@ type Decision = {
   open_drift_pct: string | null; max_drift_pct: string; cash: string; equity: string;
 };
 export type Basket = {
-  version: 1; mode: "paper_replay";
+  version: 1; mode: "paper_replay" | "forward_paper";
   model: { id: "basket_next_open"; version: 1; resolution: "bar"; timeframe: string; size: "unknown"; assumptions: string };
   within_tolerance: boolean; starting_cash: string; quote: string; cash: string; equity: string;
   weights: Weight[]; fills: Fill[]; decisions: Decision[];
@@ -19,7 +19,7 @@ export type Basket = {
 const pageSize = 25;
 const button = "kbot-strategy-editor__action";
 const domains = { pack: "Pack", recording: "Recording", decisions: "Ordered decisions", cash: "Cash ledger" } as const;
-const HEX = /^[a-f0-9]{64}$/;
+export const HEX = /^[a-f0-9]{64}$/;
 // The engine writes every amount, weight and drift as exact fixed-point text, shown here as written.
 const AMOUNT = /^\d+(\.\d+)?$/;
 // The names docs/basket-replay.md gives each signal, outcome and fill reason.
@@ -29,6 +29,12 @@ const OUTCOMES: Record<string, string> = {
   frozen: "Frozen: a purchase was refused", stop: "Stop",
 };
 const REASONS: Record<string, string> = { rebalance: "rebalance", stop: "stop", signal_exit: "exit signal" };
+// Only a forward paper account's close sells as a manual exit, on a bar that reads as the close (docs/forward-paper.md),
+// whether the person asked for it or the account closed itself near its limits.
+const FORWARD_REASONS: Record<string, string> = { ...REASONS, manual_exit: "account close" };
+const FORWARD_OUTCOMES: Record<string, string> = {
+  ...OUTCOMES, frozen: "This bar could not buy", close: "Account close",
+};
 // The engine's words for its model (`BASKET_MODELS`). The route's own answers in the tests pin this copy.
 const ASSUMPTIONS =
   "Signals from the signal market's closed bar act at the next open of every market. Each bar runs in time " +
@@ -55,15 +61,15 @@ function weight(row: unknown): row is Weight {
     && [row.quantity, row.target_pct, row.weight_pct].every(amount) && (row.stop === null || amount(row.stop));
 }
 
-function fill(row: unknown, assets: Set<unknown>): row is Fill {
+function fill(row: unknown, assets: Set<unknown>, reasons: Record<string, string>): row is Fill {
   return shaped(row, "bar symbol side qty price fee cash reason") && whole(row.bar) && assets.has(row.symbol)
     && (row.side === "buy" || row.side === "sell") && [row.qty, row.price, row.fee, row.cash].every(amount)
-    && known(REASONS, row.reason);
+    && known(reasons, row.reason);
 }
 
-function decision(row: unknown, bar: number, fills: number): row is Decision {
+function decision(row: unknown, bar: number, fills: number, outcomes: Record<string, string>): row is Decision {
   return shaped(row, "bar signal reason first_fill open_drift_pct max_drift_pct cash equity") && row.bar === bar
-    && known(SIGNALS, row.signal) && known(OUTCOMES, row.reason) && whole(row.first_fill)
+    && known(SIGNALS, row.signal) && known(outcomes, row.reason) && whole(row.first_fill)
     && (row.first_fill as number) <= fills && (row.open_drift_pct === null || amount(row.open_drift_pct))
     && [row.max_drift_pct, row.cash, row.equity].every(amount);
 }
@@ -128,11 +134,27 @@ export async function checkedBasket(
   answer: unknown, revision: string, sent: string, plan: Record<string, unknown> | undefined,
 ): Promise<Basket | null> {
   if (!shaped(answer, "revision_id result") || answer.revision_id !== revision) return null;
-  const r = answer.result;
+  return checked(answer.result, revision, sent, plan);
+}
+
+/**
+ * A forward paper account's basket result, checked as a replay's is, except that only the account holds its bars: their
+ * digest is shown, not checked. It can also hold the sales and the bar of a close.
+ */
+export function checkedForwardBasket(
+  result: unknown, revision: string, plan: Record<string, unknown> | undefined,
+): Promise<Basket | null> {
+  return checked(result, revision, null, plan);
+}
+
+async function checked(
+  r: unknown, revision: string, sent: string | null, plan: Record<string, unknown> | undefined,
+): Promise<Basket | null> {
+  const forward = sent === null;
   if (!shaped(r, "version mode model within_tolerance starting_cash quote cash equity weights fills decisions sha256"))
     return null;
   const { model, sha256: digests, weights, fills, decisions } = r;
-  if (r.version !== 1 || r.mode !== "paper_replay" || typeof r.within_tolerance !== "boolean"
+  if (r.version !== 1 || r.mode !== (forward ? "forward_paper" : "paper_replay") || typeof r.within_tolerance !== "boolean"
     || !shaped(model, "id version resolution timeframe size assumptions") || model.id !== "basket_next_open"
     || model.version !== 1 || model.size !== "unknown" || model.resolution !== "bar"
     || typeof plan?.timeframe !== "string" || model.timeframe !== plan.timeframe || model.assumptions !== ASSUMPTIONS
@@ -145,15 +167,17 @@ export async function checkedBasket(
   const cash = weights.at(-1) as Weight | undefined;
   if (weights.length < 2 || !weights.every(weight) || cash?.symbol !== r.quote || cash.stop !== null
     || assets.size !== weights.length - 1 || assets.has(r.quote)) return null;
-  if (!fills.every((row) => fill(row, assets))) return null;
+  if (!fills.every((row) => fill(row, assets, forward ? FORWARD_REASONS : REASONS))) return null;
   // One decision for every bar after the first, in order.
-  if (!decisions.length || !decisions.every((row, i) => decision(row, i + 1, fills.length))) return null;
+  const outcomes = forward ? FORWARD_OUTCOMES : OUTCOMES;
+  if (!decisions.length || !decisions.every((row, i) => decision(row, i + 1, fills.length, outcomes))) return null;
   const ledger = { starting_cash: r.starting_cash, quote: r.quote, cash: r.cash, equity: r.equity, weights };
   try {
     if (r.within_tolerance !== inside((decisions.at(-1) as Decision).max_drift_pct, plan)) return null;
     // The engine reads a recording that starts with a byte order mark, as JSON.parse does not.
-    const found = await Promise.all([JSON.parse(sent.replace(/^\uFEFF/, "")), { signals: decisions, fills }, ledger].map(sha256));
-    if (found.join() !== [digests.recording, digests.decisions, digests.cash].join()) return null;
+    const sources = sent === null ? [] : [JSON.parse(sent.replace(/^\uFEFF/, ""))];
+    const found = await Promise.all([...sources, { signals: decisions, fills }, ledger].map(sha256));
+    if (found.join() !== [...(forward ? [] : [digests.recording]), digests.decisions, digests.cash].join()) return null;
   } catch {
     return null;
   }
@@ -177,11 +201,11 @@ export function basketSummary(result: Basket) {
  * What a bar did, as docs/basket-replay.md names it. On an entry bar a stop shows where it came: only a stop at the
  * open skips the check of the band, so it leaves no drift at the open.
  */
-function happened(row: Decision) {
+function happened(row: Decision, forward: boolean) {
   const signal = SIGNALS[row.signal];
   if (row.reason === "stop" && row.signal === "entry")
     return signal + " · " + (row.open_drift_pct === null ? "Stop at the open, so no rebalance" : "Stop during the bar");
-  const outcome = OUTCOMES[row.reason];
+  const outcome = (forward ? FORWARD_OUTCOMES : OUTCOMES)[row.reason];
   return outcome ? signal + " · " + outcome : signal;
 }
 
@@ -212,8 +236,12 @@ export function Pages<T>({ rows, noun, render }: { rows: T[]; noun: string; rend
   </>;
 }
 
-export function BasketResults({ result, heading }: { result: Basket; heading: Ref<HTMLHeadingElement> }) {
+/** A basket's result. A closed forward paper account holds nothing, so it has no drift band to be in. */
+export function BasketResults({ result, heading, closed = false }: {
+  result: Basket; heading: Ref<HTMLHeadingElement>; closed?: boolean;
+}) {
   const quote = result.quote;
+  const forward = result.mode === "forward_paper";
   const last = result.decisions[result.decisions.length - 1];
   function download() {
     const url = URL.createObjectURL(new Blob([JSON.stringify(result)], { type: "application/json" }));
@@ -224,11 +252,13 @@ export function BasketResults({ result, heading }: { result: Basket; heading: Re
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   return <section aria-label="Basket results">
-    <h5 ref={heading} tabIndex={-1}>Simulated result</h5>
-    <p>Simulated on this recording. Not market performance.</p>
+    <h5 ref={heading} tabIndex={-1}>{forward ? "Account result" : "Simulated result"}</h5>
+    <p>{forward ? "Simulated on the bars you sent. Not market performance." : "Simulated on this recording. Not market performance."}</p>
     <p>Next open in every market · Available size unknown</p>
-    <p>{result.model.assumptions}</p>
-    <p><strong>{band(result)}.</strong> The largest gap between a weight and its target is {last.max_drift_pct} percentage points.</p>
+    {/* An account's rules wait below its result, so the result comes first. */}
+    {!forward && <p>{result.model.assumptions}</p>}
+    {closed ? <p><strong>{result.fills.length ? "Everything sold." : "Nothing was held."}</strong></p>
+      : <p><strong>{band(result)}.</strong> The largest gap between a weight and its target is {last.max_drift_pct} percentage points.</p>}
     <h5>Weights at the last close</h5>
     <p>Starting cash {result.starting_cash} {quote} · Remaining cash {result.cash} {quote} · Equity {result.equity} {quote}</p>
     <ul>
@@ -238,17 +268,19 @@ export function BasketResults({ result, heading }: { result: Basket; heading: Re
         : <li key={row.symbol}><strong>{row.symbol}</strong> Weight {row.weight_pct}% · Target {row.target_pct}%
           {" "}· Quantity {row.quantity} · {stopText(row.stop)}</li>)}
     </ul>
-    <p>Bars count from zero, as in the downloaded result. Bar 0 trades nothing: its close gives the first signal.
+    <p>Bars count from zero, {forward ? "from the first starting bar you sent" : "as in the downloaded result"}. Bar 0
+      trades nothing: its close gives the first signal.
       {" "}Drift is the largest gap between a weight and its target, in percentage points.</p>
     <Pages rows={result.decisions} noun="bars" render={(row) =>
-      "Bar " + row.bar + " · " + happened(row) + " · " + drift(row) + " · Cash " + row.cash + " · Equity " + row.equity} />
+      "Bar " + row.bar + " · " + happened(row, forward) + " · " + drift(row) + " · Cash " + row.cash + " · Equity " + row.equity} />
     {result.fills.length > 0 && <Pages rows={result.fills} noun="fills" render={(row) =>
       "Bar " + row.bar + " · " + row.symbol + " · " + row.side + " " + row.qty + " at " + row.price + " · "
-      + REASONS[row.reason] + " · Fee " + row.fee + " · Cash " + row.cash} />}
+      + FORWARD_REASONS[row.reason] + " · Fee " + row.fee + " · Cash " + row.cash} />}
+    {forward && <details><summary>How this account fills and rebalances</summary><p>{result.model.assumptions}</p></details>}
     <details><summary>SHA-256 digests</summary>
       <dl>{(Object.keys(domains) as Array<keyof typeof domains>).map((key) =>
         <div key={key}><dt>{domains[key]}</dt><dd><code>{result.sha256[key]}</code></dd></div>)}</dl>
     </details>
-    <button type="button" className={button} onClick={download}>Download basket result</button>
+    {!forward && <button type="button" className={button} onClick={download}>Download basket result</button>}
   </section>;
 }

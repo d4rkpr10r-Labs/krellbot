@@ -1,0 +1,269 @@
+{
+  "recurring": {
+    "title": "Recurring buys",
+    "does": "A buy of up to 25 USD of SUI at market is due on each hourly close. Each buy adds to one position until 60 USD is spent. A buy that the cash or Kraken's minimum order size can't cover is skipped and never made up later. One stop covers the whole position. It starts 15% below the close of the first buy and rises to 15% below each later close where the entry rule holds. Here that is every close, even after the 60 USD is spent, so the stop follows each higher close. It never moves down.",
+    "needs": "Kraken SUI/USD hourly candles, which paper checks read from Kraken's public market data, and a simulated balance you set in Run. No order book.",
+    "cap": "At most 60 USD for each start or applied revision, and never more than 10% of the simulated balance you start with.",
+    "runs": "scheduled",
+    "pack": {
+      "schema_version": 1.1,
+      "id": "example-recurring-buys",
+      "version": "1.0.0",
+      "label": "Recurring buys example",
+      "author": "krellbot",
+      "origin": "Shipped plan example. Illustrative settings, not advice.",
+      "timeframe": "1h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["mean", ">", 0],
+      "exit": ["close", "<=", 0],
+      "risk": {"max_account_pct": 10, "stop": {"type": "pct", "pct": 15}},
+      "markets": [{"venue": "kraken", "pair": "SUIUSD"}],
+      "execution": {
+        "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+        "budget_schedule": {"every_bars": 1, "installment_quote": "25", "cap_quote": "60"}
+      }
+    }
+  },
+  "scaled": {
+    "title": "Scaled buys and sales",
+    "does": "Two market buys of SUI share up to 100 USD: 40% of it, then 60%. A buy is due on each hourly close, but a due buy waits while the stop is at or above the close, so the second buy can come later. Once a sale would get at least 5% more than the average buy price, it sells 30% of the position, and at 10% it sells the rest. No buy follows a partial sale until the position is sold. One stop covers the whole position: 15% below each close where the entry rule holds, or 2% below the highest price since the first buy where that is higher, which here is always. It never moves down.",
+    "needs": "Kraken SUI/USD hourly candles, which paper checks read from Kraken's public market data, and a simulated balance you set in Run. No order book.",
+    "cap": "At most 100 USD for each start or applied revision, and never more than 10% of the simulated balance you start with.",
+    "runs": "scheduled",
+    "pack": {
+      "schema_version": 1.1,
+      "id": "example-scaled-buys-and-sales",
+      "version": "1.0.0",
+      "label": "Scaled buys and sales example",
+      "author": "krellbot",
+      "origin": "Shipped plan example. Illustrative settings, not advice.",
+      "timeframe": "1h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["mean", ">", 0],
+      "exit": ["close", "<=", 0],
+      "risk": {"max_account_pct": 10, "stop": {"type": "pct", "pct": 15}},
+      "markets": [{"venue": "kraken", "pair": "SUIUSD"}],
+      "execution": {
+        "entries": [
+          {"order_type": "market", "time_in_force": "ioc", "weight_bps": 4000},
+          {"order_type": "market", "time_in_force": "ioc", "weight_bps": 6000}
+        ],
+        "budget_schedule": {"every_bars": 1, "installment_quote": "100", "cap_quote": "100"},
+        "take_profits": [{"gain_bps": 500, "weight_bps": 3000}, {"gain_bps": 1000, "weight_bps": 7000}],
+        "trailing_stop_bps": 200
+      }
+    }
+  },
+  "timed": {
+    "title": "Timed limit buy",
+    "does": "A limit buy of up to 25 USD of SUI is due every 5 hourly closes. It fills only when a close, and the simulated buy price after slippage, are both at or under 10 USD, on the bar that places it or the next 2. Otherwise it expires. The whole position is sold 6 bars after the first buy. Until then one stop covers it: 15% below the close of the first buy, raised to 15% below each later close where the entry rule holds. Here that is every close, so the stop follows each higher close. It never moves down. 10 USD is an illustrative price: change it in Technical JSON.",
+    "needs": "Kraken SUI/USD hourly candles, which paper checks read from Kraken's public market data, and a simulated balance you set in Run. No order book.",
+    "cap": "At most 100 USD for each start or applied revision, and never more than 10% of the simulated balance you start with.",
+    "runs": "scheduled",
+    "pack": {
+      "schema_version": 1.1,
+      "id": "example-timed-limit-buy",
+      "version": "1.0.0",
+      "label": "Timed limit buy example",
+      "author": "krellbot",
+      "origin": "Shipped plan example. Illustrative settings, not advice.",
+      "timeframe": "1h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["mean", ">", 0],
+      "exit": ["close", "<=", 0],
+      "risk": {"max_account_pct": 10, "stop": {"type": "pct", "pct": 15}},
+      "markets": [{"venue": "kraken", "pair": "SUIUSD"}],
+      "execution": {
+        "entries": [
+          {"order_type": "limit", "time_in_force": "gtd", "limit_price": "10", "timeout_bars": 2, "weight_bps": 10000}
+        ],
+        "budget_schedule": {"every_bars": 5, "installment_quote": "25", "cap_quote": "100"},
+        "limit_model": "close_confirmed_v1",
+        "time_exit_bars": 6
+      }
+    }
+  },
+  "grid": {
+    "title": "Grid on candles",
+    "does": "While the price is above them, it rests two limit buys of SUI, at 10 and 8 USD. Each level has its own sale: a buy at 10 sells at 12, and a buy at 8 sells at 10. A candle must trade below a buy price, or above a sale price, to fill it. A touch is not enough, and the size available is unknown. Each level's stop sits 30% below its buy price and does not move. A level that sells can buy again.",
+    "needs": "A recording of Kraken SUI/USD hourly candles, with its starting cash and fee, which you supply. No order book.",
+    "cap": "20% of the recording's starting cash, fees included: at most 50% of that for each level.",
+    "runs": "replay",
+    "pack": {
+      "schema_version": 1.1,
+      "id": "example-grid-on-candles",
+      "version": "1.0.0",
+      "label": "Grid on candles example",
+      "author": "krellbot",
+      "origin": "Shipped plan example. Illustrative settings, not advice.",
+      "timeframe": "1h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["mean", ">", 0],
+      "exit": ["close", "<=", 0],
+      "risk": {"max_account_pct": 20, "stop": {"type": "pct", "pct": 30}},
+      "markets": [{"venue": "kraken", "pair": "SUIUSD"}],
+      "execution": {
+        "entries": [
+          {"order_type": "limit", "time_in_force": "gtc", "limit_price": "10", "weight_bps": 5000},
+          {"order_type": "limit", "time_in_force": "gtc", "limit_price": "8", "weight_bps": 5000}
+        ],
+        "grid": {"model": "grid_cross", "sell_limits": ["12", "10"]}
+      }
+    }
+  },
+  "book": {
+    "title": "Grid on an order book",
+    "does": "The levels of Grid on candles: while the price is above them, limit buys of SUI rest at 10 and 8 USD, a buy at 10 sells at 12, and a buy at 8 sells at 10. Here each order fills against the order book recorded at each bar close instead, and only up to the size the book shows at its price, so it can fill in part. Each level's stop sits 30% below its buy price and does not move. A level that sells can buy again.",
+    "needs": "A recording of Kraken SUI/USD hourly candles with an order book at every bar close, its starting cash and fee, which you supply.",
+    "cap": "20% of the recording's starting cash, fees included: at most 50% of that for each level.",
+    "runs": "replay",
+    "pack": {
+      "schema_version": 1.1,
+      "id": "example-grid-on-a-book",
+      "version": "1.0.0",
+      "label": "Grid on an order book example",
+      "author": "krellbot",
+      "origin": "Shipped plan example. Illustrative settings, not advice.",
+      "timeframe": "1h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["mean", ">", 0],
+      "exit": ["close", "<=", 0],
+      "risk": {"max_account_pct": 20, "stop": {"type": "pct", "pct": 30}},
+      "markets": [{"venue": "kraken", "pair": "SUIUSD"}],
+      "execution": {
+        "entries": [
+          {"order_type": "limit", "time_in_force": "gtc", "limit_price": "10", "weight_bps": 5000},
+          {"order_type": "limit", "time_in_force": "gtc", "limit_price": "8", "weight_bps": 5000}
+        ],
+        "grid": {"model": "depth_constrained", "sell_limits": ["12", "10"]}
+      }
+    }
+  },
+  "basket": {
+    "title": "Basket",
+    "does": "Holds 50% BTC, 30% ETH and 20% USD from one shared cash balance. At each open, if any of those weights is more than 0.05 percentage points from its target, it sells what is over first, then buys what is under. Each coin's stop sits 20% below the highest price it was bought at since it last sold out. It does not follow the market price.",
+    "needs": "A recording of Kraken BTC/USD and ETH/USD hourly candles with the same timestamps, its starting cash and fee, which you supply. No order book.",
+    "cap": "The BTC and ETH targets together are 80% of the basket's value, which its 80% account cap allows. The other 20% stays in USD, and a rebalance buys only with the cash on hand.",
+    "runs": "replay",
+    "pack": {
+      "schema_version": 1.1,
+      "id": "mode-rebalance",
+      "version": "1.0.0",
+      "label": "Basket example",
+      "author": "krellbot",
+      "origin": "Shipped plan example. Illustrative settings, not advice.",
+      "timeframe": "1h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["mean", ">", 0],
+      "exit": ["close", "<=", 0],
+      "risk": {"max_account_pct": 80, "stop": {"type": "pct", "pct": 20}},
+      "markets": [{"venue": "kraken", "pair": "BTCUSD"}, {"venue": "kraken", "pair": "ETHUSD"}],
+      "mode": {
+        "kind": "rebalance",
+        "threshold_pct": 0.05,
+        "targets": [
+          {"symbol": "BTC", "weight_pct": 50},
+          {"symbol": "ETH", "weight_pct": 30},
+          {"symbol": "USD", "weight_pct": 20}
+        ]
+      },
+      "execution": {
+        "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+        "basket": {"signal_pair": "BTCUSD", "model": "basket_next_open"}
+      }
+    }
+  },
+  "borrowedShort": {
+    "title": "Borrowed short",
+    "does": "At the next open it borrows BTC and sells it short at 2× leverage, as many whole lots as its margin and fee allow, in one isolated position that pays borrow interest. The position closes at a stop 10% above the entry price, which does not move, or when the mark price forces a liquidation. It can open again on a later bar.",
+    "needs": "A recording of Binance BTC/USDT hourly trade candles and mark candles, with the margin terms, borrow rates, starting cash and fee, which you supply. No order book.",
+    "cap": "At most 20% of the cash goes to margin and fees, so at 2× leverage the position is worth up to about 40% of the cash. The isolated collateral never draws on the rest.",
+    "runs": "replay",
+    "pack": {
+      "schema_version": 1.1,
+      "id": "example-borrowed-short",
+      "version": "1.0.0",
+      "label": "Borrowed short example",
+      "author": "krellbot",
+      "origin": "Shipped plan example. Illustrative settings, not advice.",
+      "timeframe": "1h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["mean", ">", 0],
+      "exit": ["close", "<=", 0],
+      "risk": {"max_account_pct": 20, "stop": {"type": "pct", "pct": 10}},
+      "markets": [{"venue": "binance", "pair": "BTCUSDT"}],
+      "execution": {
+        "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+        "margin": {
+          "product": "spot_margin_short",
+          "side": "short",
+          "leverage": 2,
+          "collateral": "isolated",
+          "model": "isolated_mark"
+        }
+      }
+    }
+  },
+  "longPerpetual": {
+    "title": "Long perpetual",
+    "does": "At the next open it buys BTC perpetual contracts at 2× leverage, as many whole lots as its margin and fee allow, in one isolated position. At each funding time it pays or receives funding, as the recorded rates say. The position closes at a stop 10% below the entry price, which does not move, or when the mark price forces a liquidation. It can open again on a later bar.",
+    "needs": "A recording of Binance BTC/USDT hourly trade candles and mark candles, with the contract terms, funding rates, starting cash and fee, which you supply. No order book.",
+    "cap": "At most 20% of the cash goes to margin and fees, so at 2× leverage the position is worth up to about 40% of the cash. The isolated collateral never draws on the rest.",
+    "runs": "replay",
+    "pack": {
+      "schema_version": 1.1,
+      "id": "example-long-perpetual",
+      "version": "1.0.0",
+      "label": "Long perpetual example",
+      "author": "krellbot",
+      "origin": "Shipped plan example. Illustrative settings, not advice.",
+      "timeframe": "1h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["mean", ">", 0],
+      "exit": ["close", "<=", 0],
+      "risk": {"max_account_pct": 20, "stop": {"type": "pct", "pct": 10}},
+      "markets": [{"venue": "binance", "pair": "BTCUSDT"}],
+      "execution": {
+        "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+        "margin": {
+          "product": "linear_perpetual",
+          "side": "long",
+          "leverage": 2,
+          "collateral": "isolated",
+          "model": "isolated_mark"
+        }
+      }
+    }
+  },
+  "shortPerpetual": {
+    "title": "Short perpetual",
+    "does": "At the next open it sells BTC perpetual contracts short at 2× leverage, as many whole lots as its margin and fee allow, in one isolated position. At each funding time it pays or receives funding, as the recorded rates say. The position closes at a stop 10% above the entry price, which does not move, or when the mark price forces a liquidation. It can open again on a later bar.",
+    "needs": "A recording of Binance BTC/USDT hourly trade candles and mark candles, with the contract terms, funding rates, starting cash and fee, which you supply. No order book.",
+    "cap": "At most 20% of the cash goes to margin and fees, so at 2× leverage the position is worth up to about 40% of the cash. The isolated collateral never draws on the rest.",
+    "runs": "replay",
+    "pack": {
+      "schema_version": 1.1,
+      "id": "example-short-perpetual",
+      "version": "1.0.0",
+      "label": "Short perpetual example",
+      "author": "krellbot",
+      "origin": "Shipped plan example. Illustrative settings, not advice.",
+      "timeframe": "1h",
+      "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+      "entry": ["mean", ">", 0],
+      "exit": ["close", "<=", 0],
+      "risk": {"max_account_pct": 20, "stop": {"type": "pct", "pct": 10}},
+      "markets": [{"venue": "binance", "pair": "BTCUSDT"}],
+      "execution": {
+        "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+        "margin": {
+          "product": "linear_perpetual",
+          "side": "short",
+          "leverage": 2,
+          "collateral": "isolated",
+          "model": "isolated_mark"
+        }
+      }
+    }
+  }
+}

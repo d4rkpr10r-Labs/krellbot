@@ -4816,7 +4816,8 @@ class PaperService:
         (``run.armed_record``: path, hash, version, cap and stop, a new arm
         time from the clock and a new arm number), carrying the run's own
         state: the quantity it owns, its paper balance, a pause on new buys,
-        an operator close's hold and its daily loss limit. A version waiting
+        an operator close's hold and its daily loss limit. Paid identity also carries
+        over when the new bytes have the same canonical receipt identity. A version waiting
         on the old record is dropped, as a stop drops it. The position, the
         owned quantity and the resting stop the journal records belong to the
         strategy, venue, pair and mode (``run.reconcile.OwnershipIdentity``),
@@ -4920,6 +4921,8 @@ class PaperService:
         config = kb_config.load_config(self._home)
         armed = kb_config.find_armed(config, venue, pair)
         if armed is None:
+            if kb_config.unread_paper_balance(config, venue, pair):
+                return refuse(CODE_INVALID_BALANCE, "this run records no positive paper balance")
             return refuse(CODE_NOT_ARMED, f"not armed: {venue} {pair}")
         # F01: the stored record's mode decides. Live authority stays with the human arm.
         if armed.mode != "paper":
@@ -4961,6 +4964,7 @@ class PaperService:
             requires_license=kb_catalog.requires_license_for(pack_path, self._home),
             armed_at_ts=int(self._clock()),
             pack_bytes=raw,
+            home=self._home,
         )
 
         # What the run is: its strategy (the ownership identity), the revision it
@@ -5012,9 +5016,16 @@ class PaperService:
             return refuse(CODE_INVALID_BALANCE, "this run records no positive paper balance")
 
         # The run's own state carries over; the run identity (arm time and number) is new.
+        from krellbot.application.entitlements import paid_pack_identity
+
+        same_paid_revision = False
+        if armed.requires_license:
+            previous_identity = paid_pack_identity(running)
+            same_paid_revision = previous_identity is not None and previous_identity == paid_pack_identity(pack)
         record = dataclasses.replace(
             record,
             owned_qty=armed.owned_qty,
+            requires_license=record.requires_license or same_paid_revision,
             entries_paused=armed.entries_paused,
             closed_by_operator_at=armed.closed_by_operator_at,
             daily_loss_limit_pct=armed.daily_loss_limit_pct,

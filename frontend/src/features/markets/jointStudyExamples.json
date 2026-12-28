@@ -1,0 +1,983 @@
+{
+  "cases_mismatch": {
+    "actual": 1,
+    "alternative": null,
+    "expected": 3,
+    "group": "cases",
+    "index": null,
+    "status": "mismatch",
+    "step": null
+  },
+  "compared": {
+    "common": {
+      "market": {
+        "clusters": 0,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 100
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 30
+          }
+        ],
+        "n": 0,
+        "paired": 0,
+        "unmatched": 0
+      },
+      "removed": {
+        "clusters": 0,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 100
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 30
+          }
+        ],
+        "n": 0,
+        "paired": 0,
+        "unmatched": 0
+      },
+      "spot": {
+        "clusters": 0,
+        "coverage_only": true,
+        "missed": [
+          {
+            "floor": "scored_forecasts",
+            "required": 100,
+            "short": 100
+          },
+          {
+            "floor": "event_groups",
+            "required": 30,
+            "short": 30
+          }
+        ],
+        "n": 0,
+        "paired": 0,
+        "unmatched": 0
+      }
+    },
+    "coverage": {
+      "market": {
+        "decisions": 1,
+        "forecasts": 0,
+        "no_forecast": {
+          "no_midpoint": 1
+        },
+        "resolved": 0
+      },
+      "removed": {
+        "decisions": 1,
+        "forecasts": 1,
+        "no_forecast": {},
+        "resolved": 1
+      },
+      "spot": {
+        "decisions": 1,
+        "forecasts": 1,
+        "no_forecast": {},
+        "resolved": 1
+      }
+    },
+    "decisions": [
+      {
+        "alternatives": {
+          "market": {
+            "probability_yes": null,
+            "skip": "no_midpoint"
+          },
+          "removed": {
+            "probability_yes": "0.50",
+            "skip": null
+          },
+          "spot": {
+            "probability_yes": "0.55",
+            "skip": null
+          }
+        },
+        "as_of_ms": 1796256000100,
+        "cutoff_ms": 1796256001800,
+        "decision_ms": 1796256000101,
+        "effect": "helped",
+        "input_sha256": "aabd3ee9cc8f29951279fb1e70ff5f60d7f2956f2387256a61ae37965158953e",
+        "outcome": "settled",
+        "reason": null,
+        "target_yes": "1"
+      }
+    ],
+    "format": "krellbot.btc-study-comparison.v1",
+    "study_sha256": "3d623129b6ac9e11f3cc4c0678a46b99b0b388875e2a3b83b5ee28a475dcaef3"
+  },
+  "created": {
+    "blocked": [],
+    "count": 1,
+    "document": "{\"common\":{\"n\":0,\"scores\":{\"market\":{\"brier\":null,\"clusters\":0,\"deciles\":[{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null}],\"difference\":null,\"interval\":null,\"midpoint_brier\":null,\"n\":0,\"paired\":0,\"paired_brier\":null,\"seed\":4703,\"spreads\":[{\"brier\":null,\"midpoint_brier\":null,\"n\":0},{\"brier\":null,\"midpoint_brier\":null,\"n\":0},{\"brier\":null,\"midpoint_brier\":null,\"n\":0}],\"unmatched\":0},\"removed\":{\"brier\":null,\"clusters\":0,\"deciles\":[{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null}],\"difference\":null,\"interval\":null,\"midpoint_brier\":null,\"n\":0,\"paired\":0,\"paired_brier\":null,\"seed\":4703,\"spreads\":[{\"brier\":null,\"midpoint_brier\":null,\"n\":0},{\"brier\":null,\"midpoint_brier\":null,\"n\":0},{\"brier\":null,\"midpoint_brier\":null,\"n\":0}],\"unmatched\":0},\"spot\":{\"brier\":null,\"clusters\":0,\"deciles\":[{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null},{\"forecast\":null,\"n\":0,\"observed\":null}],\"difference\":null,\"interval\":null,\"midpoint_brier\":null,\"n\":0,\"paired\":0,\"paired_brier\":null,\"seed\":4703,\"spreads\":[{\"brier\":null,\"midpoint_brier\":null,\"n\":0},{\"brier\":null,\"midpoint_brier\":null,\"n\":0},{\"brier\":null,\"midpoint_brier\":null,\"n\":0}],\"unmatched\":0}}},\"coverage\":{\"market\":{\"decisions\":1,\"forecasts\":0,\"no_forecast\":{\"no_midpoint\":1},\"not_run\":{\"no_midpoint\":1},\"ran\":0,\"resolved\":0},\"removed\":{\"decisions\":1,\"forecasts\":1,\"no_forecast\":{},\"not_run\":{},\"ran\":1,\"resolved\":1},\"spot\":{\"decisions\":1,\"forecasts\":1,\"no_forecast\":{},\"not_run\":{},\"ran\":1,\"resolved\":1}},\"decisions\":[{\"as_of_ms\":1796256000100,\"decision_ms\":1796256000101,\"decision_sha256\":\"b1883674e92e8498b8f112493d990fefa25d21067d40665cb7e2a43c29e6d6ca\",\"effect\":\"helped\",\"executions\":{\"market\":{\"costs\":null,\"input_sha256\":null,\"ledger_sha256\":null,\"pack_sha256\":null,\"probability_yes\":null,\"reason\":\"no_midpoint\",\"sequence\":[],\"sequence_sha256\":null,\"status\":\"skipped\"},\"removed\":{\"costs\":{\"execution\":null,\"fee_model\":\"kalshi-fees-2026-11-30\",\"fill_model\":\"prediction-paper-ioc-v1\"},\"input_sha256\":\"b2e9ebd52c6d69406b08096a28f889f058bf5774c831ef624b428d124471579d\",\"ledger_sha256\":\"69873a400273dfc35105f873cb6c365564d4c50d1fc12de566e4aa497267c16e\",\"pack_sha256\":\"fd2af1d609b22df9f6dff28e8829a3ea58cba6bb36eb4f750ed84bd028492fea\",\"probability_yes\":\"0.5\",\"reason\":null,\"sequence\":[{\"at_ms\":1796256000101,\"cash\":\"4.2\",\"fees\":\"0\",\"fills\":[],\"intent\":null,\"limit\":null,\"payout\":\"0\",\"quantity\":\"0\",\"reason\":\"no_affordable_positive_edge\",\"requested\":null,\"status\":\"no_trade\",\"stop\":null},{\"at_ms\":1796256001000,\"cash\":\"4.2\",\"fees\":\"0\",\"fills\":[],\"intent\":null,\"limit\":null,\"payout\":\"0\",\"quantity\":\"0\",\"reason\":\"no_affordable_positive_edge\",\"requested\":null,\"status\":\"no_trade\",\"stop\":null},{\"at_ms\":1796256002000,\"cash\":\"4.2\",\"fees\":\"0\",\"fills\":[],\"intent\":null,\"limit\":null,\"payout\":\"0\",\"quantity\":\"0\",\"reason\":\"not_open\",\"requested\":null,\"status\":\"refused\",\"stop\":null}],\"sequence_sha256\":\"b072efbed0f72c4d8898bbb4f6eb9ec38f3ba97e0a0bf613889cccaa390d75c1\",\"status\":\"ran\"},\"spot\":{\"costs\":{\"execution\":null,\"fee_model\":\"kalshi-fees-2026-11-30\",\"fill_model\":\"prediction-paper-ioc-v1\"},\"input_sha256\":\"b2e9ebd52c6d69406b08096a28f889f058bf5774c831ef624b428d124471579d\",\"ledger_sha256\":\"ddc1a21e4cd497759121e59ab0605bf998cfe9036020fd087e453d6cccfbf401\",\"pack_sha256\":\"bf4361d8c15fcafe2ae60b2f55a32c46e857e9122c8bf6d9e72d1989e10def9b\",\"probability_yes\":\"0.55\",\"reason\":null,\"sequence\":[{\"at_ms\":1796256000101,\"cash\":\"4.2\",\"fees\":\"0\",\"fills\":[],\"intent\":\"buy_yes\",\"limit\":\"0.5\",\"payout\":\"0\",\"quantity\":\"0\",\"reason\":\"awaiting_post_intent_book\",\"requested\":\"2\",\"status\":\"waiting\",\"stop\":null},{\"at_ms\":1796256001000,\"cash\":\"3.165\",\"fees\":\"0.035\",\"fills\":[{\"fee\":\"0.035\",\"is_stop\":false,\"price\":\"0.5\",\"quantity\":\"2\",\"side\":\"buy_yes\"}],\"intent\":\"buy_yes\",\"limit\":\"0.5\",\"payout\":\"0\",\"quantity\":\"2\",\"reason\":\"forecast_exceeds_estimated_cost\",\"requested\":\"2\",\"status\":\"filled\",\"stop\":null},{\"at_ms\":1796256002000,\"cash\":\"5.165\",\"fees\":\"0.035\",\"fills\":[],\"intent\":null,\"limit\":null,\"payout\":\"2\",\"quantity\":\"0\",\"reason\":\"observe_position\",\"requested\":null,\"status\":\"settled\",\"stop\":null}],\"sequence_sha256\":\"3ad3368ac011e4697048f41da6b5d082f1d7de8d5c4a338dd57182337cc780a1\",\"status\":\"ran\"}},\"input_sha256\":\"aabd3ee9cc8f29951279fb1e70ff5f60d7f2956f2387256a61ae37965158953e\",\"outcome\":\"settled\",\"probabilities\":{\"market\":null,\"removed\":\"0.50\",\"spot\":\"0.55\"},\"reason\":null,\"target_yes\":\"1\"}],\"effects\":{\"helped\":1},\"engine\":{\"uv_lock_sha256\":\"03047158a298325208650643f20b4a345fab7b9b4b6d76eaa481fff44a395389\",\"version\":\"0.9.7\"},\"format\":\"krellbot.btc-study-transfer.v1\",\"study_sha256\":\"3d623129b6ac9e11f3cc4c0678a46b99b0b388875e2a3b83b5ee28a475dcaef3\",\"transfer_sha256\":\"2093793da30a1608ec74c0ed693609b1631e36d30b67cd6a12c232e9c602e5a8\"}",
+    "inputs": [
+      "aabd3ee9cc8f29951279fb1e70ff5f60d7f2956f2387256a61ae37965158953e"
+    ],
+    "status": "draft",
+    "study_sha256": "3d623129b6ac9e11f3cc4c0678a46b99b0b388875e2a3b83b5ee28a475dcaef3"
+  },
+  "damaged": {
+    "body": {
+      "error": {
+        "code": "joint_revision_damaged",
+        "message": "The saved copy of this revision is damaged or incomplete, and saving again cannot replace it. If this answer stays the same a moment later, move <revision SHA-256>.json out of the drafts folder in the Krellbot home, then save it again as a new draft."
+      }
+    },
+    "status": 409
+  },
+  "fill_mismatch": {
+    "actual": {
+      "at_ms": 1796256001000,
+      "cash": "3.165",
+      "fees": "0.035",
+      "fills": [
+        {
+          "fee": "0.035",
+          "is_stop": false,
+          "price": "0.5",
+          "quantity": "2",
+          "side": "buy_yes"
+        }
+      ],
+      "intent": "buy_yes",
+      "limit": "0.5",
+      "payout": "0",
+      "quantity": "2",
+      "reason": "forecast_exceeds_estimated_cost",
+      "requested": "2",
+      "status": "filled",
+      "stop": null
+    },
+    "alternative": "spot",
+    "expected": {
+      "at_ms": 1796256001000,
+      "cash": "3.165",
+      "fees": "0.035",
+      "fills": [
+        {
+          "fee": "0.004",
+          "is_stop": false,
+          "price": "0.5",
+          "quantity": "2",
+          "side": "buy_yes"
+        }
+      ],
+      "intent": "buy_yes",
+      "limit": "0.5",
+      "payout": "0",
+      "quantity": "2",
+      "reason": "forecast_exceeds_estimated_cost",
+      "requested": "2",
+      "status": "filled",
+      "stop": null
+    },
+    "group": "fill",
+    "index": 0,
+    "status": "mismatch",
+    "step": 1
+  },
+  "fill_mismatch_rerun": {
+    "actual": {
+      "at_ms": 1796256001000,
+      "cash": "3.165",
+      "fees": "0.035",
+      "fills": [
+        {
+          "fee": "0.035",
+          "is_stop": false,
+          "price": "0.5",
+          "quantity": "2",
+          "side": "buy_yes"
+        }
+      ],
+      "intent": "buy_yes",
+      "limit": "0.5",
+      "payout": "0",
+      "quantity": "2",
+      "reason": "forecast_exceeds_estimated_cost",
+      "requested": "2",
+      "status": "filled",
+      "stop": null
+    },
+    "alternative": "spot",
+    "draft": {
+      "as_of_ms": 1796256000100,
+      "decision_ms": 1796256000101,
+      "decision_sha256": "b1883674e92e8498b8f112493d990fefa25d21067d40665cb7e2a43c29e6d6ca",
+      "effect": "helped",
+      "executions": {
+        "market": {
+          "costs": null,
+          "input_sha256": null,
+          "ledger_sha256": null,
+          "pack_sha256": null,
+          "probability_yes": null,
+          "reason": "no_midpoint",
+          "sequence": [],
+          "sequence_sha256": null,
+          "status": "skipped"
+        },
+        "removed": {
+          "costs": {
+            "execution": null,
+            "fee_model": "kalshi-fees-2026-11-30",
+            "fill_model": "prediction-paper-ioc-v1"
+          },
+          "input_sha256": "b2e9ebd52c6d69406b08096a28f889f058bf5774c831ef624b428d124471579d",
+          "ledger_sha256": "69873a400273dfc35105f873cb6c365564d4c50d1fc12de566e4aa497267c16e",
+          "pack_sha256": "fd2af1d609b22df9f6dff28e8829a3ea58cba6bb36eb4f750ed84bd028492fea",
+          "probability_yes": "0.5",
+          "reason": null,
+          "sequence": [
+            {
+              "at_ms": 1796256000101,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "no_affordable_positive_edge",
+              "requested": null,
+              "status": "no_trade",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256001000,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "no_affordable_positive_edge",
+              "requested": null,
+              "status": "no_trade",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256002000,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "not_open",
+              "requested": null,
+              "status": "refused",
+              "stop": null
+            }
+          ],
+          "sequence_sha256": "b072efbed0f72c4d8898bbb4f6eb9ec38f3ba97e0a0bf613889cccaa390d75c1",
+          "status": "ran"
+        },
+        "spot": {
+          "costs": {
+            "execution": null,
+            "fee_model": "kalshi-fees-2026-11-30",
+            "fill_model": "prediction-paper-ioc-v1"
+          },
+          "input_sha256": "b2e9ebd52c6d69406b08096a28f889f058bf5774c831ef624b428d124471579d",
+          "ledger_sha256": "ddc1a21e4cd497759121e59ab0605bf998cfe9036020fd087e453d6cccfbf401",
+          "pack_sha256": "bf4361d8c15fcafe2ae60b2f55a32c46e857e9122c8bf6d9e72d1989e10def9b",
+          "probability_yes": "0.55",
+          "reason": null,
+          "sequence": [
+            {
+              "at_ms": 1796256000101,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": "buy_yes",
+              "limit": "0.5",
+              "payout": "0",
+              "quantity": "0",
+              "reason": "awaiting_post_intent_book",
+              "requested": "2",
+              "status": "waiting",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256001000,
+              "cash": "3.165",
+              "fees": "0.035",
+              "fills": [
+                {
+                  "fee": "0.004",
+                  "is_stop": false,
+                  "price": "0.5",
+                  "quantity": "2",
+                  "side": "buy_yes"
+                }
+              ],
+              "intent": "buy_yes",
+              "limit": "0.5",
+              "payout": "0",
+              "quantity": "2",
+              "reason": "forecast_exceeds_estimated_cost",
+              "requested": "2",
+              "status": "filled",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256002000,
+              "cash": "5.165",
+              "fees": "0.035",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "2",
+              "quantity": "0",
+              "reason": "observe_position",
+              "requested": null,
+              "status": "settled",
+              "stop": null
+            }
+          ],
+          "sequence_sha256": "3ad3368ac011e4697048f41da6b5d082f1d7de8d5c4a338dd57182337cc780a1",
+          "status": "ran"
+        }
+      },
+      "input_sha256": "aabd3ee9cc8f29951279fb1e70ff5f60d7f2956f2387256a61ae37965158953e",
+      "outcome": "settled",
+      "probabilities": {
+        "market": null,
+        "removed": "0.50",
+        "spot": "0.55"
+      },
+      "reason": null,
+      "target_yes": "1"
+    },
+    "expected": {
+      "at_ms": 1796256001000,
+      "cash": "3.165",
+      "fees": "0.035",
+      "fills": [
+        {
+          "fee": "0.004",
+          "is_stop": false,
+          "price": "0.5",
+          "quantity": "2",
+          "side": "buy_yes"
+        }
+      ],
+      "intent": "buy_yes",
+      "limit": "0.5",
+      "payout": "0",
+      "quantity": "2",
+      "reason": "forecast_exceeds_estimated_cost",
+      "requested": "2",
+      "status": "filled",
+      "stop": null
+    },
+    "group": "fill",
+    "index": 0,
+    "local": {
+      "as_of_ms": 1796256000100,
+      "decision_ms": 1796256000101,
+      "decision_sha256": "b1883674e92e8498b8f112493d990fefa25d21067d40665cb7e2a43c29e6d6ca",
+      "effect": "helped",
+      "executions": {
+        "market": {
+          "costs": null,
+          "input_sha256": null,
+          "ledger_sha256": null,
+          "pack_sha256": null,
+          "probability_yes": null,
+          "reason": "no_midpoint",
+          "sequence": [],
+          "sequence_sha256": null,
+          "status": "skipped"
+        },
+        "removed": {
+          "costs": {
+            "execution": null,
+            "fee_model": "kalshi-fees-2026-11-30",
+            "fill_model": "prediction-paper-ioc-v1"
+          },
+          "input_sha256": "b2e9ebd52c6d69406b08096a28f889f058bf5774c831ef624b428d124471579d",
+          "ledger_sha256": "69873a400273dfc35105f873cb6c365564d4c50d1fc12de566e4aa497267c16e",
+          "pack_sha256": "fd2af1d609b22df9f6dff28e8829a3ea58cba6bb36eb4f750ed84bd028492fea",
+          "probability_yes": "0.5",
+          "reason": null,
+          "sequence": [
+            {
+              "at_ms": 1796256000101,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "no_affordable_positive_edge",
+              "requested": null,
+              "status": "no_trade",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256001000,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "no_affordable_positive_edge",
+              "requested": null,
+              "status": "no_trade",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256002000,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "not_open",
+              "requested": null,
+              "status": "refused",
+              "stop": null
+            }
+          ],
+          "sequence_sha256": "b072efbed0f72c4d8898bbb4f6eb9ec38f3ba97e0a0bf613889cccaa390d75c1",
+          "status": "ran"
+        },
+        "spot": {
+          "costs": {
+            "execution": null,
+            "fee_model": "kalshi-fees-2026-11-30",
+            "fill_model": "prediction-paper-ioc-v1"
+          },
+          "input_sha256": "b2e9ebd52c6d69406b08096a28f889f058bf5774c831ef624b428d124471579d",
+          "ledger_sha256": "ddc1a21e4cd497759121e59ab0605bf998cfe9036020fd087e453d6cccfbf401",
+          "pack_sha256": "bf4361d8c15fcafe2ae60b2f55a32c46e857e9122c8bf6d9e72d1989e10def9b",
+          "probability_yes": "0.55",
+          "reason": null,
+          "sequence": [
+            {
+              "at_ms": 1796256000101,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": "buy_yes",
+              "limit": "0.5",
+              "payout": "0",
+              "quantity": "0",
+              "reason": "awaiting_post_intent_book",
+              "requested": "2",
+              "status": "waiting",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256001000,
+              "cash": "3.165",
+              "fees": "0.035",
+              "fills": [
+                {
+                  "fee": "0.035",
+                  "is_stop": false,
+                  "price": "0.5",
+                  "quantity": "2",
+                  "side": "buy_yes"
+                }
+              ],
+              "intent": "buy_yes",
+              "limit": "0.5",
+              "payout": "0",
+              "quantity": "2",
+              "reason": "forecast_exceeds_estimated_cost",
+              "requested": "2",
+              "status": "filled",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256002000,
+              "cash": "5.165",
+              "fees": "0.035",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "2",
+              "quantity": "0",
+              "reason": "observe_position",
+              "requested": null,
+              "status": "settled",
+              "stop": null
+            }
+          ],
+          "sequence_sha256": "3ad3368ac011e4697048f41da6b5d082f1d7de8d5c4a338dd57182337cc780a1",
+          "status": "ran"
+        }
+      },
+      "input_sha256": "aabd3ee9cc8f29951279fb1e70ff5f60d7f2956f2387256a61ae37965158953e",
+      "outcome": "settled",
+      "probabilities": {
+        "market": null,
+        "removed": "0.50",
+        "spot": "0.55"
+      },
+      "reason": null,
+      "target_yes": "1"
+    },
+    "status": "mismatch",
+    "step": 1,
+    "unchecked": [
+      "other_decisions",
+      "effects",
+      "coverage",
+      "common",
+      "study"
+    ]
+  },
+  "input_mismatch": {
+    "actual": "aabd3ee9cc8f29951279fb1e70ff5f60d7f2956f2387256a61ae37965158953e",
+    "alternative": null,
+    "expected": "84394b8cafe436e105c99d5d89901d7b0f8f6ad13ef27331f1e24edd449b9d48",
+    "group": "input",
+    "index": 0,
+    "status": "mismatch",
+    "step": null
+  },
+  "inspected": {
+    "blocked": [],
+    "count": 1,
+    "inputs": [
+      "aabd3ee9cc8f29951279fb1e70ff5f60d7f2956f2387256a61ae37965158953e"
+    ],
+    "status": "draft",
+    "study_sha256": "3d623129b6ac9e11f3cc4c0678a46b99b0b388875e2a3b83b5ee28a475dcaef3"
+  },
+  "inspected_blocked": {
+    "blocked": [
+      0
+    ],
+    "count": 1,
+    "inputs": [
+      "aabd3ee9cc8f29951279fb1e70ff5f60d7f2956f2387256a61ae37965158953e"
+    ],
+    "status": "draft",
+    "study_sha256": "212db355602be32fbd452d2731f73095ee3c45b8a635a512ce4847685bb0e71d"
+  },
+  "inspected_other": {
+    "blocked": [],
+    "count": 1,
+    "inputs": [
+      "84394b8cafe436e105c99d5d89901d7b0f8f6ad13ef27331f1e24edd449b9d48"
+    ],
+    "status": "draft",
+    "study_sha256": "1e0fba51887777d9de92433b52fcbae6a43fcd8293f340555164f51d2237feee"
+  },
+  "inspected_three": {
+    "blocked": [],
+    "count": 3,
+    "inputs": [
+      "a21b77ae1831ba7c60016acae77ada0aaf1be57a06e154154d9e2f6086140d6b",
+      "79fe07ddb1e04910f70d0a66f18b864d6efc8d492096df91f73f0f101be19f04",
+      "80a9581d329042a5b63353077511f75c67cfa98a30416c7695d1ea87cdced859"
+    ],
+    "status": "draft",
+    "study_sha256": "a87695998f292c93cea11f13d1aac5826f0cf2b0a2cf6132dce703a36de7b748"
+  },
+  "invalid_inputs": {
+    "body": {
+      "error": {
+        "code": "invalid_joint_inputs",
+        "message": "Supply exactly one event recording and one spot history."
+      }
+    },
+    "status": 400
+  },
+  "not_saved": {
+    "body": {
+      "error": {
+        "code": "joint_revision_not_saved",
+        "message": "This revision is not saved. Save it as a draft again."
+      }
+    },
+    "status": 409
+  },
+  "receipt_changed": {
+    "body": {
+      "error": {
+        "code": "joint_receipt_changed",
+        "message": "The decision no longer replays to the receipt sent. Replay it again."
+      }
+    },
+    "status": 409
+  },
+  "reproduced": {
+    "actual": null,
+    "alternative": null,
+    "draft": {
+      "as_of_ms": 1796256000100,
+      "decision_ms": 1796256000101,
+      "decision_sha256": "b1883674e92e8498b8f112493d990fefa25d21067d40665cb7e2a43c29e6d6ca",
+      "effect": "helped",
+      "executions": {
+        "market": {
+          "costs": null,
+          "input_sha256": null,
+          "ledger_sha256": null,
+          "pack_sha256": null,
+          "probability_yes": null,
+          "reason": "no_midpoint",
+          "sequence": [],
+          "sequence_sha256": null,
+          "status": "skipped"
+        },
+        "removed": {
+          "costs": {
+            "execution": null,
+            "fee_model": "kalshi-fees-2026-11-30",
+            "fill_model": "prediction-paper-ioc-v1"
+          },
+          "input_sha256": "b2e9ebd52c6d69406b08096a28f889f058bf5774c831ef624b428d124471579d",
+          "ledger_sha256": "69873a400273dfc35105f873cb6c365564d4c50d1fc12de566e4aa497267c16e",
+          "pack_sha256": "fd2af1d609b22df9f6dff28e8829a3ea58cba6bb36eb4f750ed84bd028492fea",
+          "probability_yes": "0.5",
+          "reason": null,
+          "sequence": [
+            {
+              "at_ms": 1796256000101,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "no_affordable_positive_edge",
+              "requested": null,
+              "status": "no_trade",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256001000,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "no_affordable_positive_edge",
+              "requested": null,
+              "status": "no_trade",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256002000,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "not_open",
+              "requested": null,
+              "status": "refused",
+              "stop": null
+            }
+          ],
+          "sequence_sha256": "b072efbed0f72c4d8898bbb4f6eb9ec38f3ba97e0a0bf613889cccaa390d75c1",
+          "status": "ran"
+        },
+        "spot": {
+          "costs": {
+            "execution": null,
+            "fee_model": "kalshi-fees-2026-11-30",
+            "fill_model": "prediction-paper-ioc-v1"
+          },
+          "input_sha256": "b2e9ebd52c6d69406b08096a28f889f058bf5774c831ef624b428d124471579d",
+          "ledger_sha256": "ddc1a21e4cd497759121e59ab0605bf998cfe9036020fd087e453d6cccfbf401",
+          "pack_sha256": "bf4361d8c15fcafe2ae60b2f55a32c46e857e9122c8bf6d9e72d1989e10def9b",
+          "probability_yes": "0.55",
+          "reason": null,
+          "sequence": [
+            {
+              "at_ms": 1796256000101,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": "buy_yes",
+              "limit": "0.5",
+              "payout": "0",
+              "quantity": "0",
+              "reason": "awaiting_post_intent_book",
+              "requested": "2",
+              "status": "waiting",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256001000,
+              "cash": "3.165",
+              "fees": "0.035",
+              "fills": [
+                {
+                  "fee": "0.035",
+                  "is_stop": false,
+                  "price": "0.5",
+                  "quantity": "2",
+                  "side": "buy_yes"
+                }
+              ],
+              "intent": "buy_yes",
+              "limit": "0.5",
+              "payout": "0",
+              "quantity": "2",
+              "reason": "forecast_exceeds_estimated_cost",
+              "requested": "2",
+              "status": "filled",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256002000,
+              "cash": "5.165",
+              "fees": "0.035",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "2",
+              "quantity": "0",
+              "reason": "observe_position",
+              "requested": null,
+              "status": "settled",
+              "stop": null
+            }
+          ],
+          "sequence_sha256": "3ad3368ac011e4697048f41da6b5d082f1d7de8d5c4a338dd57182337cc780a1",
+          "status": "ran"
+        }
+      },
+      "input_sha256": "aabd3ee9cc8f29951279fb1e70ff5f60d7f2956f2387256a61ae37965158953e",
+      "outcome": "settled",
+      "probabilities": {
+        "market": null,
+        "removed": "0.50",
+        "spot": "0.55"
+      },
+      "reason": null,
+      "target_yes": "1"
+    },
+    "expected": null,
+    "group": null,
+    "index": 0,
+    "local": {
+      "as_of_ms": 1796256000100,
+      "decision_ms": 1796256000101,
+      "decision_sha256": "b1883674e92e8498b8f112493d990fefa25d21067d40665cb7e2a43c29e6d6ca",
+      "effect": "helped",
+      "executions": {
+        "market": {
+          "costs": null,
+          "input_sha256": null,
+          "ledger_sha256": null,
+          "pack_sha256": null,
+          "probability_yes": null,
+          "reason": "no_midpoint",
+          "sequence": [],
+          "sequence_sha256": null,
+          "status": "skipped"
+        },
+        "removed": {
+          "costs": {
+            "execution": null,
+            "fee_model": "kalshi-fees-2026-11-30",
+            "fill_model": "prediction-paper-ioc-v1"
+          },
+          "input_sha256": "b2e9ebd52c6d69406b08096a28f889f058bf5774c831ef624b428d124471579d",
+          "ledger_sha256": "69873a400273dfc35105f873cb6c365564d4c50d1fc12de566e4aa497267c16e",
+          "pack_sha256": "fd2af1d609b22df9f6dff28e8829a3ea58cba6bb36eb4f750ed84bd028492fea",
+          "probability_yes": "0.5",
+          "reason": null,
+          "sequence": [
+            {
+              "at_ms": 1796256000101,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "no_affordable_positive_edge",
+              "requested": null,
+              "status": "no_trade",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256001000,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "no_affordable_positive_edge",
+              "requested": null,
+              "status": "no_trade",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256002000,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "0",
+              "quantity": "0",
+              "reason": "not_open",
+              "requested": null,
+              "status": "refused",
+              "stop": null
+            }
+          ],
+          "sequence_sha256": "b072efbed0f72c4d8898bbb4f6eb9ec38f3ba97e0a0bf613889cccaa390d75c1",
+          "status": "ran"
+        },
+        "spot": {
+          "costs": {
+            "execution": null,
+            "fee_model": "kalshi-fees-2026-11-30",
+            "fill_model": "prediction-paper-ioc-v1"
+          },
+          "input_sha256": "b2e9ebd52c6d69406b08096a28f889f058bf5774c831ef624b428d124471579d",
+          "ledger_sha256": "ddc1a21e4cd497759121e59ab0605bf998cfe9036020fd087e453d6cccfbf401",
+          "pack_sha256": "bf4361d8c15fcafe2ae60b2f55a32c46e857e9122c8bf6d9e72d1989e10def9b",
+          "probability_yes": "0.55",
+          "reason": null,
+          "sequence": [
+            {
+              "at_ms": 1796256000101,
+              "cash": "4.2",
+              "fees": "0",
+              "fills": [],
+              "intent": "buy_yes",
+              "limit": "0.5",
+              "payout": "0",
+              "quantity": "0",
+              "reason": "awaiting_post_intent_book",
+              "requested": "2",
+              "status": "waiting",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256001000,
+              "cash": "3.165",
+              "fees": "0.035",
+              "fills": [
+                {
+                  "fee": "0.035",
+                  "is_stop": false,
+                  "price": "0.5",
+                  "quantity": "2",
+                  "side": "buy_yes"
+                }
+              ],
+              "intent": "buy_yes",
+              "limit": "0.5",
+              "payout": "0",
+              "quantity": "2",
+              "reason": "forecast_exceeds_estimated_cost",
+              "requested": "2",
+              "status": "filled",
+              "stop": null
+            },
+            {
+              "at_ms": 1796256002000,
+              "cash": "5.165",
+              "fees": "0.035",
+              "fills": [],
+              "intent": null,
+              "limit": null,
+              "payout": "2",
+              "quantity": "0",
+              "reason": "observe_position",
+              "requested": null,
+              "status": "settled",
+              "stop": null
+            }
+          ],
+          "sequence_sha256": "3ad3368ac011e4697048f41da6b5d082f1d7de8d5c4a338dd57182337cc780a1",
+          "status": "ran"
+        }
+      },
+      "input_sha256": "aabd3ee9cc8f29951279fb1e70ff5f60d7f2956f2387256a61ae37965158953e",
+      "outcome": "settled",
+      "probabilities": {
+        "market": null,
+        "removed": "0.50",
+        "spot": "0.55"
+      },
+      "reason": null,
+      "target_yes": "1"
+    },
+    "status": "decision_reproduced",
+    "step": null,
+    "unchecked": [
+      "other_decisions",
+      "effects",
+      "coverage",
+      "common",
+      "study"
+    ]
+  },
+  "unverifiable": {
+    "actual": null,
+    "alternative": null,
+    "expected": null,
+    "group": null,
+    "index": 0,
+    "reason": "holdout_overlap",
+    "status": "unverifiable",
+    "step": null
+  },
+  "unverifiable_rerun": {
+    "actual": null,
+    "alternative": null,
+    "expected": null,
+    "group": null,
+    "index": 0,
+    "reason": "holdout_overlap",
+    "status": "unverifiable",
+    "step": null
+  },
+  "verified": {
+    "actual": null,
+    "alternative": null,
+    "decisions": 1,
+    "expected": null,
+    "fills": 1,
+    "group": null,
+    "index": null,
+    "not_run": 1,
+    "status": "verified",
+    "step": null,
+    "study_sha256": "3d623129b6ac9e11f3cc4c0678a46b99b0b388875e2a3b83b5ee28a475dcaef3"
+  }
+}

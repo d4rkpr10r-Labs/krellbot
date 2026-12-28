@@ -3,8 +3,8 @@
 A spot experiment runs main's research loop (`Backtester.run` and `record_legs`). An event experiment
 runs main's exact prediction replay. Both run in the manifest's fixed Decimal settings. Nothing is
 written to a home, no run, arm, order or receipt is restored, and no network is used. The home is
-read only for its holdout locks. `csv_attachment` reads a Research CSV as the spot attachment it
-stands for (ADR 0716).
+read only for its holdout locks and, for an event experiment, its sealed forecast holdout (ADR 0829).
+`csv_attachment` reads a Research CSV as the spot attachment it stands for (ADR 0716).
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import re
 from decimal import Decimal, DecimalException, localcontext
 from itertools import zip_longest
 
+from krellbot.application import watch_recording
 from krellbot.application.research import CODE_NUMERIC_OUT_OF_RANGE, NUMERIC_OUT_OF_RANGE_MESSAGE, holdout_lock_key
 from krellbot.backtest.engine import Backtester
 from krellbot.backtest.trades import record_legs
@@ -74,6 +75,13 @@ class ExperimentRefused(ValueError):
         self.code = code
         self.message = message
         super().__init__(message)
+
+
+# The sealed forecast holdout's refusals of an event experiment, in watch export's words (ADR 0829).
+_WITHHELD = {
+    "forecast_withheld": "The frozen forecast evaluation withholds this market until it is revealed.",
+    "forecasts_unavailable": "The local forecast records could not be read.",
+}
 
 
 def _text(value):
@@ -310,7 +318,7 @@ def _spot(pack, data, candles, cash, costs, holdout):
     )
 
 
-def _event(pack, data, execution):
+def _event(home, pack, data, execution):
     rows = []
 
     def step(at_ms, decision, account):
@@ -346,7 +354,11 @@ def _event(pack, data, execution):
         )
 
     strategy = {"pack": pack, "pack_revision": manifest.digest(pack)}
-    report = prediction_replay.replay(data, strategy, execution=execution, _step=step)
+    try:
+        # With a home, its sealed forecast holdout refuses a withheld market before the replay runs (ADR 0829).
+        report = prediction_replay.replay(data, strategy, home=home, execution=execution, _step=step)
+    except watch_recording.Refused as exc:
+        raise ExperimentRefused(exc.code, _WITHHELD[exc.code]) from None
     return manifest.build(
         pack=pack,
         provider=report["provider"],
@@ -372,7 +384,8 @@ def record(home, pack, data, *, starting_cash=None, costs=None, execution=None):
     """Run a supported experiment on local data and return its sealed v1 document.
 
     A spot run takes ``starting_cash`` and ``costs`` and meets the home's holdout lock. An event run
-    takes an optional queue ``execution``. Raises ValueError, or `ExperimentRefused` for a refusal.
+    takes an optional queue ``execution`` and meets the home's sealed forecast holdout, unless ``home`` is None.
+    Raises ValueError, or `ExperimentRefused` for a refusal.
     """
     with localcontext(manifest.decimal_context()):
         try:
@@ -385,7 +398,7 @@ def record(home, pack, data, *, starting_cash=None, costs=None, execution=None):
                 return _spot(pack, data, candles, starting_cash, costs, holdout)
             if kind == "event_contract" and starting_cash is None and costs is None:
                 _event_data(data)
-                return _event(pack, data, execution)
+                return _event(home, pack, data, execution)
         except (RecursionError, TypeError, KeyError, AttributeError) as exc:
             raise ValueError("Invalid experiment inputs.") from exc
     raise ValueError("Invalid experiment settings.")
@@ -399,7 +412,8 @@ def verify(home, body, data):
     """Rerun ``body`` on ``data``. Compare the input's identity, costs and starting state, each step, then the ledger.
 
     Returns ``verified``, ``mismatch`` with the first differing group and step, or ``refused`` when the
-    home's holdout lock or the numeric range stops the rerun. A refusal carries no step or result.
+    home's holdout lock, its sealed forecast holdout or the numeric range stops the rerun. A refusal carries no step
+    or result.
     Raises ValueError for a malformed or tampered document or data.
     """
     with localcontext(manifest.decimal_context()):
@@ -427,7 +441,7 @@ def verify(home, body, data):
                 holdout = _holdout(home, pack, data, candles, declared)
                 current = _spot(pack, data, candles, body["initial_state"]["cash"], body["costs"], holdout)
             else:
-                current = _event(pack, data, body["costs"]["execution"])
+                current = _event(home, pack, data, body["costs"]["execution"])
         except ExperimentRefused as exc:
             return _result("refused", reason=exc.code, message=exc.message)
         except (RecursionError, TypeError, KeyError, AttributeError) as exc:

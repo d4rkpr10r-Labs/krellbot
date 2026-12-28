@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { getCsrf } from "../../session";
 import { PROVIDERS } from "./client";
+import { JointStudy } from "./StudyPanel";
 import "./JointPaper.css";
 
 const ROUTE = "/api/v1/prediction-joint/";
@@ -34,6 +35,7 @@ type Inspected = { review: Review; text: string };
 type Fill = { side: string; quantity: string; price: string; fee: string };
 type Step = { at_ms: number; status: string; cash: string; fees: string; payout: string; fills: Fill[] };
 type Receipt = {
+  receipt_sha256: string;
   label: { effect: string; reason: string } | null;
   probability_yes: string | null;
   paper: { status: keyof typeof STATUS; reason: string | null; sequence: Step[] };
@@ -102,6 +104,7 @@ function readReceipt(v: unknown, revision: string): Receipt | null {
     return null;
   }
   return {
+    receipt_sha256: v.receipt_sha256 as string,
     label: label as Receipt["label"],
     probability_yes: v.probability_yes as string | null,
     paper: { status, reason: reason as string | null, sequence: sequence as Step[] },
@@ -473,6 +476,9 @@ function Experiment() {
     {busy && <p role="status">{BUSY[busy]}</p>}
     {problem && <p key={problem.id} role="alert" tabIndex={-1} ref={problemRef}>{problem.text}</p>}
     {receipt && <Result receipt={receipt} heading={resultHeading} />}
+    {/* Other inputs, another pack or another replay clear the receipt, and with it this study and all it holds. */}
+    {receipt && inspected && inputs && <JointStudy decision={{ revision_id: inspected.review.revision_id,
+      receipt_sha256: receipt.receipt_sha256, inputs }} />}
   </div>;
 }
 

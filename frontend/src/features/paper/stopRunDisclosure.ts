@@ -24,4 +24,4 @@ export const CLOSE_POSITION_DISCLOSURE =
   "Close position cancels the resting stop, then sells only the quantity this strategy owns on this pair, never other holdings of the same coin. New buys stay paused until you resume them.";
 
 export const LIVE_CLOSE_POSITION_DISCLOSURE =
-  "Close position sells real coins at your exchange. It first cancels this run's own stop, then sends a market sell for only the quantity this strategy owns on this pair, never other holdings of the same coin. If the exchange refuses the sell, the position has no stop. Krellbot tries to replace it at the next check of this run. Check the stop at the exchange. After a close this run buys nothing more until it is stopped and armed again, and Krellbot cannot stop a live run yet.";
+  "Close position sells real coins at your exchange. It first cancels this run's own stop, then sends a market sell for only the quantity this strategy owns on this pair, never other holdings of the same coin. If the exchange refuses the sell, the position has no stop. Krellbot tries to replace it at the next check of this run. Check the stop at the exchange.";

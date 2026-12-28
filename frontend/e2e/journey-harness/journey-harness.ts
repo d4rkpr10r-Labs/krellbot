@@ -32,7 +32,9 @@ export const jTest = base.extend<{
   journey: [async ({ wizardColdOpen, predictionVenueFixtures }, use, testInfo) => {
     const workstation = await startJourneyWorkstation(predictionVenueFixtures);
     const browserEnv = Object.fromEntries(Object.entries(sanitizedJourneyEnv(workstation.homeDir)).filter((entry): entry is [string, string] => entry[1] !== undefined));
-    const context = await chromium.launchPersistentContext(`${workstation.homeDir}/.chromium-profile`, {headless: true, serviceWorkers: "block", acceptDownloads: true, env: browserEnv});
+    // Let Playwright manage a fresh profile outside the workstation home.
+    // Home export must never race or capture Chromium's browser files.
+    const context = await chromium.launchPersistentContext("", {headless: true, serviceWorkers: "block", acceptDownloads: true, env: browserEnv});
     // Shell suites seed a skip so cold open mounts WorkstationShell.
     // Wizard-first specs set wizardColdOpen: "fresh".
     if (wizardColdOpen !== "fresh") {

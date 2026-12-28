@@ -236,6 +236,24 @@ def _load_acks(home: Path) -> dict[str, int]:
     return out
 
 
+def acknowledged(home: Path, alert_id: str, occurrence_ts: int) -> bool | None:
+    """Whether the ack file, read now, acknowledges this occurrence of the alert. None when the file cannot be read.
+
+    ``_load_acks`` reads such a file as holding no ack, which suits a list. A send must not go out on that reading.
+    """
+
+    try:
+        decoded = json.loads(_ack_path(home).read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(decoded, dict):
+        return None
+    ack_ts = decoded.get(alert_id)
+    return isinstance(ack_ts, int) and ack_ts >= occurrence_ts
+
+
 def _save_acks(home: Path, acks: dict[str, int]) -> None:
     run_dir = Path(home) / "run"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -723,6 +741,84 @@ def _collect_license_cache_broken(home: Path, *, now: int) -> list[Alert]:
     ]
 
 
+def _collect_skipped_packs(home: Path, *, now: int) -> list[Alert]:
+    """Name unreadable installed packs without printing their contents."""
+    from krellbot.application.packs import skipped_pack_files
+
+    found = []
+    for relative, changed_at, fingerprint in skipped_pack_files(home):
+        # Keep the displayed path relative and escape unprintable characters.
+        code = json.dumps(relative, ensure_ascii=True)[1:-1]
+        stamp = changed_at if 0 <= changed_at <= now else 0
+        found.append(
+            Alert(
+                # A changed file is a new alert, even within the same second.
+                id=_alert_id("pack_file_skipped", code, fingerprint, None),
+                kind="pack_file_skipped",
+                severity=SEVERITY_WARNING,
+                code=code,
+                venue=None,
+                pair=None,
+                count=1,
+                first_ts=stamp,
+                last_ts=stamp,
+                acknowledged=False,
+            )
+        )
+    return found
+
+
+KIND_RUN_RECORD_UNREADABLE = "run_record_unreadable"
+KIND_CONFIG_UNREADABLE = "config_unreadable"
+_MAX_UNREAD_RUN_ALERTS = 10
+
+
+def _collect_unread_runs(home: Path) -> list[Alert]:
+    """Report damaged run records by identity, without displaying corrupt values."""
+    from krellbot import config as kb_config
+
+    try:
+        snapshot = kb_config.read_existing_config(home)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        snapshot = kb_config.Config()
+    if snapshot.loaded is None:
+        kind = KIND_CONFIG_UNREADABLE
+        code = "Krellbot cannot read config.json. Any stop already resting at the venue stays in place."
+        try:
+            info = kb_config.config_path(home).stat()
+            fingerprint = f"{info.st_mtime_ns}:{info.st_ctime_ns}:{info.st_size}:{info.st_ino}"
+        except OSError:
+            fingerprint = None
+        return [
+            Alert(_alert_id(kind, code, fingerprint, None), kind, SEVERITY_CRITICAL, code, None, None, 1, 0, 0, False)
+        ]
+
+    seen: dict[str, int] = {}
+    out: list[Alert] = []
+    kind = KIND_RUN_RECORD_UNREADABLE
+    for entry in kb_config.unread_tick_records(snapshot)[:_MAX_UNREAD_RUN_ALERTS]:
+        record = entry if isinstance(entry, dict) else {}
+        pack, venue, pair = (_short_run_name(record.get(key)) for key in ("pack_id", "venue", "pair"))
+        subject = f"Run {pack}" if pack is not None else "A run in config.json"
+        code = f"{subject} cannot be read. Any stop already resting at the venue stays in place."
+        severity = SEVERITY_WARNING if record.get("mode") == "paper" else SEVERITY_CRITICAL
+        # File rewrites for healthy runs do not change the damaged record's identity.
+        content = kb_config.encode_config_value(entry)
+        occurrence = seen.get(content, 0) + 1
+        seen[content] = occurrence
+        alert_id = _alert_id(kind, content, str(occurrence), None)
+        out.append(Alert(alert_id, kind, severity, code, venue, pair, 1, 0, 0, False))
+    return out
+
+
+def _short_run_name(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return json.dumps(value[:100], ensure_ascii=True)[1:-1]
+
+
 def _collect_scheduler_stale(home: Path, *, now: int) -> list[Alert]:
     """Warn when an armed venue's last tick is older than the stale threshold.
 
@@ -842,11 +938,11 @@ def _is_number(value: object) -> bool:
 def pack_timeframe_seconds(pack_path: str | Path) -> int | None:
     """The armed pack's timeframe in seconds, or ``None`` when unreadable."""
 
-    try:
-        pack = json.loads(Path(pack_path).read_text(encoding="utf-8"))
-        return TIMEFRAME_SECONDS.get(pack.get("timeframe"))
-    except (OSError, ValueError, AttributeError, TypeError, RecursionError):
-        return None
+    from krellbot.application.packs import read_pack_file
+
+    pack = read_pack_file(pack_path)
+    timeframe = pack.get("timeframe") if pack is not None else None
+    return TIMEFRAME_SECONDS.get(timeframe) if isinstance(timeframe, str) else None
 
 
 def candle_is_fresh(*, bar_ts_ms: object, read_at: object, timeframe_seconds: int | None) -> bool:
@@ -1311,6 +1407,8 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
       * a license cache file the tick cannot read as one
         (``license_cache_broken``)
       * armed runs held by a stop cancel record (``stop_cancel_held``)
+      * run records the tick cannot manage, or an unreadable config file
+        (``run_record_unreadable``, ``config_unreadable``)
 
     The function never creates any file. An empty home yields ``[]``
     and leaves the filesystem untouched.
@@ -1325,13 +1423,27 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
     alerts.extend(_collect_rate_limited(Path(home), acks))
     alerts.extend(_collect_stop_price_unavailable(Path(home)))
     alerts.extend(_collect_stop_cancel_held(Path(home), now=now))
+    alerts.extend(_collect_skipped_packs(Path(home), now=now))
+    alerts.extend(_collect_unread_runs(Path(home)))
     alerts.extend(_collect_tick_failure(Path(home), now=now))
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
     alerts.extend(_collect_feed_stale(Path(home)))
     if read_license_cache:
         alerts.extend(_collect_license_cache_broken(Path(home), now=now))
+    alerts.extend(_collect_watch_activity(Path(home), now=now))
+    alerts = _apply_acks(alerts, acks)
+    return _order(alerts)
+
+
+def _collect_watch_activity(home: Path, *, now: int) -> list[Alert]:
+    alerts = []
+    held = None
     for venue, market, stamp in watch_activity.recent_activity(home, now):
+        if held is None:
+            held = watch_activity.held_back(home)  # The sealed split, read only when there is a move to show.
+        if held(venue, market, stamp):
+            continue
         kind = watch_activity.KIND
         code = "yes_midpoint_moved_10pp"
         alerts.append(
@@ -1348,8 +1460,18 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
                 False,
             )
         )
-    alerts = _apply_acks(alerts, acks)
-    return _order(alerts)
+    return alerts
+
+
+def collect_watch_activity(home: Path, *, now: int) -> list[Alert]:
+    """The watchlist moves, as ``collect`` builds them: same ids, times and acknowledgements.
+
+    Reads only the move records, the ack file and, when there is a move, the sealed forecast split, so the observation
+    scheduler's delivery opens no other store or journal.
+    """
+
+    home = Path(home)
+    return _order(_apply_acks(_collect_watch_activity(home, now=now), _load_acks(home)))
 
 
 # The kinds the scheduler heartbeat (``krellbot service heartbeat``) checks.

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from pathlib import Path
 
+from krellbot.application import watch_activity
 from krellbot.application.markets import PROVIDERS, prediction_offline
 from krellbot.application.observation_store import ObservationStore
 from krellbot.application.watchlist import saved_markets
@@ -20,7 +22,8 @@ from krellbot.domain.event_contract import (
 )
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.public_http import PredictionReadError
-from krellbot.predictions.replay import _digest, _frame, capture
+from krellbot.predictions.recording_stream import MAX_TOKEN
+from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame, capture
 from krellbot.run.lock import TickLock
 
 INTERVAL_MS = 15_000
@@ -28,6 +31,10 @@ INTERVAL_MS = 15_000
 OVERDUE_MS = 4 * INTERVAL_MS
 # Trading has ended, so capture reads no book. These stay out of the age denominator.
 _ENDED = frozenset({CLOSED, DETERMINED, DISPUTED, AMENDED, FINALIZED})
+# The fields of every capture, from either provider.
+_SAMPLE = frozenset({"format", "provider", "market_id", "source", "observations"})
+# The gaps a row's observation can still count with: none, or a capture that landed late. A failed read holds none.
+_LANDED = (None, "missed_interval")
 
 
 def _terms(sample, key):
@@ -45,6 +52,37 @@ def _terms(sample, key):
     return frame.at_ms, frame.market.close_ts_ms, _digest([rules, raw.get("instrument")])
 
 
+def _verified_terms(sample, key):
+    """``_terms`` of a stored capture that is verifiably the watched market's own, by replay's checks (ADR 1172).
+
+    It is one v1 observation in a list, labelled with its venue's public source or as Fixture. On Polymarket its
+    condition and two distinct outcome tokens are valid for the market, and its book repeats them. A capture pass
+    still stores what passes ``_terms``, as before, so these checks apply where the age report and coverage read it.
+    """
+    provider, market_id = key
+    if (
+        sample.keys() != _SAMPLE
+        or sample["format"] != FORMAT
+        or sample["source"] not in ("Fixture", PROVIDERS[provider] + " public data")
+    ):
+        raise ValueError("The capture is not a v1 recording from its venue.")
+    terms = _terms(sample, key)
+    if provider == "polymarket":
+        _check_tokens(sample["observations"], market_id)
+    return terms
+
+
+def _verified_at(gap, sample, key):
+    """The capture time of a stored row's observation that ``_verified_terms`` accepts, or None. Only a row with no
+    gap, or a missed interval, can count, whatever else it holds."""
+    if gap not in _LANDED or sample is None:
+        return None
+    try:
+        return _verified_terms(sample, key)[0]
+    except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError, RecursionError):
+        return None
+
+
 class CaptureService:
     """Each provider budget counts whole public capture attempts in this pass, including failures."""
 
@@ -53,8 +91,10 @@ class CaptureService:
         self.store = ObservationStore(home)
         self.reader = reader
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
+        self.activity = 0  # The watchlist moves the last pass recorded (``watch_activity.record_capture``).
 
     def run_once(self, budgets, *, keys=None):
+        self.activity = 0
         if set(budgets) - PROVIDERS.keys() or any(type(n) is not int or n < 0 for n in budgets.values()):
             raise ValueError("Use nonnegative whole capture budgets per provider.")
         if prediction_offline():
@@ -124,7 +164,16 @@ class CaptureService:
                 ):
                     captured += int(sample is not None)
                     gaps += int(gap is not None)
+                    if gap is None:
+                        self._record_move(provider, market)
             return {"attempts": attempts, "captured": captured, "gaps": gaps, "backlog": backlog}
+
+    def _record_move(self, provider, market):
+        """Record the watchlist move this saved capture shows. Advisory: a failure never fails the capture or the pass."""
+        try:
+            self.activity += watch_activity.record_capture(self.home, provider, market, self.clock())
+        except Exception as exc:  # noqa: BLE001 - the capture is saved; the error's text can name a path or a market
+            logging.getLogger(__name__).warning("watchlist move check failed: %s", type(exc).__name__)
 
     def recording(self, provider, market_id):
         """Return replay input only. Absences remain on the independent sequence timeline."""
@@ -140,20 +189,27 @@ class CaptureService:
 def capture_coverage(home):
     rows = saved_markets(home)["items"]
     keys = [(row["provider"], row["market_id"]) for row in rows]
-    heads = ObservationStore(home, read_only=True).heads(keys) if ObservationStore.exists(home) else {}
-    return {"items": [{"provider": p, "market_id": m, "latest": heads.get((p, m))} for p, m in keys]}
+    latest = dict.fromkeys(keys)
+    if ObservationStore.exists(home):
+        for key, row in ObservationStore(home, read_only=True).latest_rows(keys, limit=MAX_TOKEN):
+            if row is not None:
+                # Whether the row holds a verifiable capture of this market, taken at the row's time, with a gap the
+                # age report accepts. Its freshness is the age report's to judge.
+                row["verified"] = _verified_at(row["gap"], row.pop("sample"), key) == row["observed_ms"]
+            latest[key] = row
+    return {"items": [{"provider": p, "market_id": m, "latest": latest[p, m]} for p, m in keys]}
 
 
 def observation_age(home, store, now_ms):
-    """Snapshot p95 for all watched contracts still trading. No partial-denominator success."""
+    """Snapshot p95 for all watched contracts still trading. No partial-denominator success.
+
+    Only a latest row that holds a verifiable capture of its market counts. Any other reads unknown (ADR 1172).
+    """
     keys = [(row["provider"], row["market_id"]) for row in saved_markets(home)["items"]]
     ages, closed = [], 0
-    for key, captured, sample in store.latest_samples(keys):
-        if sample is None:
-            continue
-        try:
-            timestamp, _, _ = _terms(sample, key)
-        except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError, RecursionError):
+    for key, captured, gap, sample in store.latest_samples(keys, limit=MAX_TOKEN):
+        timestamp = _verified_at(gap, sample, key)
+        if timestamp is None:
             continue
         raw = sample["observations"][0]
         if timestamp != captured or raw["captured_at_ms"] > now_ms:

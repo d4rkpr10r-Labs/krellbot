@@ -7,6 +7,8 @@ export type Provider = keyof typeof PROVIDERS;
 export type Market = {
   provider: Provider;
   market_id: string;
+  /** Polymarket's lowercase condition ID. */
+  condition_id?: string;
   title: string;
   yes_label?: string;
   status: string;

@@ -73,8 +73,9 @@ value can be lost as well.
 ### Grid and basket plans
 
 A grid or basket plan runs as a forward paper account, which you start
-through the API ([Forward paper accounts](forward-paper.md)). Read the
-plan's review first, beside the saved plan in **Strategies**.
+below its replay in **Strategies** or through the API
+([Forward paper accounts](forward-paper.md)). Read the plan's review
+first, on the same page.
 
 A grid's cash is its `max_account_pct` of the starting cash. The review
 lists each level as buy → target with its share of the grid's cash. A
@@ -96,8 +97,8 @@ buys or rebalances and the exit rule cannot start a sale; stops (and a
 grid's targets) still sell. Near its engine limits the account closes
 itself. A depth grid then sells only into recorded bids, so units the
 bids never take stay held. Repeated trades can lose all the cash.
-A margin plan shows **Unknown**: there is no forward margin account to
-start.
+A margin plan can run as a forward paper account too, but the review
+does not read margin plans, so it shows **Unknown**.
 
 ## Kalshi and Polymarket
 

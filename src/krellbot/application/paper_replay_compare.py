@@ -405,7 +405,17 @@ NOTE_MODELED_PX = (
     "The wallet fill and the backtest fill are separate prices. Earlier ticks may lack this reference."
 )
 NOTE_NO_RESEARCH_RUN = "No research run of these pack bytes on this market is on record."
-NOTE_RUNS_NOT_READ = "Stored research runs were not read, so no research run is linked."
+NOTE_RUNS_NOT_READ = (
+    "Stored research runs were not read, so no research run is linked and no user CSV is looked for: one is found "
+    "only through a research run that used it. The dataset compared can differ from the one Why different? in the "
+    "workstation compares."
+)
+# No covering dataset, and no stored research run read: a user CSV is found only through the runs that used it.
+MESSAGE_NO_DATASET_FOUND = (
+    "No dataset found covers every bar this paper run was due to evaluate. Stored research runs were not read, so "
+    "no user CSV was looked for: Why different? in the workstation reads them and finds a CSV a research run used. "
+    "Otherwise import or fetch this market's candles from the first of those bars to its last evaluated bar."
+)
 NOTE_HISTORY = (
     "The replay evaluates the bars before the first compared bar for indicator history and trades none of them, "
     "so it starts flat with the run's starting cash, as the paper run did."
@@ -1767,7 +1777,8 @@ def project_replay_compare(
 
     ``read_runs()`` returns the stored research runs' evidence rows
     (``JobManager.run_evidence``: each run record with its M29.2 coverage);
-    without it no research run is linked and no user CSV is found. A paged
+    without it no research run is linked and no user CSV is found, as the notes
+    and a ``no_covering_dataset`` refusal say. A paged
     read also asks ``read_history`` (``JobManager.stored_backtest``) for the
     linked run's stored backtest, joined on the listed bars' times
     (``comparison_history.attach_history``), and one page of the decisions
@@ -1859,7 +1870,10 @@ def project_replay_compare(
             body["journal_refusals"] = _journal_refusals(
                 home, ticks, uncertain, armed, armed_rules, refusal_query or RefusalQuery(), journal
             )
-        return _unavailable(body, CODE_NO_COVERING_DATASET)
+        _unavailable(body, CODE_NO_COVERING_DATASET)
+        if read_runs is None:
+            body["unavailable"]["message"] = MESSAGE_NO_DATASET_FOUND
+        return body
 
     candles, start = _replay_range(chosen, window, tf_ms)
     key = holdout_lock_key(pack, venue=armed.venue, pair=armed.pair, timeframe=tf)

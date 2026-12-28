@@ -888,7 +888,8 @@
   color: var(--text);
 }
 
-.kbot-ops .kbot-ops__health time {
+.kbot-ops .kbot-ops__health time,
+.kbot-ops .kbot-ops__capture time {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
   font-size: var(--font-size-xs);
 }

@@ -151,6 +151,44 @@ def refresh_license(
     )
 
 
+def paid_install_envelope_path(home: Path) -> Path:
+    """The last signed pack-only response kept from the licensed download."""
+    return kb_license.catalogue_cache_path(home).with_name("paid-install-envelope.json")
+
+
+def paid_install_packs(document: object) -> list[dict]:
+    """Recognize only the pack-only payload. Never retain arbitrary response fields."""
+    if not isinstance(document, dict) or set(document) != {"packs"}:
+        return []
+    entries = document["packs"]
+    if not isinstance(entries, list):
+        return []
+    packs = []
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"pack"}:
+            return []
+        pack = entry["pack"]
+        if not isinstance(pack, dict):
+            return []
+        packs.append(pack)
+    return packs
+
+
+def _contains_activation_key(value: object, key: str) -> bool:
+    """Check decoded JSON text too, including keys that were escaped in the signed payload."""
+    remaining = [value]
+    while remaining:
+        item = remaining.pop()
+        if isinstance(item, str) and key in item:
+            return True
+        if isinstance(item, dict):
+            remaining.extend(item)
+            remaining.extend(item.values())
+        elif isinstance(item, list):
+            remaining.extend(item)
+    return False
+
+
 def install_catalog(
     home: Path,
     key: str,
@@ -180,7 +218,7 @@ def install_catalog(
         verified = kb_license.verify_signed(payload.encode("utf-8"), sig)
     except (OSError, TypeError, ValueError, json.JSONDecodeError):
         return False
-    if not isinstance(verified, dict):
+    if not isinstance(verified, dict) or key in payload or key in sig or _contains_activation_key(verified, key):
         return False
     entries = verified.get("packs")
     if not isinstance(entries, list):
@@ -189,7 +227,7 @@ def install_catalog(
     root.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
         os.chmod(root, 0o700)
-    wrote = False
+    written = 0
     for entry in entries:
         pack = entry.get("pack") if isinstance(entry, dict) else entry
         if not isinstance(pack, dict):
@@ -212,8 +250,18 @@ def install_catalog(
             pack_library_app.mark_configured(Path(home), pack_id)
         except pack_library_app.InstallRefused:
             pass
-        wrote = True
-    return wrote
+        written += 1
+    if written and written == len(paid_install_packs(verified)):
+        # Keep only the signed pack payload, never the request or its activation key.
+        from krellbot.application.entitlements import INSTALLED_PACK_MAX_BYTES
+
+        envelope = json.dumps({"schema_version": "1", "payload": payload, "sig": sig}).encode("utf-8")
+        if len(envelope) <= INSTALLED_PACK_MAX_BYTES:
+            try:
+                kb_paths.atomic_write(paid_install_envelope_path(home), envelope)
+            except OSError:
+                pass  # installing the packs still succeeds when the extra evidence cannot be kept
+    return bool(written)
 
 
 def fetch_catalogue(

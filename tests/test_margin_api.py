@@ -299,13 +299,13 @@ def test_a_margin_recording_that_starts_with_a_byte_order_mark_replays_as_one_wi
     assert status == 200 and json.loads(raw)["result"] == run(plan(), recording())
 
 
-def test_a_validated_margin_plan_cannot_open_a_forward_paper_account(home):
+def test_a_margin_start_on_an_old_recording_writes_nothing(home):
     _, revision = _validated(home, plan())
     app, auth = _session(home)
     before = _files(home)
     command = json.dumps({"action": "start", "observation": recording()}).encode()
     status, _, raw = _send(app, f"/api/v1/strategies/drafts/{revision}/forward-paper", command, auth)
-    assert (status, json.loads(raw)["error"]["code"]) == (409, "grid_not_validated")
+    assert (status, json.loads(raw)["error"]["code"]) == (400, "invalid_forward_observation")
     assert _files(home) == before
 
 

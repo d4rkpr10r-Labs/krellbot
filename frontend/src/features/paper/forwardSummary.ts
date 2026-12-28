@@ -2,9 +2,10 @@
  * The review of a forward grid or basket plan, read from its saved bytes as
  * the engine runs it: `execution/grid.replay_grid` for a grid,
  * `application/basket.replay_basket` for a basket, and
- * `application/forward` for when an account lets a bar buy. Main starts
- * forward accounts for these two kinds only, so any other plan, a margin plan
- * included, gets no review here. The engine still validates the revision.
+ * `application/forward` for when an account lets a bar buy. Only these two
+ * kinds are read here: any other plan gets no review, a margin plan included,
+ * though forward margin accounts run too. The engine still validates the
+ * revision.
  * tests/test_forward_plan_review_matches_the_engine.py runs the engine on the
  * plans of forwardPlanExamples.json for every claim made below.
  */

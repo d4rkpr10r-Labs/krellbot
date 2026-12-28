@@ -10,7 +10,8 @@ Start from a copy of a rebalance pack, such as the built-in
 `mode-rebalance.json`. Change `schema_version` to `1.1`. Keep your
 timeframe, indicators, entry and exit. Use the account cap and a percentage
 stop as the only risk rules. Replace the markets and mode, and add the
-execution object.
+execution object. **Strategies → Plan examples** also opens a two-coin basket
+as a draft ([plan examples](trading-modes.md#start-from-a-plan-example)).
 
 ```json
 "markets": [
@@ -33,8 +34,9 @@ execution object.
 }
 ```
 
-Validate accepts the plan. The paper engine cannot arm or backtest it, so
-it stays inspection-only. A basket needs a rebalance mode, one
+Validate accepts the plan. The paper engine cannot arm or backtest it, and
+Run cannot open it. Strategies replays it and runs it in a
+[forward paper account](forward-paper.md). A basket needs a rebalance mode, one
 immediate-or-cancel market entry with all 10,000 basis points, a signal
 pair that is one of its markets and one venue for every market. Each
 symbol appears once, and the weights total exactly 100. The ±0.01 that

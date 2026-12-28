@@ -32,6 +32,9 @@ const CHANNEL_ORDER = [
 ] as const;
 // Widest ECMAScript Date range in ms; a larger ts would make toISOString throw.
 const MAX_DATE_MS = 8.64e15;
+// A watchlist move's chat send is noted as started before it begins and never retried.
+const WATCH_KIND = "watchlist_unusual_activity";
+const WATCH_NOT_RETRIED = "Watchlist moves are sent once and not retried.";
 
 export type NotificationsPanelProps = {
   client: NotificationsClient;
@@ -47,6 +50,19 @@ function formatDeliveryTs(ts: number): string {
     return "—";
   }
   return `${new Date(ms).toISOString().replace("T", " ").slice(0, 19)} UTC`;
+}
+
+function failureFollowUp(
+  name: string,
+  kind: string | null,
+  retrySeconds: number,
+  pending: number,
+): string {
+  const chat = (chatNames as string[]).includes(name);
+  if (chat && kind === WATCH_KIND && pending <= 0) {
+    return WATCH_NOT_RETRIED;
+  }
+  return retryText(retrySeconds, pending);
 }
 
 function retryText(retrySeconds: number, pending: number): string {
@@ -92,7 +108,7 @@ function ChannelDelivery({
           : {failure.message}
         </span>
         <span className="kbot-ops__notifications-delivery-text">
-          {retryText(retrySeconds, state.pending)}
+          {failureFollowUp(name, failure.kind, retrySeconds, state.pending)}
         </span>
         {state.last_sent_ts !== null ? (
           <span className="kbot-ops__notifications-delivery-text">

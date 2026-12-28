@@ -10,6 +10,7 @@ from functools import partial
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from krellbot.api.jobs import _SIDE_CAR_JOB_ID
 from krellbot.application import market_maker, spot_depth
 from krellbot.application.intrabar_detail import LEVEL, NUMBER, inspect_bar
 from krellbot.application.paper_replay_compare import REPLAY_VENUES, project_replay_compare
@@ -28,6 +29,9 @@ from krellbot.predictions.public_http import PredictionReadError
 
 # A bar time as the trace and the fills record give it: whole milliseconds, at most 15 digits.
 _BAR_TS = re.compile(r"0|[1-9][0-9]{0,14}")
+# A Research fill's reference names what its bar's check compared (ADR 0717).
+_RESEARCH = {"job_id", "bar_ts", "run_id", "receipt_canonical_sha256", "book_sha256"}
+_DIGEST = re.compile("[0-9a-f]{64}")
 
 
 def register(app: FastAPI) -> None:
@@ -54,7 +58,8 @@ def register(app: FastAPI) -> None:
                 request.query_params
                 or request.headers.get("content-type", "").split(";")[0] != "application/json"
                 or not isinstance(data, dict)
-                or set(data) - {"queue", "sensitivity"} != {"venue", "pair", "side", "sequence", "quantity", "limit"}
+                or set(data) - {"queue", "sensitivity", "research"}
+                != {"venue", "pair", "side", "sequence", "quantity", "limit"}
                 or ("queue" in data and not _valid_queue(data["queue"]))
                 or ("sensitivity" in data and not spot_depth.valid_study(data["sensitivity"]))
                 or not spot_books.supported(data["venue"], data["pair"])
@@ -64,14 +69,45 @@ def register(app: FastAPI) -> None:
                 or not NUMBER.fullmatch(data["quantity"])
                 or Decimal(data["quantity"]) <= 0
                 or (data["limit"] is not None and (not NUMBER.fullmatch(data["limit"]) or Decimal(data["limit"]) <= 0))
+                or ("research" in data and not _valid_research(data))
             ):
                 return invalid
         except (ValueError, TypeError, RecursionError):
             return invalid
         try:
-            body = await asyncio.to_thread(spot_depth.simulate, state.home, **data)
+            body = await asyncio.to_thread(spot_depth.simulate, state.home, **data, jobs=state.jobs)
             return JSONResponse(body, headers=headers)
-        except (ValueError, ArithmeticError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
+        except (
+            ValueError,
+            ArithmeticError,
+            LookupError,
+            AttributeError,
+            OSError,
+            TypeError,
+            sqlite3.Error,
+            RecursionError,
+        ):
+            return JSONResponse({"code": "recorded_depth_unavailable"}, status_code=409, headers=headers)
+
+    @app.get("/api/v1/paper/depth-fill/snapshots")
+    async def depth_snapshots(request: Request):
+        """The pair's latest recordings a depth study can choose, oldest first (ADR 0717). Read-only."""
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        invalid = JSONResponse({"code": "invalid_depth_snapshots"}, status_code=400, headers=headers)
+        async for chunk in request.stream():
+            if chunk:
+                return invalid
+        q = request.query_params
+        venue, pair = q.get("venue", ""), q.get("pair", "")
+        if len(q.multi_items()) != 2 or not spot_books.supported(venue, pair):
+            return invalid
+        try:
+            body = await asyncio.to_thread(spot_depth.snapshots, state.home, venue, pair)
+            return JSONResponse(body, headers=headers)
+        except (ValueError, LookupError, OSError, TypeError, sqlite3.Error, RecursionError):
             return JSONResponse({"code": "recorded_depth_unavailable"}, status_code=409, headers=headers)
 
     @app.post("/api/v1/paper/maker-replay")
@@ -301,6 +337,22 @@ def _unique(pairs):
     if len(data) != len(pairs):
         raise ValueError
     return data
+
+
+def _valid_research(data):
+    """A Research fill's reference, well formed. The fill it names had no limit, at a sequence SQLite can hold."""
+    value = data["research"]
+    return (
+        isinstance(value, dict)
+        and set(value) == _RESEARCH
+        and type(value["job_id"]) is str
+        and _SIDE_CAR_JOB_ID.fullmatch(value["job_id"]) is not None
+        and type(value["bar_ts"]) is int
+        and 0 <= value["bar_ts"] <= 999_999_999_999_999
+        and all(type(value[k]) is str and _DIGEST.fullmatch(value[k]) for k in _RESEARCH - {"job_id", "bar_ts"})
+        and data["limit"] is None
+        and data["sequence"] <= 2**63 - 1
+    )
 
 
 def _valid_queue(value):

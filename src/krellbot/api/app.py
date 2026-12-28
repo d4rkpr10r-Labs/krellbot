@@ -2299,16 +2299,20 @@ def create_app(
             # cancels the stop, sells, journals what executed and holds new
             # entries. A refusal sends nothing; on paper it can keep the one
             # installment record the next tick would have written (see
-            # run.close_position).
+            # run.close_position). The paper panel also sends the arm number
+            # its status showed (``arm_id``), and the engine refuses a close
+            # of any other run; a request without one closes the run armed now.
             from krellbot.run import ClosePositionResult, close_position
 
             venue = inner.get("venue")
             pair = inner.get("pair")
             confirmation = inner.get("confirmation")
+            arm_id = inner.get("arm_id")
             if (
                 not isinstance(venue, str)
                 or not isinstance(pair, str)
                 or (confirmation is not None and not isinstance(confirmation, str))
+                or (arm_id is not None and not isinstance(arm_id, str))
             ):
                 closed = ClosePositionResult(code="bad_input")
             else:
@@ -2317,6 +2321,7 @@ def create_app(
                     venue=venue,
                     pair=pair,
                     confirmation=confirmation,
+                    arm_id=arm_id,
                     open_venue=s.close_venue_opener,
                     home=s.home,
                 )
@@ -2625,6 +2630,29 @@ def create_app(
                     status_code=200,
                 )
             return arm_refused(venue_mode_refusal(s.home, venue, "live") or "live arm refused")
+        if command in {"live.pause_entries", "live.resume_entries"}:
+            from krellbot.application.live_pause import set_live_pause
+
+            venue, pair, run_ref = inner.get("venue"), inner.get("pair"), inner.get("live_run_ref")
+            if (
+                not isinstance(venue, str)
+                or not venue
+                or not isinstance(pair, str)
+                or not pair
+                or not isinstance(run_ref, str)
+                or re.fullmatch(r"[0-9a-f]{64}", run_ref) is None
+            ):
+                return JSONResponse({"detail": "invalid body"}, status_code=400)
+            changed = await asyncio.to_thread(
+                set_live_pause,
+                s.home,
+                venue=venue,
+                pair=pair,
+                expected_run_ref=run_ref,
+                paused=command == "live.pause_entries",
+                correlation_id=correlation_id if isinstance(correlation_id, str) else "",
+            )
+            return JSONResponse(changed.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
         if command == "live.disarm":
             # Run's Stop on a live arm: the engine removes the stored live
             # record as ``run.disarm_pack`` does, under the venue's tick lock,
@@ -5166,7 +5194,21 @@ def create_app(
             },
             armed_count,
         )
-        return JSONResponse(body, status_code=200)
+        # Keep both status body shapes stable. The command echoes the arm
+        # reference it saw in this response, so a stale screen cannot alter a
+        # replacement run.
+        headers = {"Cache-Control": "no-store"}
+        if armed.mode == "paper" and armed.arm_id and re.fullmatch(r"[1-9][0-9]{0,63}", armed.arm_id):
+            headers["X-Krellbot-Paper-Arm"] = armed.arm_id
+        if armed.mode == "live":
+            from krellbot.application import live_pause
+
+            run_ref, operator_held = live_pause.status(s.home, armed)
+            headers["X-Krellbot-Live-Run"] = run_ref
+            headers["X-Krellbot-Live-Arm"] = live_pause.run_ref(armed)
+            headers["X-Krellbot-Live-Operator-Held"] = "1" if operator_held else "0"
+            body["entries_paused"] = body["entries_paused"] or operator_held
+        return JSONResponse(body, status_code=200, headers=headers)
 
     @app.get("/api/v1/paper/health")
     async def paper_health(request: Request) -> Response:
@@ -6588,19 +6630,34 @@ def create_app(
 
     @app.get("/api/v1/catalogue")
     async def catalogue_list(request: Request) -> Response:
-        """Fetch and verify the signed Strategy Pack catalogue (free + paid).
+        """Serve the signed Strategy Pack catalogue (free + paid), or its verified copy.
 
         Same session gate as ``GET /api/v1/packs`` (``_gate_get``): session
         cookie + loopback Origin + loopback Host, no CSRF required. The
-        route asks ``pack_library.refresh_catalogue`` to pull the signed
+        route asks ``pack_library.browse_catalogue`` to pull the signed
         envelope through the injectable ``catalogue_transport`` (production
         uses the HTTPS JSON transport in ``license_activation``), verify
-        the ed25519 signature, and rewrite the local catalogue cache.
-        Tampered or malformed envelopes are refused with 502 and never
-        rewrite the cache. The body is the closed catalogue document:
+        the ed25519 signature, and rewrite the local catalogue cache and
+        the kept envelope. The body is the closed catalogue document:
         ``schema_version``, ``catalogue_version``, optional ``updated``,
         and ``packs`` rows each carrying ``id``, ``tier`` (``free`` or
         ``paid``), and optional label/description/version/permissions.
+
+        Any other answer (the store is unreachable, times out, answers an
+        error status, a body that is not JSON, JSON that is not
+        ``{payload, sig}``, an envelope that fails verification, or a
+        verified one the cache cannot hold) gets one rule. The body is the
+        kept envelope's catalogue, plus ``"stale": true`` and ``verified_at``
+        (UTC, when this computer verified it), when that envelope verifies
+        again with the keys and release mode in force now and lists exactly
+        what the catalogue cache lists, which is what Install acts on.
+        Otherwise the answer is 502: ``catalogue signature rejected`` when
+        the store's envelope failed verification, ``catalogue unreachable``
+        for the rest. Neither file is rewritten on that path, and a refused
+        answer is never shown.
+
+        The opt-in funnel ``view`` goes out after the response, so telemetry
+        never holds it up; a 502 sends none.
         """
 
         from krellbot.application import pack_library as pack_library_app
@@ -6611,21 +6668,18 @@ def create_app(
             return denied
 
         try:
-            document = pack_library_app.refresh_catalogue(
+            browsed = pack_library_app.browse_catalogue(
                 s.home,
                 transport=s.catalogue_transport,
             )
-        except OSError:
+        except pack_library_app.CatalogueUnavailable as unavailable:
+            detail = "catalogue signature rejected" if unavailable.code == "rejected" else "catalogue unreachable"
             return JSONResponse(
-                {"detail": "catalogue unreachable"},
-                status_code=502,
-            )
-        except (TypeError, ValueError, json.JSONDecodeError):
-            return JSONResponse(
-                {"detail": "catalogue signature rejected"},
+                {"detail": detail},
                 status_code=502,
             )
 
+        document = browsed.document
         body = {
             "schema_version": SCHEMA_VERSION,
             "catalogue_version": document["catalogue_version"],
@@ -6633,9 +6687,17 @@ def create_app(
         }
         if isinstance(document.get("updated"), str):
             body["updated"] = document["updated"]
-        # Opt-in funnel: catalogue view (no SKU; never strategy source).
-        _emit_funnel(s, "view")
-        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+        if browsed.stale:
+            body["stale"] = True
+            body["verified_at"] = browsed.verified_at
+        # Opt-in funnel: catalogue view (no SKU; never strategy source), sent
+        # after the response so telemetry never holds it up (M46.B7).
+        return JSONResponse(
+            body,
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+            background=_funnel_after_response(s, [("view", "")]),
+        )
 
     @app.get("/api/v1/capabilities")
     async def capabilities(request: Request) -> Response:
@@ -8324,12 +8386,13 @@ def create_app(
         try:
             config = await asyncio.to_thread(kb_config.load_config, s.home)
         except (OSError, ValueError, ArithmeticError, RecursionError):
-            # A damaged config.json: unreadable or not UTF-8, a number that is
-            # not one (decimal.InvalidOperation, OverflowError), an integer too
-            # long to convert, or nesting too deep to read.
+            return unreadable()
+        if config.unread_file:
             return unreadable()
         record = kb_config.find_armed(config, venue, pair)
         if record is None:
+            if config.unread_numbers or kb_config.unread_market(config, venue, pair):
+                return unreadable()
             return refused(404, "not_armed", f"not armed: {venue} {pair}")
         try:
             # Reads and hashes the armed file and the stored revision (bounded, regular files only).

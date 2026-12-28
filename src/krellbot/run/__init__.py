@@ -3,7 +3,8 @@
 `tick` is the only function that talks to a venue. It:
     1. Acquires `$KRELLBOT_HOME/run/<venue>.lock`. If held, exit 0 silently
        with `another tick running` on stdout.
-    2. Loads the license cache + armed packs config.
+    2. Loads the armed packs config, then the license cache and the content
+       of the packs installed from the paid catalogue.
     3. Snapshots the venue and settles, from its evidence, the unresolved
        intents of the tick's mode (``_resolve_obligations``): those whose
        Outbox record stores the mode its arms share. Another mode's intent
@@ -28,6 +29,14 @@
        entry signal the sizing gates refuse (cash or the pair's minimums)
        adds ``entry_skipped`` and the figures compared to that record.
     8. If entries are blocked by the license gate, print the lapsed message.
+       The gate judges an arm by its record, where its file resolves and the
+       pack the tick loaded for it (``entitlements.EntryGate.blocks_arm``):
+       an installed paid pack, or an unchanged copy of it (a draft, an
+       agent's snapshot, a copy under any file name), is held however it was
+       armed. An edited copy is not, nor one renamed to another pack id, nor
+       one in ``packs/community/`` whose record lacks ``requires_license``,
+       nor, on a tick whose listing of the installed packs fails, a run that
+       only its content ties to one. The gate is not copy protection.
 
 `close_position` runs the tick's exit on request (``positions.close``, the
 pair typed back): under the same lock and without waiting for a bar, it
@@ -88,7 +97,8 @@ from krellbot import journal as kb_journal
 from krellbot import paths as kb_paths
 from krellbot import secrets as kb_secrets
 from krellbot.application import entitlements as kb_entitlements
-from krellbot.application import live_gate
+from krellbot.application import live_gate, live_pause
+from krellbot.application.packs import decode_pack_object, read_pack_file
 from krellbot.data.instruments import InstrumentMetadataError
 from krellbot.domain import paper_actions
 from krellbot.domain import trace as kb_trace
@@ -144,6 +154,10 @@ CLOSE_HELD = "close_held"
 CLOSED_BY_STOP = "closed_by_stop"
 # Close code when such a fill sold all the balance showed, but less than the journal attributes.
 CLOSE_UNRESOLVED = "close_unresolved"
+# Close code when the paper run a close names or first read was armed again, or
+# was stopped once the close held the venue's tick lock (a stop before then is
+# ``not_armed``). Nothing is cancelled or sold.
+PAPER_RUN_CHANGED = "paper_run_changed"
 # Tick ``intent_refused`` code (and close refusal) when the arm's stop could not
 # be confirmed cancelled: the exit is held and nothing is sold.
 STOP_CANCEL_FAILED = "stop_cancel_failed"
@@ -387,13 +401,21 @@ def armed_record(
     requires_license: bool,
     armed_at_ts: int,
     pack_bytes: bytes | None = None,
+    home: Path | None = None,
 ) -> kb_config.ArmedPack:
     """The record an arm of ``pack_path`` saves: the sha256 of its bytes, ``terms``, and a new arm number.
 
     ``save_config`` gives the arm its number (``NEW_ARM_ID``), so it is another
     run than any earlier arm here, even within the same second.
     """
-    sha = hashlib.sha256(pack_path.read_bytes() if pack_bytes is None else pack_bytes).hexdigest()
+    raw = pack_path.read_bytes() if pack_bytes is None else pack_bytes
+    sha = hashlib.sha256(raw).hexdigest()
+    if not requires_license and home is not None and not kb_catalog.is_community(pack_path, home):
+        verified_paid = kb_entitlements.verified_paid_packs(home)
+        if verified_paid:
+            requires_license = kb_entitlements.matches_verified_paid_pack(
+                kb_entitlements.pack_from_bytes(raw), verified_paid
+            )
     return kb_config.ArmedPack(
         pack_path=str(pack_path),
         pack_sha256=sha,
@@ -461,6 +483,8 @@ def arm_pack(
     conflict = venue_mode_refusal(home, venue, mode)
     try:
         config = kb_config.load_config(home)
+        if config.unread_numbers or config.unread_file:
+            raise ValueError("unread run configuration")
     except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
         print("Krellbot cannot read config.json to verify the saved runs.", flush=True)
         return 1
@@ -569,6 +593,7 @@ def arm_pack(
         requires_license=bool(requires_license),
         armed_at_ts=int(_now_seconds()),
         pack_bytes=pack_bytes,
+        home=home,
     )
     if mode == "live":
         # The marker names the build that may manage this arm before the arm
@@ -1002,6 +1027,28 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
 # ---- tick ----------------------------------------------------------------
 
 
+def _backfill_paid_arms(
+    home: Path, arms: list[kb_config.ArmedPack], gate: kb_entitlements.EntryGate
+) -> set[tuple[str, str]]:
+    """Save verified legacy provenance before buying, or return the markets still held."""
+    verified: dict[tuple[str, str], kb_config.ArmedPack] = {}
+    for arm in arms:
+        if arm.requires_license:
+            continue
+        kept = _kept_copy(home, arm) if _is_digest(arm.pack_sha256) else None
+        if gate.can_backfill(arm, kept):
+            verified[arm.venue, arm.pair] = arm
+    if not verified:
+        return set()
+    try:
+        saved = kb_config.save_paid_provenance(home, list(verified.values()))
+    except (OSError, ValueError, TypeError, ArithmeticError, RecursionError):
+        saved = set()
+    for market in saved:
+        verified[market].requires_license = True
+    return verified.keys() - saved
+
+
 @tick_store_scope()
 def tick(
     *,
@@ -1147,7 +1194,12 @@ def tick(
             print("tick refused: unknown or conflicting venue mode", flush=True)
             return 0 if mode is None and tick_lock is None else 1
 
+        # The license cache and the installed paid packs' content, read once
+        # before any venue call (``application.entitlements``).
         license_gate = kb_entitlements.entry_gate(home, now=now)
+        provenance_held = _backfill_paid_arms(home, armed_for_venue, license_gate)
+        if provenance_held:
+            print("Paid pack identity not saved: entries off, exits on", flush=True)
 
         snap = venue_obj.snapshot()
         # Settle durable intents from venue evidence before any new decision,
@@ -1189,6 +1241,13 @@ def tick(
             # armed with and holds new buys (``tick_rules``). Live arms read as before.
             _keep_missing_copy(home, armed)
             pack, rules_held = tick_rules(home, armed)
+            rules_missing = not pack
+            if rules_missing:
+                rules_held = RULES_UNAVAILABLE
+            # Holds new entries only, for an arm the gate judges a run of an
+            # installed paid pack (by its record, its file, or the content
+            # loaded just above). Stops and exits never ask.
+            blocked = license_gate.blocks_arm(armed, pack)
             schedule = None
             plan_refused: str | None = None
             if isinstance(pack, dict) and pack.get("schema_version") == 1.1:
@@ -1204,11 +1263,13 @@ def tick(
                 else:
                     plan_refused = PLAN_REFUSED
                 pack = signal_rules(pack)
-            blocked = license_gate.blocks_entries(armed.requires_license)
             if blocked and not warned:
                 print("License lapsed or unreachable: entries off, exits on", flush=True)
                 warned = True
 
+            blocked = blocked or (armed.venue, armed.pair) in provenance_held
+
+            # A reader with trusted candles can still drive recorded stop repairs.
             candles = list(reader(venue, armed.pair) or [])
             latest = candles[-1] if candles else None
             bar_ts = int(latest.ts_ms) if latest is not None else 0
@@ -1722,9 +1783,8 @@ def tick(
                         "mode": armed.mode,
                         "pair": armed.pair,
                         "ensure_stop_failed": ensure_stop_failed,
-                        # A run with no rules to follow reads no candle (``cli``):
-                        # each check says why, and that its stop went unchecked.
-                        **({"intent_refused": RULES_UNAVAILABLE} if rules_held == RULES_UNAVAILABLE else {}),
+                        # No rules means no candle interval can be trusted.
+                        **({"intent_refused": RULES_UNAVAILABLE} if rules_missing else {}),
                     },
                 )
                 if on_pack_completed is not None:
@@ -1757,6 +1817,7 @@ def tick(
                     armed.entries_paused
                     or kill_engaged
                     or armed.closed_by_operator_at is not None
+                    or live_pause.paused(home, armed)
                     or restore_state is not None
                 )
             )
@@ -2969,7 +3030,8 @@ _CLOSE_MESSAGES = {
     ),
     "close_pending": (
         "Close sent for only this strategy's quantity, after its stop was cancelled. What executed is settled "
-        "from the exchange's own record on the next tick. New buys stay off until the run is disarmed and armed again."
+        "from the exchange's own record. Once the sale is settled, use Resume new buys to release the hold "
+        "when the safety checks pass."
     ),
     CLOSED_BY_STOP: (
         "The stop sold this strategy's position as the close began, so nothing more was sold. New buys stay off."
@@ -3028,6 +3090,19 @@ _CLOSE_MESSAGES = {
         "Check that the Krellbot home folder can be written."
     ),
     "config_busy": "Another command is updating this run's settings. Try again in a moment. Nothing was sent.",
+    PAPER_RUN_CHANGED: (
+        "The paper run you reviewed was stopped or armed again, so nothing was cancelled or sold. "
+        "If a run is armed on this venue and pair now, review it, then confirm the close again."
+    ),
+}
+
+# An arm number a close may name: what the paper status shows (``X-Krellbot-Paper-Arm``).
+_ARM_NUMBER = re.compile(r"[1-9][0-9]{0,63}")
+
+# What the paper loss check after a close found (``_check_loss_after_close``), added to the close's own words.
+_LOSS_CHECK_MESSAGES = {
+    "held": " The paper loss check then froze new entries everywhere. Review or release the freeze in Operations.",
+    "pending": " The paper loss check did not finish. Every new buy still checks the paper loss limits first.",
 }
 
 
@@ -3042,6 +3117,9 @@ class ClosePositionResult:
     ``close_position`` names). ``sold_qty`` is the quantity
     journaled as executed (paper); a live close journals 0 and is settled
     later. ``gate_message`` carries the live gate's own words for its codes.
+    ``loss_check`` is what the paper loss check after a paper close that
+    changed something found, ``"held"`` or ``"pending"``
+    (``_check_loss_after_close``); it never changes the other fields.
     """
 
     code: str
@@ -3052,10 +3130,12 @@ class ClosePositionResult:
     requested_qty: Decimal | None = None
     sold_qty: Decimal | None = None
     gate_message: str | None = None
+    loss_check: str | None = None
 
     @property
     def message(self) -> str:
-        return _CLOSE_MESSAGES.get(self.code) or self.gate_message or self.code
+        words = _CLOSE_MESSAGES.get(self.code) or self.gate_message or self.code
+        return words + _LOSS_CHECK_MESSAGES.get(self.loss_check or "", "")
 
 
 def close_position(
@@ -3063,6 +3143,7 @@ def close_position(
     venue: object,
     pair: object,
     confirmation: object,
+    arm_id: object = None,
     open_venue: Callable[[list[kb_config.ArmedPack]], Any] | None = None,
     home: Path | None = None,
     clock: Callable[[], float] | None = None,
@@ -3075,20 +3156,37 @@ def close_position(
     the tick computes it, in Decimal, never external units), journals what
     executed and holds new entries with ``closed_by_operator_at``.
 
+    ``arm_id`` is the arm number of the run the operator reviewed, as the
+    paper status shows it (``X-Krellbot-Paper-Arm``), or None when the caller
+    names none (an older page, the live panel, another caller). When given,
+    a close of any other run is refused with ``paper_run_changed``.
+
     Refusals write nothing (no config, journal or ledger change), with one
     exception on paper: once the snapshot is read, a scheduled fill whose
     tick record was lost is journaled from the wallet's receipt before what
     the arm owns is worked out, as the tick journals it
     (``_journal_unrecorded_installment``), and a later refusal keeps that
-    record. The order of checks: well-formed input, the typed pair, the
-    arm, the live gate (on live the restore fence refuses; the kill switch
-    alone does not), the tick lock, unreadable or open obligations on the
-    venue and mode, ambiguous ownership. Only then is
+    record. The order of checks: well-formed input (an ``arm_id`` that is
+    not an arm number the status could show is ``bad_input``), the typed
+    pair, the arm, the arm number when one is given, the live gate (on live
+    the restore fence refuses; the kill switch alone does not), the tick
+    lock, the arm again, unreadable or open obligations on the venue and
+    mode, ambiguous ownership. Only then is
     ``open_venue(armed_for_venue)`` called (default: ``cli.venue_for_tick``),
     which returns ``(venue_obj, reader)`` or a refusal string; a candle must
     be readable (a paper run with no rules to follow reads none:
     ``strategy_rules_unavailable``) and the snapshot must show nothing unrecorded (an unlinked
     sell is ambiguous ownership) and an owned quantity above zero.
+
+    A paper close acts only on the run it first read: the same run
+    (``_same_run``) from the same armed bytes (``pack_sha256``). When it
+    reads the arm again under the tick lock, nothing armed is still
+    ``not_armed`` and another run is refused with ``paper_run_changed``.
+    After the candles and before the snapshot, and under the config lock
+    before the marker is saved, a run stopped or armed again is refused with
+    ``paper_run_changed`` (``_paper_run_changed``). After that last check
+    the close completes: a run stopped once its stop is cancelled keeps the
+    sale, and a run armed again then is not held by it.
 
     Then, under the config lock: the marker is saved, ``cancel_stops`` runs
     and a fresh snapshot must show no stop resting on the pair, else the
@@ -3111,11 +3209,18 @@ def close_position(
     The marker is not ``entries_paused``, so the restore fence never reads it
     and a live close under the kill switch leaves the venue's next tick, its
     exits, stops and reconcile running. Entries come back when the arm is
-    disarmed and armed again, or, on paper, with ``paper.resume_entries``.
+    explicitly resumed by the operator or replaced with a new arm.
+
+    A paper close that changed something then runs the tick's paper loss
+    check before it answers, still under the tick lock
+    (``_check_loss_after_close``): a limit it reaches freezes new entries
+    now, not at the next tick. The close stands whatever that check finds.
     """
     if not isinstance(venue, str) or not venue or not isinstance(pair, str) or not pair:
         return ClosePositionResult(code="bad_input")
     if confirmation is not None and not isinstance(confirmation, str):
+        return ClosePositionResult(code="bad_input")
+    if arm_id is not None and not (isinstance(arm_id, str) and _ARM_NUMBER.fullmatch(arm_id)):
         return ClosePositionResult(code="bad_input")
     if not confirmation:
         return ClosePositionResult(code="confirmation_required")
@@ -3127,6 +3232,9 @@ def close_position(
     armed = kb_config.find_armed(config, venue, pair)
     if armed is None:
         return ClosePositionResult(code="not_armed")
+    if arm_id is not None and armed.arm_id != arm_id:
+        # The operator reviewed another run than the one armed now.
+        return ClosePositionResult(code=PAPER_RUN_CHANGED, mode=armed.mode)
     refused = _close_gate(home, venue, armed, config)
     if refused is not None:
         return refused
@@ -3136,9 +3244,39 @@ def close_position(
         return ClosePositionResult(code="tick_running", mode=armed.mode)
     try:
         now = clock() if clock is not None else _now_seconds()
-        return _close_locked(home, venue, pair, open_venue=open_venue, now=now)
+        observed: list[tuple[dict, Candle]] = []
+        result = _close_locked(home, venue, pair, open_venue=open_venue, now=now, observed=observed, first=armed)
+        if result.mode == "paper" and result.effect == "changed":
+            result = dataclasses.replace(result, loss_check=_check_loss_after_close(home, venue, pair, observed))
+        return result
     finally:
         lock.release()
+
+
+def _check_loss_after_close(home: Path, venue: str, pair: str, observed: list[tuple[dict, Candle]]) -> str | None:
+    """The scheduled run's paper loss check, once a paper close changed something; see ``ClosePositionResult``.
+
+    As a tick does, it first saves the latest closed candle the close read as
+    the pair's mark (``global_loss.record_close``), so what the run still holds
+    is valued from the close's own read, then calls
+    ``live_gate.check_paper_loss``: the same limits, price age, freeze and
+    generation. It runs after the sale, holding only the venue's tick lock,
+    and reads nothing over the network: the mark's lock and then the entry
+    lock are each waited for within their bound, one after the other, in the
+    tick's order. Whatever fails here leaves the close as it stands and
+    answers ``"pending"``: every paper entry's admission checks the limits
+    again under the entry lock, so a failure only delays the freeze.
+    """
+    try:
+        if observed:
+            from krellbot.application import global_loss
+
+            pack, bar = observed[0]
+            global_loss.record_close(home, venue, pair, pack, bar)
+        return live_gate.check_paper_loss(home)
+    except Exception as exc:  # noqa: BLE001 — the sale is done, and its answer must say so
+        print(f"close: paper loss check pending: {type(exc).__name__}", flush=True)
+        return "pending"
 
 
 def _close_gate(
@@ -3178,12 +3316,26 @@ def _close_locked(
     *,
     open_venue: Callable[[list[kb_config.ArmedPack]], Any] | None,
     now: float,
+    observed: list[tuple[dict, Candle]] | None = None,
+    first: kb_config.ArmedPack | None = None,
 ) -> ClosePositionResult:
-    """Everything after the tick lock; see ``close_position``."""
+    """Everything after the tick lock; see ``close_position``.
+
+    Once a paper close has read its rules and candles, it adds them to
+    ``observed`` as ``(rules, latest candle)``, for the loss check after it.
+
+    ``first`` is the arm the close read before it took the lock: a paper
+    close refuses with ``paper_run_changed`` here once another run is armed
+    (nothing armed is ``not_armed``), and after the candles and in
+    ``_set_closed_marker`` once that run was stopped or armed again. The
+    stop is cancelled only after the last of these checks.
+    """
     config = kb_config.load_config(home)
     armed = kb_config.find_armed(config, venue, pair)
     if armed is None:
         return ClosePositionResult(code="not_armed")
+    if first is not None and _paper_run_changed(first, armed):
+        return ClosePositionResult(code=PAPER_RUN_CHANGED, mode=first.mode)
     mode = armed.mode
     identity = _ownership_identity(armed, venue)
     view = kb_obligations.read_obligations(home)
@@ -3221,6 +3373,16 @@ def _close_locked(
             close_pack = tick_rules(home, armed)[0]
         except (OSError, ValueError, TypeError, RecursionError):
             pass
+        if observed is not None:
+            observed.append((close_pack, candles[-1]))
+        # The candle read can take a while, and a stop or arm can land meanwhile:
+        # the run is checked again before its snapshot is read.
+        try:
+            replaced = _paper_run_changed(armed, kb_config.find_armed(kb_config.load_config(home), venue, pair))
+        except OSError:
+            return ClosePositionResult(code="config_busy", mode=mode)
+        if replaced:
+            return ClosePositionResult(code=PAPER_RUN_CHANGED, mode=mode)
     try:
         snap = venue_obj.snapshot()
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
@@ -3294,8 +3456,9 @@ def _close_locked(
     with kb_config._paper_command_transaction(home) as acquired:
         if not acquired:
             return ClosePositionResult(code="config_busy", mode=mode)
-        if not _set_closed_marker(home, armed, int(now)):
-            return ClosePositionResult(code="config_busy", mode=mode)
+        marker_refused = _set_closed_marker(home, armed, int(now))
+        if marker_refused is not None:
+            return ClosePositionResult(code=marker_refused, mode=mode)
         own = _own_order_coids(home, armed, venue, identity, candles, view)
         baseline = _stops_on(snap_orders, pair)
         # The stops the snapshot shows, and those the cancel's own complete
@@ -3942,21 +4105,28 @@ def _held_by_own_stops(
     return held_by(snap, armed.pair, base=base, own=_own_order_coids(home, armed, venue, identity, candles, view))
 
 
-def _set_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> bool:
-    """Save ``closed_by_operator_at`` on the arm; False when the arm changed or config cannot be written.
+def _set_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> str | None:
+    """Save ``closed_by_operator_at`` on the arm; the close's refusal code when it was not saved.
 
-    The caller holds the config lock and the venue's tick lock.
+    The caller holds the config lock and the venue's tick lock: a stop waits
+    for the config lock, and an arm finds this record, so the run checked
+    here is the run whose stop the caller then cancels. A paper arm must
+    still be the run the close read (``_paper_run_changed``), else
+    ``paper_run_changed``. ``config_busy`` when a live arm's pack or mode
+    changed, or config cannot be written.
     """
     config = kb_config.load_config(home)
     target = kb_config.find_armed(config, armed.venue, armed.pair)
+    if _paper_run_changed(armed, target):
+        return PAPER_RUN_CHANGED
     if target is None or (target.pack_id, target.mode) != (armed.pack_id, armed.mode):
-        return False
+        return "config_busy"
     target.closed_by_operator_at = at
     try:
         kb_config.save_config(home, config)
     except OSError:
-        return False
-    return True
+        return "config_busy"
+    return None
 
 
 def _clear_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> None:
@@ -4671,6 +4841,17 @@ def _same_run(a: kb_config.ArmedPack, b: kb_config.ArmedPack) -> bool:
         b.armed_at_ts,
         b.arm_id,
     )
+
+
+def _paper_run_changed(read: kb_config.ArmedPack, now: kb_config.ArmedPack | None) -> bool:
+    """Whether a paper close's run (``read``) is gone from its market (``now``): stopped, or armed again.
+
+    The same run from the same armed bytes (``pack_sha256``) is unchanged
+    whatever its holds, marker or stop say. A live close is never bound here.
+    """
+    if read.mode != "paper":
+        return False
+    return now is None or not _same_run(read, now) or now.pack_sha256 != read.pack_sha256
 
 
 def _may_have_live_arm(home: Path, venue: str) -> bool:
@@ -6503,13 +6684,7 @@ def _already_journaled(
 
 def armed_pack_dict(home: Path, armed: kb_config.ArmedPack) -> dict:
     """Read the pack JSON bytes for the engine to evaluate."""
-    path = Path(armed.pack_path)
-    if not path.exists():
-        return {}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return {}
+    return read_pack_file(armed.pack_path) or {}
 
 
 def tick_rules(home: Path, armed: kb_config.ArmedPack) -> tuple[dict, str | None]:
@@ -6638,10 +6813,4 @@ def _digest_checked_bytes(path: Path, digest: str) -> bytes | None:
 
 def _rules_object(raw: bytes | None) -> dict | None:
     """``raw`` as a JSON object, or ``None`` when it is not UTF-8 JSON holding one."""
-    if raw is None:
-        return None
-    try:
-        rules = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError):
-        return None
-    return rules if isinstance(rules, dict) else None
+    return decode_pack_object(raw)

@@ -195,6 +195,21 @@ type RestingStopRead =
 
 type PanelState = {
   status: PaperStatus | null;
+  /**
+   * When the status shown was read: `Date.now()` as that read was asked, so
+   * a slow answer is never dated newer than it is. Only a status read this
+   * panel accepted sets it, never a command, a position or stop read, or a
+   * failed read. Null until one is accepted, and again once a read fails
+   * with nothing left to show.
+   */
+  statusReadAtMs: number | null;
+  /**
+   * Why the panel can no longer vouch for the status shown, in words the
+   * line shows (`OUT_OF_DATE`), until a status read succeeds; null while it
+   * can. The line carries its own reason, so it never depends on an alert
+   * that a later command clears. Age alone never sets it.
+   */
+  statusOutOfDate: string | null;
   sentence: EntriesSentence;
   errorMessage: string | null;
   unavailable: boolean;
@@ -202,8 +217,11 @@ type PanelState = {
   unknownOutcome: string | null;
   /** Backend-confirmed raise-stop echo, mirrored verbatim from `message`. */
   raiseStopEcho: string | null;
-  /** Backend-confirmed close echo, mirrored verbatim from `message`. */
-  closeEcho: string | null;
+  /**
+   * Backend-confirmed close echo, mirrored verbatim from `message`, with the
+   * confirmed market, pack and paper arm it belongs to.
+   */
+  closeEcho: CloseEcho | null;
   /** Owned position read from `GET /api/v1/paper/position`; null = none read. */
   position: PaperPosition | null;
   /** Honest failure surface for a position read that did not decode. */
@@ -212,8 +230,17 @@ type PanelState = {
   restingStop: RestingStopRead | null;
 };
 
+type CloseEcho = {
+  message: string;
+  market: string | null;
+  pack: string | undefined;
+  arm: string | undefined;
+};
+
 const INITIAL_STATE: PanelState = {
   status: null,
+  statusReadAtMs: null,
+  statusOutOfDate: null,
   sentence: "Entries active",
   errorMessage: null,
   unavailable: false,
@@ -227,12 +254,13 @@ const INITIAL_STATE: PanelState = {
 };
 
 type PanelAction =
-  | { type: "status"; status: PaperStatus }
+  | { type: "status"; status: PaperStatus; askedAtMs: number }
   | { type: "unavailable" }
   | { type: "command-start"; command: CommandName }
   | { type: "live-stop-superseded" }
-  | { type: "command-refused"; message: string }
-  | { type: "unknown-outcome"; message: string }
+  | { type: "refusal-withdrawn" }
+  | { type: "command-refused"; message: string; outOfDate: string | null }
+  | { type: "unknown-outcome"; message: string; outOfDate: string }
   | { type: "position"; position: PaperPosition }
   | { type: "position-failed"; message: string }
   | { type: "resting-stop"; read: RestingStopRead }
@@ -330,6 +358,43 @@ function isConfirmedOk(result: PaperCommandResult | null | undefined): boolean {
   // Only an explicit backend `ok: true` counts as success; a malformed or
   // flag-less response is interpreted conservatively as not confirmed.
   return result?.ok === true;
+}
+
+/** What a close refused because the run shown changed did: nothing. */
+const CLOSE_SENT_NOTHING = "The close sent nothing.";
+
+/** Why the status shown is out of date, as the line words it. */
+const OUT_OF_DATE = {
+  readFailed: "the last status read failed",
+  outcomeUnknown: "a command's outcome is not known",
+  mayHaveChanged: "a refused command may have changed it",
+  runChanged: "the run shown has changed",
+} as const;
+
+/**
+ * Refusals that say the run shown is no longer the one armed on its market:
+ * nothing is armed there (`not_armed`), it was stopped or armed again
+ * (`paper_run_changed`), or what is armed there is not a paper run
+ * (`stored_mode_not_paper`). They change nothing, yet the status shown is
+ * out of date. Other refusals (a freeze, a running tick, nothing to close,
+ * no resting stop) say nothing the status shows, so it stays as it was.
+ */
+const RUN_GONE_REFUSALS: ReadonlySet<string> = new Set([
+  "not_armed",
+  "paper_run_changed",
+  "stored_mode_not_paper",
+]);
+
+/** The same run: armed on the same venue, pair and mode, with the same pack and paper arm number. */
+function sameRun(shown: PaperStatus, next: PaperStatus): boolean {
+  return (
+    shown.armed === true &&
+    next.armed === true &&
+    marketIdentity(shown) !== null &&
+    marketIdentity(shown) === marketIdentity(next) &&
+    shown.pack_id === next.pack_id &&
+    shown.paperArmId === next.paperArmId
+  );
 }
 
 function refusalMessage(
@@ -458,6 +523,35 @@ function RestingStopLine({
 }
 
 /**
+ * When this panel last read the status it shows, as a local date and time
+ * with seconds and the exact time in `dateTime`, in the panel's ", as of"
+ * form for read times. Worded apart from run health's "Last check", which is
+ * the journal's latest market check. "Out of date", with its reason, leads
+ * while the panel can no longer vouch for that status. Nothing shows until a
+ * read is accepted.
+ * Not a live region, so it never speaks on its own: the alerts beside it say
+ * what failed.
+ */
+function StatusReadLine({
+  atMs,
+  outOfDate,
+}: {
+  atMs: number | null;
+  outOfDate: string | null;
+}): JSX.Element | null {
+  const at = plainTime(atMs, { seconds: true });
+  if (at.iso === null) {
+    return null;
+  }
+  return (
+    <p className="kbot-paper-status__pack" data-testid="paper-status-read">
+      {outOfDate !== null ? <span className="kbot-paper-status__out-of-date">Out of date: {outOfDate}. </span> : null}
+      Status read, as of <time dateTime={at.iso}>{at.text}</time>
+    </p>
+  );
+}
+
+/**
  * POST ``paper.raise_stop`` with the same command envelope the paper client
  * uses, dispatched directly from the panel: deliberately not a PaperClient
  * method so this slice touches no client surface. Refusals arrive as
@@ -494,11 +588,16 @@ async function postRaiseStop(
  * the typed pair itself and refuses with HTTP 200 ``ok: false`` bodies; a
  * non-2xx response is a transport failure and maps to the unknown-outcome
  * path. Never retried: a close is never sent twice.
+ *
+ * ``armId`` is the paper arm number of the run the status showed, when it
+ * showed one: the backend then refuses to close any other run
+ * (``paper_run_changed``). Without it the body is unchanged.
  */
 async function postClosePosition(
   venue: string,
   pair: string,
   confirmation: string,
+  armId?: string,
 ): Promise<PaperCommandResult> {
   const response = await fetch("/api/v1/commands", {
     method: "POST",
@@ -510,7 +609,12 @@ async function postClosePosition(
     body: JSON.stringify({
       schema_version: "1",
       command: "positions.close",
-      payload: { venue, pair, confirmation },
+      payload: {
+        venue,
+        pair,
+        confirmation,
+        ...(armId !== undefined ? { arm_id: armId } : {}),
+      },
     }),
   });
   if (!response.ok) {
@@ -543,44 +647,108 @@ function liveCloseMessage(code: string, message: string): string {
 
 // Navigation can unmount even StatusPanel. Keep only the last operation per
 // market in this tab. A typed confirmation never leaves its session and run.
-type CloseState = { pending: true } | { pending: false; text: string; ok: boolean };
+type CloseState = { pending: true } | { pending: false; text: string; ok: boolean; armRef?: string };
+type EntryAnswer = { ok: boolean; text: string; check?: boolean };
+const entryRequests = new Set<string>();
 const liveCloses = new Map<string, CloseState>();
-const closeListeners = new Set<() => void>();
+const liveListeners = new Set<() => void>();
 
-function subscribeClose(listener: () => void) {
-  closeListeners.add(listener);
-  return () => { closeListeners.delete(listener); };
+function subscribeLive(listener: () => void) {
+  liveListeners.add(listener);
+  return () => { liveListeners.delete(listener); };
 }
 
 function publishClose(market: string, state: CloseState) {
   liveCloses.set(market, state);
-  closeListeners.forEach((notify) => notify());
+  liveListeners.forEach((notify) => notify());
 }
 
-function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopInFlight, renderStop }: {
+function markEntryRequest(ref: string, pending: boolean) {
+  if (pending) entryRequests.add(ref);
+  else entryRequests.delete(ref);
+  liveListeners.forEach((notify) => notify());
+}
+
+function LiveClosePanel({
+  venue, pair, pack, paused, armRef, runRef, operatorHeld, stale, onChanged, onRefresh, stopping, stopInFlight, renderStop,
+}: {
   venue: string;
   pair: string;
   pack: string;
-  paused: boolean;
+  paused?: boolean;
+  armRef?: string;
+  runRef?: string;
+  operatorHeld?: boolean;
+  stale: boolean;
   onChanged: () => void;
+  onRefresh: (changed?: boolean) => Promise<void>;
   stopping: boolean;
   stopInFlight: () => boolean;
   renderStop: (venue: string, closing: boolean) => JSX.Element;
 }) {
   const disclosure = useId();
+  const entryDisclosure = useId();
   const [typed, setTyped] = useState("");
   const market = JSON.stringify([venue, pair]);
-  const operation = useSyncExternalStore(subscribeClose, () => liveCloses.get(market));
+  const operation = useSyncExternalStore(subscribeLive, () => liveCloses.get(market));
   const pending = operation?.pending === true;
-  const answer = operation && !operation.pending ? operation : null;
+  const answer = operation && !operation.pending && operation.armRef === armRef ? operation : null;
+  const changing = useSyncExternalStore(subscribeLive, () => !!armRef && entryRequests.has(armRef));
+  const [entryAnswer, setEntryAnswer] = useState<EntryAnswer | null>(() => changing
+    ? { ok: false, check: true, text: "A request was pending when you opened this run. Refresh status to check new buys." }
+    : null);
+  // A restore or other safety hold alone is never an invitation to resume.
+  const action = armRef && runRef && /^[0-9a-f]{64}$/.test(runRef)
+    ? paused === true && operatorHeld === true ? "resume"
+      : paused === false && operatorHeld === false ? "pause" : null
+    : null;
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
 
+  async function changeEntries() {
+    if (!armRef || !runRef || !action || stale || entryAnswer?.check || stopInFlight() ||
+        entryRequests.has(armRef) || liveCloses.get(market)?.pending) return;
+    markEntryRequest(armRef, true);
+    setTyped("");
+    setEntryAnswer(null);
+    try {
+      const resume = action === "resume";
+      const result = await postLiveControl(venue, pair, {
+        command: resume ? "live.resume_entries" : "live.pause_entries", runRef,
+      });
+      if (!mounted.current) return;
+      if (!result || typeof result.message !== "string" || !result.message.trim() ||
+          typeof result.code !== "string" || !result.code.trim() ||
+          (result.schema_version !== undefined && result.schema_version !== "1")) {
+        throw new Error("Unrecognized answer");
+      }
+      if (result.ok === false && result.effect === "refused") {
+        const check = ["armed_again", "not_armed", "stored_mode_not_live", "live_pause_unavailable"].includes(result.code);
+        setEntryAnswer({ ok: false, text: result.message, check });
+        return;
+      }
+      const changed = result.effect === "changed" && result.code === (resume ? "entries_resumed" : "entries_paused");
+      const unchanged = result.effect === "unchanged" && result.code === (resume ? "already_resumed" : "already_paused");
+      if (result.ok !== true || (!changed && !unchanged)) throw new Error("Unconfirmed change");
+      // Only status decides which control to offer next, including after a Close.
+      await onRefresh(changed);
+      if (mounted.current) setEntryAnswer({ ok: true, text: result.message });
+    } catch {
+      if (mounted.current) setEntryAnswer({
+        ok: false, check: true,
+        text: "Live control outcome unknown. Refresh status before acting on new buys again.",
+      });
+    } finally {
+      markEntryRequest(armRef, false);
+    }
+  }
+
   async function close() {
-    if (stopInFlight() || liveCloses.get(market)?.pending || typed !== pair) return;
+    if (stopInFlight() || liveCloses.get(market)?.pending || (armRef && entryRequests.has(armRef)) || typed !== pair) return;
+    if (!entryAnswer?.check) setEntryAnswer(null);
     publishClose(market, { pending: true });
     let result: PaperCommandResult | null;
     try {
@@ -597,10 +765,10 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopIn
       (result.ok && result.effect !== "changed")
     ) {
       if (mounted.current) setTyped("");
-      publishClose(market, { pending: false, text: LIVE_CLOSE_UNKNOWN, ok: false });
+      publishClose(market, { pending: false, armRef, text: LIVE_CLOSE_UNKNOWN, ok: false });
       return;
     }
-    publishClose(market, { pending: false, text: liveCloseMessage(result.code, result.message), ok: result.ok });
+    publishClose(market, { pending: false, armRef, text: liveCloseMessage(result.code, result.message), ok: result.ok });
     if (mounted.current && result.effect === "changed") {
       setTyped("");
       onChanged();
@@ -612,12 +780,45 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopIn
       <section className="kbot-paper-status" aria-label="Live controls">
         <header className="kbot-paper-status__head">
           <h2 className="kbot-paper-status__title">Live status</h2>
-          <p className="kbot-paper-status__next">Next: close the position, or engage the kill switch in Operations</p>
+          <p className="kbot-paper-status__next">{action
+            ? "Manage new buys, close the position or stop this run."
+            : "Next: close the position, or engage the kill switch in Operations"}</p>
         </header>
         <div className="kbot-paper-status__body">
           <p className="kbot-paper-status__identity">{pack} · {venue} · {pair}</p>
-          {paused && <p>New buys on this run are off.</p>}
-          <p>Krellbot cannot pause or resume a live run yet. The kill switch in Operations stops new buys on every live run.</p>
+          {paused && !changing && !entryAnswer?.check && !stale && <p>New buys on this run are off.</p>}
+          {action ? (
+            <>
+              <button
+                key={action}
+                type="button"
+                className="kbot-paper-status__action kbot-paper-status__action--caution"
+                aria-describedby={entryDisclosure}
+                disabled={pending || stopping || changing || stale || entryAnswer?.check}
+                onClick={() => void changeEntries()}
+              >
+                {action === "pause" ? "Pause new buys" : "Resume new buys"}
+              </button>
+              <p id={entryDisclosure}>{action === "pause"
+                ? "Pause blocks new buys for this run only. Exits, stop repair, reconciliation and Close keep working."
+                : "Resume lifts the Pause or Close hold. This run can buy real coins again only if every safety check passes."}</p>
+            </>
+          ) : (
+            <p>{paused && operatorHeld === false
+              ? "A separate safety hold keeps new buys off. Resume cannot lift it."
+              : "Pause and Resume are unavailable for this run."}</p>
+          )}
+          <p>The kill switch in Operations stops new buys on every live run.</p>
+          {entryAnswer && !changing && !stale && (
+            <>
+              <p role={entryAnswer.ok ? "status" : "alert"}>{entryAnswer.text}</p>
+              {entryAnswer.check && (
+                <button type="button" disabled={pending || stopping || changing} onClick={() => {
+                  void onRefresh().then(() => { if (mounted.current) setEntryAnswer(null); });
+                }}>Refresh status</button>
+              )}
+            </>
+          )}
           <div className="kbot-paper-status__close">
             <label>
               Type {pair} to close the position
@@ -625,7 +826,7 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopIn
                 type="text"
                 autoComplete="off"
                 spellCheck={false}
-                disabled={pending || stopping}
+                disabled={pending || stopping || changing}
                 value={typed}
                 onChange={(event) => setTyped(event.target.value)}
               />
@@ -633,30 +834,36 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged, stopping, stopIn
             <button
               type="button"
               className="kbot-paper-status__action kbot-paper-status__action--caution"
-              disabled={pending || stopping || typed !== pair}
+              disabled={pending || stopping || changing || typed !== pair}
               aria-describedby={disclosure}
               onClick={() => void close()}
             >
               {pending ? "Closing…" : "Close position"}
             </button>
-            <p id={disclosure}>{LIVE_CLOSE_POSITION_DISCLOSURE}</p>
+            <p id={disclosure}>{LIVE_CLOSE_POSITION_DISCLOSURE} {runRef
+              ? "After a close, new buys stay off until you choose Resume new buys and all safety checks pass."
+              : "After a close this run buys nothing more until it is stopped and armed again."}</p>
           </div>
           {answer && <p role={answer.ok ? "status" : "alert"}>{answer.text}</p>}
         </div>
       </section>
-      {renderStop(venue, pending)}
+      {renderStop(venue, pending || changing)}
     </>
   );
 }
 
 /**
- * POST ``live.disarm``, Run's Stop on a live arm, the same way as
+ * POST one explicit live control, the same way as
  * ``postClosePosition`` (not a PaperClient method). The engine reads the
  * stored record, so only a live run is stopped; refusals arrive as HTTP 200
  * ``ok: false`` bodies. A non-2xx response is a transport failure and maps to
  * the unknown-outcome path. Never retried.
  */
-async function postLiveDisarm(venue: string, pair: string): Promise<PaperCommandResult> {
+async function postLiveControl(
+  venue: string, pair: string,
+  control: { command: "live.disarm" } | { command: "live.pause_entries" | "live.resume_entries"; runRef: string },
+): Promise<PaperCommandResult> {
+  const { command } = control;
   const response = await fetch("/api/v1/commands", {
     method: "POST",
     credentials: "include",
@@ -666,12 +873,12 @@ async function postLiveDisarm(venue: string, pair: string): Promise<PaperCommand
     },
     body: JSON.stringify({
       schema_version: "1",
-      command: "live.disarm",
-      payload: { venue, pair },
+      command,
+      payload: control.command === "live.disarm" ? { venue, pair } : { venue, pair, live_run_ref: control.runRef },
     }),
   });
   if (!response.ok) {
-    throw new Error(`live.disarm failed: ${response.status}`);
+    throw new Error(`${command} failed: ${response.status}`);
   }
   return (await response.json()) as PaperCommandResult;
 }
@@ -1065,12 +1272,16 @@ function StoppedNote({
   text,
   title,
   focusFrom,
+  beside,
 }: {
   text: string;
   title?: string;
   focusFrom: StopFocus | null;
+  /** A sentence shown just after the note and read with it as its description. */
+  beside?: string;
 }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
+  const besideId = useId();
   useLayoutEffect(() => {
     const note = ref.current;
     if (note !== null && focusFrom !== null && stopStillHoldsFocus(focusFrom, note.ownerDocument)) {
@@ -1078,15 +1289,23 @@ function StoppedNote({
     }
   }, [text, focusFrom]);
   return (
-    <div
-      ref={ref}
-      role="status"
-      tabIndex={-1}
-      className="kbot-paper-status__stopped-note"
-      data-testid="paper-status-stopped-note"
-    >
-      <p title={title}>{text}</p>
-    </div>
+    <>
+      <div
+        ref={ref}
+        role="status"
+        tabIndex={-1}
+        className="kbot-paper-status__stopped-note"
+        data-testid="paper-status-stopped-note"
+        aria-describedby={beside !== undefined ? besideId : undefined}
+      >
+        <p title={title}>{text}</p>
+      </div>
+      {beside !== undefined ? (
+        <p id={besideId} data-testid="paper-status-stopped-note-beside">
+          {beside}
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -1095,7 +1314,8 @@ function StoppedNote({
  * armed, the read was for that same run, and the read finds nothing armed
  * there. A read for no run in particular gets the first run still going, so
  * it counts only when nothing is left; a switch to another run there shows
- * without a note.
+ * without a note. After a close refused because the run shown changed, the
+ * read decides by that run itself instead (`sameRun`).
  */
 function stoppedSinceShown(
   shown: PaperStatus | null,
@@ -1162,15 +1382,27 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       return {
         ...state,
         status: next,
+        statusReadAtMs: action.askedAtMs,
+        statusOutOfDate: null,
+        // A Close receipt, and what its loss check found, stays only with
+        // the same armed market, pack and paper arm.
+        closeEcho:
+          next.armed === true &&
+          state.closeEcho !== null &&
+          state.closeEcho.market !== null &&
+          state.closeEcho.market === marketIdentity(next) &&
+          state.closeEcho.pack === next.pack_id &&
+          state.closeEcho.arm === next.paperArmId
+            ? state.closeEcho
+            : null,
         unavailable: false,
         unknownOutcome: null,
         sentence: next.armed ? sentenceFor(next.entries_paused) : state.sentence,
         position: keepPosition ? state.position : null,
         positionError: keepError ? state.positionError : null,
-        errorMessage:
-          state.status?.mode === "live" && marketIdentity(state.status) !== marketIdentity(next)
-            ? null
-            : state.errorMessage,
+        // A refusal speaks of the market it was given on: it never stays
+        // under another venue, pair or mode, or beside no run at all.
+        errorMessage: marketIdentity(state.status) !== marketIdentity(next) ? null : state.errorMessage,
         restingStop: keptRestingStop(next, state.restingStop),
       };
     }
@@ -1180,6 +1412,8 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       return {
         ...state,
         status: null,
+        statusReadAtMs: null,
+        statusOutOfDate: null,
         unavailable: true,
         unknownOutcome: null,
         position: null,
@@ -1195,6 +1429,10 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       }
       return { ...state, restingStop: action.read };
     }
+    case "refusal-withdrawn":
+      // The refusal spoke of a run that is gone: it is not left under
+      // another run, or beside one its words are not true of.
+      return { ...state, errorMessage: null };
     case "live-stop-superseded":
       return state.pending === "stop_live" ? { ...state, pending: null } : state;
     case "command-start": {
@@ -1208,13 +1446,19 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       };
     }
     case "command-refused": {
-      return { ...state, pending: null, errorMessage: action.message };
+      return {
+        ...state,
+        pending: null,
+        errorMessage: action.message,
+        statusOutOfDate: action.outOfDate ?? state.statusOutOfDate,
+      };
     }
     case "unknown-outcome": {
       // Transport threw: the command may or may not have been applied.
       // Keep the last confirmed state, never claim success or disarm, and
-      // never retry the command automatically.
-      return { ...state, pending: null, unknownOutcome: action.message };
+      // never retry the command automatically. A failed status read lands
+      // here too. Either way the status shown is out of date.
+      return { ...state, pending: null, unknownOutcome: action.message, statusOutOfDate: action.outOfDate };
     }
     case "position": {
       // An independent position read is accepted only when its
@@ -1254,7 +1498,14 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
         status: nextStatus,
         sentence: action.sentence ?? state.sentence,
         raiseStopEcho: action.raiseStopEcho ?? state.raiseStopEcho,
-        closeEcho: action.closeEcho ?? state.closeEcho,
+        closeEcho: action.closeEcho
+          ? {
+              message: action.closeEcho,
+              market: marketIdentity(nextStatus),
+              pack: nextStatus?.pack_id,
+              arm: nextStatus?.paperArmId,
+            }
+          : state.closeEcho,
         position: keepPosition ? state.position : null,
         positionError: keepError ? state.positionError : null,
         restingStop: keptRestingStop(nextStatus, state.restingStop),
@@ -2329,10 +2580,14 @@ function ClientStatusPanel({
   // has asked for a market since.
   const propKey = `${propSelect ? `${propSelect.venue}\0${propSelect.pair}` : ""}\0${selectRequest}`;
   const [followed, setFollowed] = useState<{ propKey: string; market: PaperStatusSelect } | null>(null);
+  // The market a refused close's read has just shown, and that answer: the
+  // follow it starts reads that market no second time (the mount read below).
+  const followShownRef = useRef<{ market: PaperStatusSelect; status: PaperStatus } | null>(null);
   const [stoppedNote, setStoppedNote] = useState<{
     text: string;
     title?: string;
     focusFrom: StopFocus | null;
+    beside?: string;
   } | null>(null);
   useEffect(() => {
     setStoppedNote(null);
@@ -2372,7 +2627,15 @@ function ClientStatusPanel({
   );
 
   useEffect(() => {
+    // Skipped once, only while that follow is the selection and its answer is
+    // still the one shown; any other run of this effect reads.
+    const shown = followShownRef.current;
+    followShownRef.current = null;
+    if (shown !== null && shown.market === statusSelect && shown.status === state.status) {
+      return;
+    }
     const epoch = ++epochRef.current;
+    const askedAtMs = Date.now();
     client
       .getStatus(statusSelect)
       .then((next) => {
@@ -2394,7 +2657,7 @@ function ClientStatusPanel({
             }
           }).catch(() => { /* The form reports a failed listing and offers retry. */ });
         }
-        dispatch({ type: "status", status: next });
+        dispatch({ type: "status", status: next, askedAtMs });
       })
       .catch(() => {
         if (epoch !== epochRef.current) {
@@ -2424,13 +2687,14 @@ function ClientStatusPanel({
     armEpochReadRef.current = armEpoch;
     const epoch = ++epochRef.current;
     let cancelled = false;
+    const askedAtMs = Date.now();
     client
       .getStatus(statusSelect)
       .then((next) => {
         if (cancelled || epoch !== epochRef.current) {
           return;
         }
-        dispatch({ type: "status", status: next });
+        dispatch({ type: "status", status: next, askedAtMs });
       })
       .catch(() => {
         if (cancelled || epoch !== epochRef.current) {
@@ -2628,14 +2892,18 @@ function ClientStatusPanel({
    * newer read took over and nothing was applied. ``focusFrom`` is what held
    * focus as this panel's own Stop was pressed (null for a stop made
    * elsewhere): the note takes focus only if that still holds it.
+   * ``closeRefused``: the stop was found by a refused close, so the note
+   * beside another run says that close sent nothing.
    */
   const followAfterStop = async (
     stopped: PaperStatus | null,
     epoch: number,
     focusFrom: StopFocus | null,
+    closeRefused = false,
   ): Promise<"followed" | "none" | "stale"> => {
     // A live run left nothing in a paper wallet: its note says what stays at the exchange instead.
     const live = stopped?.mode === "live";
+    const askedAtMs = Date.now();
     const [next, left] = await Promise.all([
       (async (): Promise<PaperStatus | null> => {
         try {
@@ -2663,12 +2931,12 @@ function ClientStatusPanel({
       !next.pair ||
       (next.venue === stopped?.venue && next.pair === stopped?.pair)
     ) {
-      setStoppedNote({ text: note, title: exactNote, focusFrom });
+      setStoppedNote({ text: note, title: exactNote, focusFrom, beside: closeRefused ? CLOSE_SENT_NOTHING : undefined });
       return "none";
     }
     setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
-    dispatch({ type: "status", status: next });
-    const still = ` Showing ${marketLabel(next)}, still running.`;
+    dispatch({ type: "status", status: next, askedAtMs });
+    const still = `${closeRefused ? ` ${CLOSE_SENT_NOTHING}` : ""} Showing ${marketLabel(next)}, still running.`;
     setStoppedNote({
       text: `${note}${still}`,
       title: exactNote !== undefined ? `${exactNote}${still}` : undefined,
@@ -2677,7 +2945,15 @@ function ClientStatusPanel({
     return "followed";
   };
 
-  const refreshStatus = async (source: "manual" | "auto" = "manual"): Promise<void> => {
+  // ``focusFrom``: a press that asked for this read, watched as the panel's
+  // own Stop is, so a stop note it brings takes focus as after that Stop.
+  // ``refusedClose``: the code of a close refused because the run shown was
+  // stopped or armed again (`not_armed`, `paper_run_changed`).
+  const refreshStatus = async (
+    source: "manual" | "auto" = "manual",
+    focusFrom: StopFocus | null = null,
+    refusedClose: string | null = null,
+  ): Promise<void> => {
     if (inFlightRef.current) {
       if (source === "manual" && autoReadInFlightRef.current) {
         manualReadQueuedRef.current = true;
@@ -2691,20 +2967,60 @@ function ClientStatusPanel({
     }
     // The run shown when this read starts, to tell a stop made elsewhere.
     const shown = state.status;
+    // After a close refused because that run changed, read its own market,
+    // whatever is selected, to tell the same run, a run armed again there,
+    // or nothing armed there.
+    const reviewed =
+      refusedClose !== null && shown?.armed === true && shown.venue && shown.pair
+        ? { venue: shown.venue, pair: shown.pair }
+        : undefined;
     const epoch = ++epochRef.current;
+    const askedAtMs = Date.now();
     try {
-      const next = await client.getStatus(statusSelect);
+      const next = await client.getStatus(reviewed ?? statusSelect);
       if (epoch !== epochRef.current) {
         return;
       }
-      if (stoppedSinceShown(shown, next, statusSelect)) {
+      if (reviewed !== undefined && shown !== null) {
+        if (!sameRun(shown, next)) {
+          if (next.armed === true) {
+            // Armed again on the reviewed market (a stop and an arm, or a
+            // revision applied in place): stay there and show that run, as
+            // the panel follows a run after a stop, so later reads and
+            // commands stay on it. The refusal stays only where its words
+            // hold: `paper_run_changed`.
+            if (refusedClose !== "paper_run_changed") {
+              dispatch({ type: "refusal-withdrawn" });
+            }
+            if (statusSelect?.venue !== reviewed.venue || statusSelect?.pair !== reviewed.pair) {
+              followShownRef.current = { market: reviewed, status: next };
+              setFollowed({ propKey, market: reviewed });
+            }
+            setStoppedNote({
+              text: `The run you reviewed was replaced, so the close sent nothing. Showing ${marketLabel(next)}, armed there now.`,
+              focusFrom,
+            });
+          } else {
+            // Nothing is armed there: the run stopped. Follow another run, as
+            // after this panel's own Stop; the refusal goes with the run.
+            const followed = await followAfterStop(shown, epoch, focusFrom, true);
+            if (followed === "stale") {
+              return;
+            }
+            dispatch({ type: "refusal-withdrawn" });
+            if (followed === "followed") {
+              return;
+            }
+          }
+        }
+      } else if (stoppedSinceShown(shown, next, statusSelect)) {
         // Stopped from the fleet or the armed records: follow another
         // running strategy, as after this panel's own Stop.
-        if ((await followAfterStop(shown, epoch, null)) !== "none") {
+        if ((await followAfterStop(shown, epoch, focusFrom)) !== "none") {
           return;
         }
       }
-      dispatch({ type: "status", status: next });
+      dispatch({ type: "status", status: next, askedAtMs });
     } catch (reason) {
       if (epoch !== epochRef.current) {
         return;
@@ -2716,6 +3032,7 @@ function ClientStatusPanel({
         message:
           `Status refresh failed: ${transportDetail(reason)}. ` +
           "The last confirmed state is shown; refresh to reconcile.",
+        outOfDate: OUT_OF_DATE.readFailed,
       });
     } finally {
       inFlightRef.current = false;
@@ -2773,6 +3090,7 @@ function ClientStatusPanel({
     command: CommandName,
     action: () => Promise<PaperCommandResult>,
     onConfirmed: () => { status: PaperStatus | null; sentence?: EntriesSentence },
+    focusFrom: StopFocus | null = null,
   ): Promise<void> => {
     if (inFlightRef.current) {
       return;
@@ -2783,6 +3101,9 @@ function ClientStatusPanel({
     }
     inFlightRef.current = true;
     const epoch = ++epochRef.current;
+    // The code of a close refused because the run shown changed: the market
+    // is read again once this command ends.
+    let rereadRun: string | null = null;
     setStoppedNote(null);
     dispatch({ type: "command-start", command });
     try {
@@ -2796,6 +3117,7 @@ function ClientStatusPanel({
           dispatch({
             type: "unknown-outcome",
             message: unknownMessage(command, reason),
+            outOfDate: OUT_OF_DATE.outcomeUnknown,
           });
         }
         return;
@@ -2809,18 +3131,37 @@ function ClientStatusPanel({
         dispatch({
           type: "command-refused",
           message: refusalMessage(command, result),
+          // Only a plain refusal leaves the status shown as it was. One that
+          // says the run shown is gone proves it isn't; one that changed
+          // something, or doesn't say, may not.
+          outOfDate: RUN_GONE_REFUSALS.has(result?.code ?? "")
+            ? OUT_OF_DATE.runChanged
+            : result?.effect !== "refused"
+              ? OUT_OF_DATE.mayHaveChanged
+              : null,
         });
-        if (command === "close" && result?.effect === "changed") {
+        if (
+          command === "close" &&
+          (result?.code === "paper_run_changed" || result?.code === "not_armed")
+        ) {
+          // The run shown was stopped or armed again, and nothing was sent.
+          // Once this command ends, read the market again as Refresh status
+          // does: the run there now shows, or the stop is said, and a new
+          // run's pair must be typed again before it can be closed.
+          rereadRun = result.code;
+        } else if (command === "close" && result?.effect === "changed") {
           // The stop was cancelled and new buys held even though nothing
           // sold (or the outcome is not known yet): read the server state
           // once so the panel does not keep showing the stop and position.
+          const askedAtMs = Date.now();
           try {
             const next = await client.getStatus(statusSelect);
             if (epoch === epochRef.current) {
-              dispatch({ type: "status", status: next });
+              dispatch({ type: "status", status: next, askedAtMs });
             }
           } catch {
-            // The refusal message stays; the panel remains refreshable.
+            // The refusal message stays, the status stays out of date and
+            // the panel remains refreshable.
           }
         }
         return;
@@ -2846,10 +3187,11 @@ function ClientStatusPanel({
       if (command !== "disarm" && command !== "stop_live") {
         // Reconcile the sentence with the server after a confirmed command:
         // a single follow-up read, not polling.
+        const askedAtMs = Date.now();
         try {
           const next = await client.getStatus(statusSelect);
           if (epoch === epochRef.current) {
-            dispatch({ type: "status", status: next });
+            dispatch({ type: "status", status: next, askedAtMs });
           }
         } catch (reason) {
           // The sentence already reflects the backend-confirmed command;
@@ -2860,6 +3202,7 @@ function ClientStatusPanel({
               message:
                 `Status refresh failed: ${transportDetail(reason)}. ` +
                 "The command was confirmed; refresh to reconcile.",
+              outOfDate: OUT_OF_DATE.readFailed,
             });
           }
         }
@@ -2868,6 +3211,9 @@ function ClientStatusPanel({
       inFlightRef.current = false;
       if (command === "stop_live" && epoch !== epochRef.current) {
         dispatch({ type: "live-stop-superseded" });
+      }
+      if (rereadRun !== null && epoch === epochRef.current) {
+        await refreshStatus("auto", focusFrom, rereadRun);
       }
     }
   };
@@ -2923,16 +3269,18 @@ function ClientStatusPanel({
     if (
       !current?.armed || current.mode !== "live" || !current.venue || !current.pair ||
       (statusSelect && (current.venue !== statusSelect.venue || current.pair !== statusSelect.pair)) ||
+      (current.live_arm_ref && entryRequests.has(current.live_arm_ref)) ||
       liveCloses.get(JSON.stringify([current.venue, current.pair]))?.pending
     ) return;
     if (inFlightRef.current || liveStopInFlight.current) return;
+    const { venue, pair } = current;
     const focusFrom = watchStopFocus(document);
     liveStopInFlight.current = true;
     try {
       let confirmed = false;
       await runCommand(
         "stop_live",
-        () => postLiveDisarm(current?.venue ?? "", current?.pair ?? ""),
+        () => postLiveControl(venue, pair, { command: "live.disarm" }),
         () => {
           confirmed = true;
           // The backend confirmed the stop of this live run.
@@ -2983,11 +3331,18 @@ function ClientStatusPanel({
   const [closeFirst, setCloseFirst] = useState(false);
   const stopChoiceId = useId();
   const closeInput = useRef<HTMLInputElement>(null);
-  // Clear old confirmations before controls for another strategy can be used.
+  // Clear old confirmations before controls for another strategy, or another
+  // run of the same one, can be used.
   useLayoutEffect(() => {
     setCloseFirst(false);
     setCloseConfirmValue("");
-  }, [state.status?.venue, state.status?.pair, state.status?.pack_id, state.status?.armed]);
+  }, [
+    state.status?.venue,
+    state.status?.pair,
+    state.status?.pack_id,
+    state.status?.armed,
+    state.status?.paperArmId,
+  ]);
   const closeConfirmId = useId();
   const closeDisclosureId = useId();
   const closeConfirmed =
@@ -2999,16 +3354,27 @@ function ClientStatusPanel({
   const handleClose = (): Promise<void> => {
     const current = state.status;
     const confirmation = closeConfirmValue;
+    // A run found stopped takes Close away: its stop note takes focus, as
+    // after the panel's own Stop.
+    const focusFrom = watchStopFocus(document);
     return runCommand(
       "close",
-      () => postClosePosition(current?.venue ?? "", current?.pair ?? "", confirmation),
+      // The run the operator reviewed: the backend closes no other one.
+      () =>
+        postClosePosition(
+          current?.venue ?? "",
+          current?.pair ?? "",
+          confirmation,
+          current?.paperArmId,
+        ),
       () => {
         setCloseConfirmValue("");
         setCloseFirst(false);
         // A close holds new buys; the follow-up status read reconciles it.
         return { status: current, sentence: "Entries paused" as EntriesSentence };
       },
-    );
+      focusFrom,
+    ).finally(() => focusFrom.release());
   };
 
   const release = useReleasePolicy();
@@ -3091,11 +3457,20 @@ function ClientStatusPanel({
     liveSectionPosture(null, release) === "live_allowed"
   ) ? (
       <LiveClosePanel
-        key={JSON.stringify([release.session, live.venue, live.pair, live.pack_id])}
+        key={JSON.stringify([release.session, live.venue, live.pair, live.pack_id, live.live_arm_ref])}
         venue={live.venue}
         pair={live.pair}
         pack={live.pack_id}
-        paused={live.entries_paused === true}
+        paused={live.entries_paused}
+        armRef={live.live_arm_ref}
+        runRef={live.live_run_ref}
+        operatorHeld={live.live_operator_held}
+        stale={state.statusOutOfDate !== null || state.unknownOutcome !== null}
+        onRefresh={(changed) => {
+          if (changed) onStatusMutated?.();
+          // Queue the read if a pre-command status request is still outstanding.
+          return refreshStatus("manual");
+        }}
         stopping={busy}
         stopInFlight={() => liveStopInFlight.current}
         renderStop={(venue, closing) => (
@@ -3167,7 +3542,12 @@ function ClientStatusPanel({
       </header>
       )}
       {stoppedNote !== null ? (
-        <StoppedNote text={stoppedNote.text} title={stoppedNote.title} focusFrom={stoppedNote.focusFrom} />
+        <StoppedNote
+          text={stoppedNote.text}
+          title={stoppedNote.title}
+          focusFrom={stoppedNote.focusFrom}
+          beside={stoppedNote.beside}
+        />
       ) : null}
       {/* M31.1: a confirmed stop whose new revision then didn't start. */}
       {replaceNotice !== null ? (
@@ -3194,6 +3574,7 @@ function ClientStatusPanel({
                 {entriesStatusText(state.sentence === "Entries paused", lossLimitHold)}
               </p>
             </div>
+            <StatusReadLine atMs={state.statusReadAtMs} outOfDate={state.statusOutOfDate} />
             {client.getHealth ? <PaperHealthDetails health={health} /> : null}
             {typeof state.status?.armed_count === "number" &&
             state.status.armed_count > 1 ? (
@@ -3451,7 +3832,7 @@ function ClientStatusPanel({
               </div>
               {state.closeEcho !== null ? (
                 <p role="status" data-testid="paper-close-position-ok">
-                  {state.closeEcho}
+                  {state.closeEcho.message}
                 </p>
               ) : null}
               <div

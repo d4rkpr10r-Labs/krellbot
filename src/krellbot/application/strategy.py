@@ -135,7 +135,7 @@ def _read_regular_file(path: str | Path, max_bytes: int | None) -> bytes | None:
         chunks: list[bytes] = []
         total = 0
         while total <= max_bytes:
-            chunk = os.read(fd, max_bytes + 1 - total)
+            chunk = os.read(fd, min(64 * 1024, max_bytes + 1 - total))
             if not chunk:
                 break
             chunks.append(chunk)

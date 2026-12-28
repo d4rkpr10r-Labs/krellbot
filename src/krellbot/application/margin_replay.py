@@ -1,7 +1,7 @@
 """Replay one isolated short or linear perpetual position over local recordings of trades, marks and carry rates.
 
-Only the local margin-replay route calls it (`api/grid.py`, ADR 1006). It reads no wallet, arms nothing and sends
-nothing.
+The local margin-replay route calls it (`api/grid.py`, ADR 1006), and so does a forward paper account
+(`application/forward.py`, ADR 1011). It reads no wallet, arms nothing and sends nothing.
 """
 
 from __future__ import annotations
@@ -48,11 +48,16 @@ RATES = "expected one carry rate for each scheduled time"
 SCALE = 10**12
 
 
-def replay_margin(pack: dict, tape: dict) -> dict:
-    """Replay a validated 1.1 margin plan over one recording. Malformed input raises ValueError."""
+def replay_margin(pack: dict, tape: dict, *, close_ms: int | None = None) -> dict:
+    """Replay a validated 1.1 margin plan over one recording. Malformed input raises ValueError.
+
+    Only a forward paper account passes ``close_ms``. From the first bar opening at or after it nothing opens. A
+    position still open there settles any carry due at that open, then closes at the trade open as a manual exit,
+    unless its mark liquidates it or the open gaps through its stop first.
+    """
     try:
         with localcontext(replay_context()):
-            return _replay(pack, tape)
+            return _replay(pack, tape, close_ms)
     except RecursionError:
         raise ValueError("plan or recording nests too deeply") from None
     except Inexact:
@@ -197,15 +202,15 @@ def _prepare(pack, tape) -> _Inputs:
     return _Inputs(identity, cash, fee, bars, marks, terms, lot, rates, frozenset(frozen))
 
 
-def _replay(pack, tape):
+def _replay(pack, tape, close_ms=None):
     """Signals come from the preceding closed bar. Only the ledger must be exact."""
     inputs = _prepare(pack, tape)
     targets = evaluate.run_series(signal_rules(pack), inputs.bars)
     with localcontext(EXACT):
-        return _simulate(pack, tape, inputs, targets)
+        return _simulate(pack, tape, inputs, targets, close_ms)
 
 
-def _simulate(pack, tape, inputs, targets):
+def _simulate(pack, tape, inputs, targets, close_ms=None):
     """Each bar runs in time order: its open, then its extremes, then its close values the position."""
     cash, fee, terms, lot = inputs.cash, inputs.fee, inputs.terms, inputs.lot
     plan = pack["execution"]["margin"]
@@ -284,6 +289,7 @@ def _simulate(pack, tape, inputs, targets):
     for i in range(1, len(inputs.bars)):
         bar, mark, signal = inputs.bars[i], inputs.marks[i], targets[i - 1].reason
         first = len(fills)
+        closing = close_ms is not None and bar.ts_ms >= close_ms
         if position is not None:
             reason = "hold"
             if bar.ts_ms in inputs.rates:
@@ -303,13 +309,17 @@ def _simulate(pack, tape, inputs, targets):
             elif _reached(bar.open, position.stop, long):
                 close(i, bar.open, "stop")
                 reason = "stop"
+            elif closing:
+                close(i, bar.open, "manual_exit")
             elif signal == "exit":
                 close(i, bar.open, "signal_exit")
                 reason = "signal_exit"
-        elif signal == "entry":
+        elif signal == "entry" and not closing:
             reason = "frozen" if bar.ts_ms in inputs.frozen else enter(i, bar, mark)
         else:
             reason = signal
+        if closing:  # A closing bar reads as the close, whatever closed the position at its open.
+            reason = "close"
         if position is not None:
             # During the bar, also on the entry bar. A mark extreme past the liquidation price wins an ambiguous bar.
             liquidation = position.liquidation(maintenance)

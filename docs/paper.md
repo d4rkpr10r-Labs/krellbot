@@ -8,6 +8,20 @@ This guide covers spot crypto packs. For Kalshi or Polymarket, choose
 **Prediction markets** and follow the [event contract guide](prediction-markets.md).
 Each forecast uses its own simulated allocation.
 
+## Paper accounts outside Run
+
+Runs in Run share one simulated wallet for each spot venue, and a scheduled
+1.1 plan runs there too. A grid, basket or margin plan never opens in Run. In
+**Strategies**, replay it on one recording, which keeps nothing, or start a
+[forward paper account](forward-paper.md) on its validated revision. For
+two-sided quotes, **Spot order books** in Run's advanced view offers
+[Replay two-sided quotes](maker-replay.md) and a
+[maker account](forward-paper.md#maker-accounts). A forward or maker account
+keeps its own simulated balance and moves only when you send the next closed
+bar or choose **Step on the newest book**, also while it closes. The
+[Paper risk dashboard](#paper-exposure-by-capital-pool) lists each one as its
+own pool.
+
 ## Check a paper market
 
 The Run picker uses the same coverage list as the local paper service.
@@ -256,8 +270,33 @@ This is what the engine does today.
   (never other holdings of the same coin) and journals what the paper venue
   executed (reason `close`). It then holds new entries with
   `closed_by_operator_at` until you resume new buys, or stop the run and arm
-  it again. It refuses, writing nothing, while ownership is ambiguous, an
-  order on the venue is unresolved, a tick is running, or nothing is owned.
+  it again. Before it answers, it runs the tick's
+  [paper loss check](global-paper-loss.md) on the latest closed candle it
+  read, so a sale that reaches a loss limit freezes new entries at once, as
+  does loss evidence that is stale or cannot be read. The
+  receipt then says so, or says that the check did not finish; the close
+  stands either way. It refuses, writing nothing, while ownership is
+  ambiguous, an order on the venue is unresolved, a tick is running, or
+  nothing is owned.
+  It closes only the run the panel showed, whose arm number the panel
+  sends (a request that names none closes the run armed when it starts).
+  If that run is armed again before its stop is cancelled, the close is
+  refused with `paper_run_changed`. If it is only stopped, the answer is
+  `not_armed` when that happened before the close took the venue's tick
+  lock, and `paper_run_changed` after. Either way nothing is cancelled or
+  sold, and the panel reads that run's own market again, whatever is
+  selected. The same run still armed there changes nothing. A run armed
+  there now (stopped and armed again, or a revision applied in place)
+  shows with a note that the run you reviewed was replaced and the close
+  sent nothing. The panel then stays on that market, taking that read as
+  its own, so run health, the owned position, **Refresh status** and later
+  commands are for that run. Its pair must be typed again, and the
+  refusal stays only after `paper_run_changed`. With nothing armed there,
+  the panel says the run was stopped and that the close sent nothing and,
+  as after its own Stop, looks for another run still going and shows it.
+  If the read fails, the panel claims nothing and keeps the refusal. Once
+  the stop is cancelled, the sale completes even if the run is stopped
+  meanwhile ([ADR 0631](adr/0631-paper-close-reviewed-run.md)).
   It runs under the kill switch. On Hyperliquid and HollaEx it prices the
   sale from the venue's own public candles, the ones the run's tick reads.
   On live it is settled from the venue's record (see
@@ -358,6 +397,50 @@ In **Run** under Advanced, switching to another paper market starts its
 chart request as soon as the confirmed run appears. The chart area shows
 “Reading paper chart…” while it loads. A late response for the previous
 market cannot replace the selected market's simulated P&L or position.
+A refusal from the paper status's commands goes once the status shown is
+for another venue, pair or mode, or for no run, as when another market is
+chosen while a read is under way.
+
+### When the status was read
+
+On Run, the paper status says when the panel last read it: **Status read,
+as of** a local date and time with seconds. It is taken when the read was
+asked, so a slow answer is never dated later than it was. Only a status
+read the panel accepts sets it, whichever read that is: opening Run or
+another market, an arm, **Refresh status**, the read after a confirmed
+command or after a stop, or the reads after a refused close. A command, a
+position or stop read, a failed read, or an answer overtaken by a newer
+read or meant for another market never sets it. The resting stop keeps
+its own time. Run health's **Last check** is something else: the time of
+the run's latest market check in the journal, read again every 30 seconds,
+so it can be hours old while the status was read a moment ago.
+
+The earlier status and time stay, and the line starts with **Out of date**
+and the reason, such as "Out of date: the last status read failed.", until a
+status read succeeds, after:
+
+- a failed refresh, or a failed read after a confirmed command or a
+  refused close;
+- a command whose outcome is not known (it is never sent again);
+- a refusal that changed something, or does not say;
+- a refusal that says the run shown is gone: `not_armed`,
+  `paper_run_changed` or `stored_mode_not_paper`, from Pause, Resume, Stop
+  paper run, Raise stop or Close.
+
+Besides the read after a confirmed command, an arm or a stop, the panel
+reads by itself only after a close: once after one that changed something,
+and after one refused with `not_armed` or `paper_run_changed`, the run's own
+market, then any market when nothing is armed there (see Close position).
+Otherwise use **Refresh status**: no timer reads the status. Other refusals,
+such as a frozen resume, a running tick or nothing to close, say nothing the
+status shows, so it stays as it was.
+
+A failed first read, a failed read for another market and a failed read
+after an arm clear the status and its time: nothing old is shown in their
+place. Live runs and statuses without a mode show no time, because the line
+belongs to the paper run's controls. Age alone never marks the status out
+of date: the time shows how old it is
+([ADR 0421](adr/0421-paper-status-read.md)).
 
 ## Disarm
 
@@ -420,6 +503,18 @@ include earlier runs and settled contracts. Counts span
 generations and do not measure current holdings. The summary omits the freeze
 reason, forecasts and paths. A changed generation invalidates the read.
 
+Below the counts, **Forward paper accounts** lists each
+[forward paper account](forward-paper.md#during-an-entry-freeze) that holds
+something now or holds cash back for a resting buy: its kind, venue, markets
+and status, the exact amount of each asset it holds and the cash held back. It
+shows no price, cost or result. A margin account shows its position's size and
+side instead, such as `0.5 BTC short`, and never holds cash back. A freeze
+stops these accounts' new buys, and a margin account's new short or long, but
+closes nothing they hold. An account file that cannot be read makes the whole
+summary unavailable, as a damaged arm or wallet does. Without such an account
+the list and the `forward` field of
+`GET /api/v1/operations/entry-freeze/committed` are left out.
+
 **Release entry freeze** in Operations allows fresh decisions. It does not
 resume paused runs. A busy or damaged gate reports a control error separately
 from an invalid reason. Check the current state before retrying.
@@ -440,8 +535,14 @@ cash and the cost of open holdings. Refresh pools after a check or settlement.
 A spot venue shares one wallet across runs. USD and USDT on that wallet have
 separate rows. Each prediction run has a separate allocation. Kalshi uses USD
 and Polymarket uses pUSD. Even two USD allocations remain separate. Each
-[forward paper account](forward-paper.md) is a separate pool too, valued at the
-close of the last bar sent to it.
+[forward paper account](forward-paper.md) is a separate pool too. A grid,
+basket or margin account is named by its kind, its plan's id while it holds
+something, and the start of its revision, and what it holds is valued only from
+the bars sent to it: a grid or basket holding at the close of the last bar, a
+margin position at its collateral on the last mark. A
+[maker account](forward-paper.md#maker-accounts) is named by its kind and the
+start of its account id, and valued at the best bid of the last recorded book a
+step read.
 
 Open cost is the original cost of the remaining quantity before fees. A closed
 position contributes no open cost. An event order can reserve cash before a

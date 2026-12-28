@@ -2,7 +2,10 @@
 
 Only the Markets study routes (`api/studies.py`) call it, never a run or command. A draft carries what the study
 decided and computed, in order, but none of its inputs: no market names, packs, contract terms, recordings, spot
-rows or free text, only their digests. It reuses the experiment manifest's byte and field rules.
+rows or free text, only their digests. It reuses the experiment manifest's byte and field rules. `export`, `verify`
+and `rerun` take an optional ``check``, called with the study's report as soon as the study has run and before
+anything is compared, written or returned; whatever it raises stops the call. The joint study routes use it to check
+a fresh joint receipt (ADR 1309).
 
 Reading a draft never runs a strategy. Verification runs the whole study again on the caller's cases
 and compares every field of the draft with the local result. A draft's own digests are never evidence.
@@ -88,8 +91,8 @@ _idle = manifest._object(
     sequence_sha256=_null,
     ledger_sha256=_null,
 )
-# Why a home blocks a decision (`cross_market_study._case`): it withholds the forecast, or a holdout lock
-# covers the spot window the decision reads.
+# Why a home blocks a decision (`cross_market_study._case`): it withholds the forecast or its event family,
+# or a holdout lock covers the spot window the decision reads.
 _BLOCKS = ("forecast_withheld", "holdout_overlap")
 
 
@@ -255,13 +258,17 @@ def _draft(report):
     return {**doc, "transfer_sha256": manifest.digest(doc)}
 
 
-def export(home, cases):
+def export(home, cases, *, check=None):
     """Run the study on ``cases`` in ``home`` and return its draft as canonical bytes.
 
-    Raises ValueError for malformed cases, or `ExperimentRefused` when the home's forecast registry or
-    holdout locks cannot be read. A study the reader would refuse is never returned.
+    Raises ValueError for malformed cases, or `ExperimentRefused` when the home's forecast registry, a
+    sealed holdout's family links or the holdout locks cannot be read. A study the reader would refuse is
+    never returned.
     """
-    raw = manifest.canonical(_draft(study(home, cases)))
+    report = study(home, cases)
+    if check is not None:
+        check(report)
+    raw = manifest.canonical(_draft(report))
     _read(raw)
     return raw
 
@@ -353,12 +360,15 @@ def _check_inputs(doc, cases):
     return None
 
 
-def _run(home, cases):
+def _run(home, cases, check):
     """The local study, or the refusal it gave. A refusal names no path and carries no result."""
     try:
-        return study(home, cases), None
+        report = study(home, cases)
     except ExperimentRefused as exc:
         return None, _result("refused", reason=exc.code, message=exc.message)
+    if check is not None:
+        check(report)
+    return report, None
 
 
 def _blocked(index, row):
@@ -371,14 +381,15 @@ def _unverifiable(doc, index):
     return _result("unverifiable", index=index, reason=doc["decisions"][index]["reason"])
 
 
-def verify(home, raw, cases):
+def verify(home, raw, cases, *, check=None):
     """Run the whole study on ``cases`` and compare every field of the draft with the result, in order.
 
     Returns, after the engine and every input are checked:
 
-    - ``refused`` when the home's registry or locks cannot be read;
-    - ``blocked`` naming the first decision the receiving home blocks (a withheld forecast or a holdout
-      lock) among those the draft does not mark blocked, before any decision is compared;
+    - ``refused`` when the home's registry, a sealed holdout's family links or its locks cannot be read;
+    - ``blocked`` naming the first decision the receiving home blocks (a withheld forecast or event
+      family, or a holdout lock) among those the draft does not mark blocked, before any decision is
+      compared;
     - ``mismatch`` naming the first group that differs, with its case, alternative and step where it has
       them, among the decisions the draft does not mark blocked, in order;
     - ``unverifiable`` naming the first decision the draft says the sending home blocked, only when none of
@@ -392,7 +403,7 @@ def verify(home, raw, cases):
     doc = _read(raw)
     if failure := _check_inputs(doc, cases):
         return failure
-    report, refusal = _run(home, cases)
+    report, refusal = _run(home, cases, check)
     if refusal:
         return refusal
     local = _draft(report)
@@ -421,7 +432,7 @@ def verify(home, raw, cases):
     )
 
 
-def rerun(home, raw, cases, index):
+def rerun(home, raw, cases, index, *, check=None):
     """Run the study on the one case at ``index`` and compare its decision with the draft's.
 
     The inputs are checked as `verify` checks them. A decision depends only on its own case and the home,
@@ -438,7 +449,7 @@ def rerun(home, raw, cases, index):
         return failure
     if index in _sender_blocked(doc):
         return _unverifiable(doc, index)
-    report, refusal = _run(home, [cases[index]])
+    report, refusal = _run(home, [cases[index]], check)
     if refusal:
         return refusal
     local = _project(report["decisions"][0])

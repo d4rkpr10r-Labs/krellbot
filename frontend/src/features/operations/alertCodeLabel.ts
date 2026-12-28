@@ -40,6 +40,7 @@ function sentenceCase(value: string): string {
 
 export function summarizeAlertCode(
   code: string | null | undefined,
+  kind?: string,
 ): AlertCodeLabel {
   if (code === null || code === undefined || code === "") {
     return {
@@ -48,6 +49,10 @@ export function summarizeAlertCode(
       isKnown: false,
       isUnknown: true,
     };
+  }
+  if (kind === "pack_file_skipped") {
+    // Here the code is a relative filename, not a machine status token.
+    return { label: code, code, isKnown: true, isUnknown: false };
   }
   const known = KNOWN_ALERT_CODE_LABELS[code];
   if (known !== undefined) {

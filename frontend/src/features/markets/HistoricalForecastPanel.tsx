@@ -9,20 +9,21 @@ const MAX_ROWS = 2000;
 /** Names the floors below (ADR 1207). An answer in any other format is not one this page can read. */
 const FORMAT = "forecast-history-assessment/v1";
 /** The workstation resamples event groups with this seed (ADR 1203). Any other seed is not its answer. */
-const SEED = 4703;
+export const SEED = 4703;
 /** A calibration range with fewer forecasts than this shows no YES share. */
 const FEW = 10;
 /**
  * How far the difference may stray from the midpoint's Brier less the forecast's. The workstation rounds each of the
  * three once, to 48 significant digits, so they agree within 2e-47. Reading them as numbers here adds under 5e-16.
  */
-const AGREE = 1e-12;
+export const AGREE = 1e-12;
 /**
  * Version 1 coverage floors (ADR 1206). The workstation applies them. The page only checks that an answer agrees with
- * its own counts, so it never shows a figure the workstation withheld.
+ * its own counts, so it never shows a figure the workstation withheld. The study panel checks its comparisons with the
+ * same floors (ADR 1308).
  */
-const SCORED_FORECASTS = 100;
-const EVENT_GROUPS = 30;
+export const SCORED_FORECASTS = 100;
+export const EVENT_GROUPS = 30;
 const MIDPOINT_SHARE = [4, 5] as const;
 const FLOORS = {
   scored_forecasts: "Scored forecasts",
@@ -53,7 +54,7 @@ type Scores = {
   interval: [string, string] | null; deciles: Decile[]; spreads: Spread[];
 };
 type Floor = keyof typeof FLOORS;
-type Missed = { floor: Floor; required: number; short: number };
+export type Missed = { floor: Floor; required: number; short: number };
 type Coverage = { coverage_only: true; n: number; paired: number; unmatched: number; clusters: number; missed: Missed[] };
 type Assessment = {
   input_sha256: string;
@@ -78,7 +79,7 @@ function metric(v: unknown, size: number, min = 0, max = 1) {
 }
 
 /** Each floor these counts miss, as the workstation works it out: in whole numbers, so no rounding meets one. */
-function missed(n: number, paired: number, clusters: number): Missed[] {
+export function missed(n: number, paired: number, clusters: number): Missed[] {
   const floors: [Floor, number, number][] = [
     ["scored_forecasts", SCORED_FORECASTS, n],
     ["paired_midpoints", Math.ceil((MIDPOINT_SHARE[0] * n) / MIDPOINT_SHARE[1]), paired],
@@ -223,10 +224,10 @@ function failure(error: unknown) {
 }
 
 const number = new Intl.NumberFormat("en", { maximumSignificantDigits: 4 });
-function shown(x: Value, percent = false) {
+export function shown(x: Value, percent = false) {
   return x === null ? "Unknown" : number.format(Number(x) * (percent ? 100 : 1)).replace("-", "−") + (percent ? "%" : "");
 }
-function signed(x: Value) {
+export function signed(x: Value) {
   return x !== null && Number(x) > 0 ? "+" + shown(x) : shown(x);
 }
 

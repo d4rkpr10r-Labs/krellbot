@@ -67,6 +67,8 @@ _PUBLIC_MESSAGES = (
     "Polymarket token identity unavailable. Capture a new recording.",
     "Polymarket condition or outcome token mismatch.",
     "Recorded settlement evidence contradicts the market state or observation time. Capture a new recording.",
+    "Recorded settlement unit does not match the provider. Capture a new recording.",
+    "A later observation moves the opening time past a book the replay could use. Capture a new recording.",
     "Market identity changed during the recording.",
     "Recording SHA-256 does not match. Check the selected file.",
     "Unknown paper action.",
@@ -149,6 +151,8 @@ _PUBLIC_MESSAGES = (
     "The recorded contract terms are not the ones this pack names.",
     "The local holdout locks could not be read.",
     "The local files for this experiment could not be read or written.",
+    # A joint decision studied from its saved revision and inputs (api/studies.py).
+    "The decision no longer replays to the receipt sent. Replay it again.",
 )
 _FALLBACK_MESSAGES = {
     400: "Check the market, strategy and request fields.",
@@ -441,6 +445,8 @@ def register(app: FastAPI) -> None:
         return await run_in_threadpool(replay_response, request.app.state.krellbot.home, body)
 
     def replay_response(home, body):
+        from krellbot.api.watch_recording import _refused
+        from krellbot.application.watch_recording import Refused
         from krellbot.predictions.replay import replay
 
         if (
@@ -453,6 +459,9 @@ def register(app: FastAPI) -> None:
             return _error(PredictionReadError(400, "invalid_replay", "Invalid execution scenario."))
         try:
             result = replay(home=home, **body)
+        except Refused as exc:
+            # The sealed holdout's refusal, in watch export's words and status (ADR 0829).
+            return _refused(exc.code)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)
@@ -755,9 +764,10 @@ def register(app: FastAPI) -> None:
                 )
             )
 
-    from krellbot.api import watch_recording
+    from krellbot.api import observation_pass, watch_recording
 
     watch_recording.register(app)
+    observation_pass.register(app)
 
     @app.get("/api/v1/prediction-forecasts")
     def forecast_registry(request: Request):
