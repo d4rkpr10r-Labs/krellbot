@@ -9,6 +9,7 @@ import { useSnapshot } from "./useSnapshot";
 import { discover, firstPage, groupNames, thresholds, type BrowseState } from "./browseFilters";
 import { DiscoveryFilters, metric, Statistics, type EventLabels } from "./DiscoveryFilters";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
+import { ReplayHistory } from "./ReplayHistory";
 import { PredictionReplay } from "./PredictionReplay";
 import { PriceHistory } from "./PriceHistory";
 import { CompareMarkets } from "./CompareMarkets";
@@ -402,6 +403,7 @@ export function MarketsView() {
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
+    <ReplayHistory />
     {/* An open Polymarket contract fills in the copy experiment's market. Nothing is read until the panel opens. */}
     <WalletResearch market={location.provider === "polymarket" && !location.invalid ? location.market ?? "" : ""} />
     <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
