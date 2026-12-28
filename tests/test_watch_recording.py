@@ -866,3 +866,67 @@ def test_deleted_prefix_is_not_reported_as_the_archive_start(tmp_path):
     status, result = answer(app, headers, KEY)
     assert status == 200 and result["boundary"] == "capture_gap"
     assert refusal(app, headers, {**KEY, "first_sequence": 1, "last_sequence": 2}) == (409, "capture_gap")
+
+
+@pytest.mark.parametrize("relation", ["sibling", "earlier", "current", "bridge"])
+def test_a_receipt_saved_before_a_holdout_cannot_export_a_related_market(tmp_path, fixture, relation):
+    _, clock, client, _ = fixture
+    save(tmp_path)
+    event = "TEST" if relation == "sibling" else "QUESTION"
+    for at in (NOW, NOW + 15000):
+        add(tmp_path, at, edit=in_event(event))
+    app = _build_app(tmp_path)
+    headers = session(app)
+    status, preview = answer(app, headers, KEY)
+    assert status == 200
+    proof = pin(preview)
+
+    def limit(first, second):
+        return {"events": [f"kalshi:{first}", f"kalshi:{second}"], "max_loss": {"USD": "1"}, "max_markets": 1}
+
+    revision = 0
+    if relation == "earlier":
+        revision = save_family_limits(tmp_path, revision, [limit("TEST", "QUESTION")])
+    if relation == "bridge":
+        revision = save_family_limits(tmp_path, revision, [limit("TEST", "LINK")])
+
+    _, _, locked = locked_registry(tmp_path, client, clock)
+    if relation == "earlier":
+        save_family_limits(tmp_path, revision, [])
+    elif relation == "current":
+        assert request(app, headers, proof)[0] == 200
+        save_family_limits(tmp_path, revision, [limit("TEST", "QUESTION")])
+    elif relation == "bridge":
+        save_family_limits(tmp_path, revision, [limit("LINK", "QUESTION")])
+
+    for body in (KEY, proof):
+        status, response_headers, raw, _ = request(app, headers, body)
+        assert status == 409
+        assert dict(response_headers)["cache-control"] == "no-store"
+        assert json.loads(raw) == {"error": {"code": "forecast_withheld", "message": _REFUSALS["forecast_withheld"][1]}}
+
+    FrozenSplit(tmp_path).reveal(locked["sha256"])
+    status, _headers, raw, _cookies = request(app, headers, proof)
+    assert status == 200
+    assert sha256(raw).hexdigest() == proof["sha256"]
+
+
+def test_a_holdout_sealed_after_staging_refuses_the_download(tmp_path, fixture, monkeypatch):
+    _, clock, client, _ = fixture
+    save(tmp_path)
+    for at in (NOW, NOW + 15000):
+        add(tmp_path, at, edit=in_event("TEST"))
+    app = _build_app(tmp_path)
+    headers = session(app)
+    status, preview = answer(app, headers, KEY)
+    assert status == 200
+    proof = pin(preview)
+    stage = watch_recording._stage
+
+    def seal_after_staging(*args):
+        result = stage(*args)
+        locked_registry(tmp_path, client, clock)
+        return result
+
+    monkeypatch.setattr(watch_recording, "_stage", seal_after_staging)
+    assert refusal(app, headers, proof) == (409, "forecast_withheld")
