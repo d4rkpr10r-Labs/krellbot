@@ -14,7 +14,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from krellbot.application import global_loss, live_gate, prediction_identity
-from krellbot.application.prediction_risk import entry_budget
+from krellbot.application.prediction_risk import EntryBudget, entry_budget, entry_limits, persist_entry_limits
 from krellbot.domain.event_contract import (
     LOCAL_PAPER,
     PRODUCTION,
@@ -205,8 +205,17 @@ def _lapsed(signal, fees, fee_key, now):
 
 
 def _budget(db, run, now, *, exclude_order=None):
-    runs = [_restore_run(row[0]) for row in db.execute("SELECT payload FROM prediction_runs")]
-    return entry_budget(db, runs, run.get("category"), now, exclude_order=exclude_order)
+    limits = entry_limits(db)
+    if limits == (None, None):
+        return EntryBudget()
+    runs = []
+    for (payload,) in db.execute("SELECT payload FROM prediction_runs"):
+        try:
+            runs.append(_restore_run(payload))
+        except (ValueError, KeyError, TypeError, RecursionError):
+            # Durable orders and holdings are still included with unknown category.
+            continue
+    return entry_budget(db, runs, run.get("category"), now, limits, exclude_order=exclude_order)
 
 
 def _entry(run, db, market, book, stamp, fees, now, account):
@@ -340,6 +349,7 @@ class PredictionRuns:
                         with store.transaction() as tx:
                             self._save(tx, run)
                             if creating:
+                                persist_entry_limits(tx, run)
                                 declare_arm(tx, run, declared_ms)
                         self._paper_ledger(store, run).fund(owner, Decimal(run["capital"]))
                 elif run is None:
@@ -355,7 +365,14 @@ class PredictionRuns:
                     run["state"] = next_state
                     run.pop("signal", None)
                     with live_gate.entry_commit(self.home, freeze.generation) if action == "resume" else nullcontext():
-                        self._save(db, run)
+                        if action == "stop" and (
+                            "daily_loss" in run["pack"]["risk"] or "category_capital" in run["pack"]["risk"]
+                        ):
+                            with store.transaction() as tx:
+                                self._save(tx, run)
+                                persist_entry_limits(tx, run)
+                        else:
+                            self._save(db, run)
                 return self._view(run, store)
 
     @staticmethod
@@ -370,7 +387,10 @@ class PredictionRuns:
         ).fetchall()
         if not pending:
             return
-        orders = {o["provenance"]["intent_id"]: o for o in ledger.snapshot(owner)["orders"]}
+        account = ledger.snapshot(owner)
+        orders = {o["provenance"]["intent_id"]: o for o in account["orders"]}
+        if any(position["status"] == "exited" for position in account["positions"]):
+            run["exited"] = True
         run.pop("signal", None)
         for (rid,) in pending:
             order = orders.get(rid)
@@ -439,6 +459,13 @@ class PredictionRuns:
         return market, book, when, now, fees
 
     def _decide(self, run, ledger, owner, request_id, freeze, trace, db):
+        risk = run["pack"]["risk"]
+        if ("take_profit" in risk or "stop_loss" in risk) and any(
+            position["status"] == "exited" for position in ledger.snapshot(owner)["positions"]
+        ):
+            run["exited"] = True
+            run.pop("signal", None)
+            return {"status": "exited", "reason": "position_already_exited"}
         client = self.providers[run["provider"]]
         if run["provider"] == "polymarket" and hasattr(client, "get_recording_market"):
             market, native_ids = client.get_recording_market(run["market_id"])
@@ -466,7 +493,6 @@ class PredictionRuns:
         # forecast that keeps this read's pair (ADR 0913).
         note_market(ledger.store, market, self.now(), native_ids)
         position = ledger.observe(market, owner=owner, now_ms=self.now())
-        risk = run["pack"]["risk"]
         exiting = (
             position["status"] == "open"
             and run["state"] in ("armed", "paused")
@@ -527,7 +553,9 @@ class PredictionRuns:
             # open read, as after any other run's non-open read.
             run.pop("signal", None)
         retained = run.get("signal")
-        if retained and intent_is_buy(retained["choice"]["intent"]) == exiting:
+        choice = retained.get("choice") if retained else None
+        intent = choice.get("intent") if isinstance(choice, dict) else None
+        if intent in ("buy_yes", "buy_no", "sell_yes", "sell_no") and intent_is_buy(intent) == exiting:
             run.pop("signal")
             retained = None
         # A retained decision never fills once a record settles in another unit or opens after its reads. It is
@@ -536,7 +564,6 @@ class PredictionRuns:
         if dropped:
             run.pop("signal")
         if not eligible.eligible:
-            run.pop("signal", None)
             return {"status": "refused", "reason": eligible.reasons[0]}
         if problem:
             return {"status": "refused", "reason": problem}
@@ -679,7 +706,14 @@ def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
     store = OperationalStore(Path(home) / "ops.sqlite")
     try:
         runs = []
-        for run in _read_runs(store.path):
+        saved, damaged = _read_each_run(store.path)
+        for run in saved:
+            stamp = run.get("last_check_ms")
+            if type(stamp) is not int or stamp < 0:
+                damaged[run["run_id"]] = "InvalidCheckTime"
+                continue
+            if run.get("exited"):
+                continue
             if not transition(run["state"], "buy"):
                 snapshot = _ledger(store, run).snapshot(strategy_owner(run["run_id"]))
                 if not snapshot["positions"] and not Decimal(snapshot["reserved"]):
@@ -688,9 +722,9 @@ def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
     except (sqlite3.Error, StoreError, OSError):
         return 1
     if not runs:
-        return 0
+        return int(bool(damaged))
     svc = PredictionRuns(home, providers if providers is not None else prediction_providers(), clock_ms=clock_ms)
-    rc = 0
+    rc = int(bool(damaged))
     attempted = 0
     for run in sorted(runs, key=lambda r: (r["last_check_ms"], r["run_id"])):
         try:

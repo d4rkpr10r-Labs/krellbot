@@ -54,6 +54,7 @@ _PUBLIC_MESSAGES = (
     "Paper history unavailable.",
     _HISTORY_HOLDOUT,
     "Invalid execution scenario.",
+    "Queue and latency replay does not model bid-triggered exits.",
     "Supply 2 to 10000 observations.",
     "Supply 1 to 10000 observations.",
     _IMPORT_BUSY,

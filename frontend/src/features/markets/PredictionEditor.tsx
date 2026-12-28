@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { EventSummary } from "../paper/RunSummary";
 import { PROVIDERS, type Provider } from "./client";
 import { downloadPack, PackRules, type PredictionPack } from "./PredictionPack";
 
@@ -140,14 +141,16 @@ function RiskFields({ busy, original, provider }: { busy: boolean; original?: Pr
   </>;
 }
 
-export function PredictionEditor({ provider, market, setup, original, canArm, busy, setBusy, arm, validate, onReplay }: {
+export function PredictionEditor({ provider, market, setup, original, canArm, blockedBy, busy, setBusy, arm, validate, onReplay }: {
   provider: Provider; market: string; setup: Setup; original?: PredictionPack; canArm: boolean; busy: boolean;
+  blockedBy?: string;
   setBusy: (busy: boolean) => void;
   arm: (id: string, body: Record<string, unknown>) => Promise<void>;
   validate: (pack: PredictionPack) => Promise<string>;
   onReplay?: (pack: PredictionPack) => void;
 }) {
   const id = useId();
+  const [preview, setPreview] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const [checked, setChecked] = useState<Validated | null>(null);
   const pending = useRef(false);
@@ -192,7 +195,11 @@ export function PredictionEditor({ provider, market, setup, original, canArm, bu
       setMessage(error instanceof Error ? error.message : "Unable to confirm the paper strategy.");
     } finally { pending.current = false; setBusy(false); }
   }
-  return <form hidden={setup === "pack"} className="market-arm" onSubmit={submit} onChange={invalidate}>
+  return <form hidden={setup === "pack"} className="market-arm" onSubmit={submit} onChange={event => {
+    invalidate();
+    const form = new FormData(event.currentTarget);
+    setPreview(Object.fromEntries(["capital", "quantity", "minimum_edge", "probability_yes"].map(key => [key, String(form.get(key) ?? "")])));
+  }}>
     {original && <p className="market-note">Editing a copy of {original.id}. Starting a new ID leaves the original run unchanged.</p>}
     <EntryFields key={setup} setup={setup} entry={original?.entry} busy={busy} />
     <fieldset disabled={busy}><legend>Your estimate</legend>
@@ -208,6 +215,11 @@ export function PredictionEditor({ provider, market, setup, original, canArm, bu
       <label>Forecast input version<input name="input_version" required maxLength={64} defaultValue={forecast?.input_version ?? "manual-v1"} /></label>
     </fieldset>
     <RiskFields busy={busy} original={original} provider={provider} />
+    {setup === "manual" && <EventSummary provider={provider} market={market} canArm={canArm}
+      probability={preview.probability_yes} edge={preview.minimum_edge} risk={{
+        per_order_contracts: preview.quantity, per_market_capital: preview.capital,
+        per_run_capital: preview.capital, max_loss: preview.capital,
+      }} />}
     {message && <p role="alert">{message}</p>}
     {checked && <div className="market-result">
       <p role="status">Valid pack · {PROVIDERS[provider]} · {market} · Simulated allocation {checked.capital}</p>
@@ -217,7 +229,7 @@ export function PredictionEditor({ provider, market, setup, original, canArm, bu
       <button type="submit" value="validate" disabled={busy}>Validate pack</button>
       {checked && <button type="button" disabled={busy} onClick={() => downloadPack(checked.pack)}>Download pack</button>}
       {checked && onReplay && <button type="button" disabled={busy} onClick={() => onReplay(checked.pack)}>Use in replay</button>}
-      <button className="market-arm--primary" type="submit" value="arm" disabled={busy || !canArm}>Start paper run</button>
+      <button className="market-arm--primary" type="submit" value="arm" disabled={busy || !canArm} aria-describedby={blockedBy}>Start paper run</button>
     </div>
     {busy ? <p className="market-note" role="status">Waiting for the workstation…</p>
       : !checked && <p className="market-note">Validate to save or replay a version 2 pack without starting a run.</p>}

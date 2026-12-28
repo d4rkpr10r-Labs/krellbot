@@ -347,7 +347,7 @@ def _scenario(report, saved, changes):
         "effective_pack_sha256": report["pack_sha256"],
         "recording_sha256": report["sha256"],
     }
-    kind = "variant" if changes else "exact" if saved else "manual"
+    kind = "variant" if changes else "exact" if saved else "draft" if report.get("pack_id") else "manual"
     scenario = {
         "format": "krellbot.prediction-scenario.v1",
         "kind": kind,
@@ -401,11 +401,17 @@ def _strategy(strategy, identity):
         if check_event(pack):
             raise ValueError("Choose a valid version 2 prediction pack.")
         new_risk = {"sizing", "category_capital", "daily_loss", "stop_loss", "take_profit"}
-        if strategy.get("draft") is True or set(strategy) == {"pack"} and ("entry" in pack or new_risk.intersection(pack["risk"])):
+        if (
+            strategy.get("draft") is True
+            or set(strategy) == {"pack"}
+            and ("entry" in pack or new_risk.intersection(pack["risk"]))
+        ):
             if pack["market"] != market:
                 raise ValueError("The pack must match the recorded provider and market.")
             return {"pack": pack}, _digest(pack), {}
-    if set(strategy) & {"provider", "market_id", "run_id", "pack", "pack_revision"}:
+    if "pack" in strategy:
+        raise ValueError("Choose a valid version 2 prediction pack.")
+    if set(strategy) & {"provider", "market_id", "run_id", "pack_revision"}:
         raise ValueError("Invalid recording or replay strategy.")
     config = {**strategy, **market, "run_id": "offline-replay"}
     return config, _digest(config), {}
@@ -551,6 +557,9 @@ def replay(
     detailed = set(strategy) in ({"pack"}, {"pack", "draft"})
     model = {"fill_model": "prediction-paper-ioc-v1", **fee_identity}
     if execution is not None:
+        risk = config.get("pack", {}).get("risk", {})
+        if "take_profit" in risk or "stop_loss" in risk:
+            raise ValueError("Queue and latency replay does not model bid-triggered exits.")
         model.update(fill_model=queue.MODEL, execution=queue.validate(execution))
     selected = None
     if comparison is not None:
@@ -603,8 +612,13 @@ def replay(
             event["pack_revision"] = decision["pack_revision"]
             if detailed:
                 event.update(quotes=current.quotes(), cash=result["account"]["cash"])
-                event.update({key: decision[key] for key in ("intent", "quantity", "limit_price", "edge_per_contract")
-                              if key in decision})
+                event.update(
+                    {
+                        key: decision[key]
+                        for key in ("intent", "quantity", "limit_price", "edge_per_contract")
+                        if key in decision
+                    }
+                )
             if decision.get("order"):
                 order = decision["order"]
                 event["order"] = {key: order[key] for key in ("intent", "requested", "filled", "fee", "cash_change")}
@@ -637,7 +651,7 @@ def replay(
         "gaps_over_60s": sum(b - a > MAX_AGE_MS for a, b in itertools.pairwise(stamps)),
         "pending_at_end": bool(result.get("signal"))
         and trading_eligibility(current.market, now_ms=current.at_ms).eligible
-        and current.at_ms < result["expires_at_ms"]
+        and (result["signal"]["choice"]["intent"] in ("sell_yes", "sell_no") or current.at_ms < result["expires_at_ms"])
         and current.at_ms - result["signal"]["created_ms"] <= MAX_AGE_MS,
         "events": events,
         "account": result["account"],

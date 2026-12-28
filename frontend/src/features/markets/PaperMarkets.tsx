@@ -3,11 +3,10 @@ import { FillExplanation } from "./FillExplanation";
 import { entryGate, forecastWindow, hasScheduledWork, observationAge, rotation, type EntryGate, type Slot } from "./predictionFreshness";
 import coverage from "../paper/paperCoverage.json";
 import { EventContract, useCapabilities } from "../paper/PaperContract";
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useEntryFreeze } from "../operations/EntryFreeze";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
-import { EventSummary } from "../paper/RunSummary";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { PROVIDERS, type Provider } from "./client";
 import { useSnapshot } from "./useSnapshot";
@@ -105,46 +104,13 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
   // Hiding the form or browsing the import option preserves the current draft.
   const [draft, setDraft] = useState<"empty" | "open" | "hidden">("empty");
   const show = draft === "open";
-  const [preview, setPreview] = useState<Record<string, string>>({});
-  const [setup, setSetup] = useState<Setup | "detailed">("manual");
+  const [setup, setSetup] = useState<Setup>("manual");
   const [editing, setEditing] = useState<{ version: number; pack: PredictionPack }>();
-  const [message, setMessage] = useState("");
-  const detailed = setup !== "pack" && (setup !== "manual" || Boolean(editing) || !canArm && closeTime === undefined);
-  const pending = useRef(false);
   const startRun = (runId: string, body: Record<string, unknown>) => armRun(runId, body, () => {
     setDraft("empty");
-    setPreview({});
     setEditing(undefined);
-    setMessage("");
     onStarted();
   });
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (pending.current || frozen || !canArm) return;
-    const form = new FormData(event.currentTarget);
-    const value = (field: string) => String(form.get(field) ?? "").trim();
-    const observed = new Date(value("observed")).getTime();
-    const expires = new Date(value("expires")).getTime();
-    const now = Date.now();
-    if (!Number.isFinite(observed) || !Number.isFinite(expires) || observed > now || expires <= now || expires - observed > 30 * 86400000) {
-      setMessage("Use an estimate observed by now and expiring in the future, within 30 days of observation.");
-      return;
-    }
-    pending.current = true;
-    setMessage("");
-    setBusy(true);
-    try {
-      await startRun(value("run_id"), {
-        run_id: value("run_id"), provider, market_id: market, capital: value("capital"), quantity: value("quantity"),
-        minimum_edge: value("minimum_edge"), probability_yes: value("probability_yes"), source: value("source"),
-        as_of_ms: observed, expires_at_ms: expires,
-      });
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Unable to start the paper run.");
-    } finally { pending.current = false; setBusy(false); }
-  }
-
   return <section className="market-panel">
     <div className="market-heading">
       <div>
@@ -162,10 +128,9 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
         {show && closeTime !== undefined && <EventContract provider={provider} market={market} closeTime={closeTime} />}
         <EventWaitGuide venue={provider} />
         <label className="market-field">Strategy setup
-          <select value={setup} disabled={busy} onChange={event => setSetup(event.target.value as Setup | "detailed")}>
+          <select value={setup} disabled={busy} onChange={event => setSetup(event.target.value as Setup)}>
             <optgroup label="Starter strategies">
               <option value="manual">Enter a forecast</option>
-              <option value="detailed">Probability edge with limits</option>
               <option value="threshold">Price threshold</option>
               <option value="closing_window">Closing window</option>
               <option value="mean_reversion">Mean reversion</option>
@@ -176,47 +141,16 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
         {setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm} onReplay={onReplay}
           edit={pack => {
             setEditing(current => ({ version: (current?.version ?? 0) + 1, pack }));
-            setSetup(pack.entry?.kind ?? "detailed");
+            setSetup(pack.entry?.kind ?? "manual");
           }}
           blockedBy={frozen ? id + "-frozen" : undefined} arm={async pack => {
           setBusy(true);
           try { await startRun(pack.id, { pack }); }
           finally { setBusy(false); }
         }} />}
-        {!detailed && <form hidden={setup !== "manual"} className="market-arm" onSubmit={submit}
-          onChange={event => {
-            const values = new FormData(event.currentTarget);
-            setPreview(Object.fromEntries(["capital", "quantity", "minimum_edge", "probability_yes"]
-              .map(key => [key, String(values.get(key) ?? "")])));
-          }}>
-          <fieldset disabled={busy}><legend>Your estimate</legend>
-            <p id={id + "-estimate"} className="market-note">Enter 0.65 for a 65% chance of YES. The minimum edge is the extra value you require per contract after estimated fees.</p>
-            <label>YES probability (0 to 1)<input name="probability_yes" aria-describedby={id + "-estimate"} required type="number" min="0" max="1" step="0.000001" inputMode="decimal" /></label>
-            <label>Minimum edge (0 to below 1)<input name="minimum_edge" aria-describedby={id + "-estimate"} required type="number" min="0" max="0.999999" step="0.000001" inputMode="decimal" /></label>
-            <label>Estimate source<input name="source" required maxLength={200} placeholder="e.g. My own forecast" /></label>
-            <p id={id + "-timing"} className="market-note">Use a current estimate that expires within 30 days of observation. Enter both times in your local time zone.</p>
-            <label>Estimate observed (local time)<input name="observed" aria-describedby={id + "-timing"} required type="datetime-local" /></label>
-            <label>Estimate expires (local time)<input name="expires" aria-describedby={id + "-timing"} required type="datetime-local" /></label>
-          </fieldset>
-          <fieldset disabled={busy}><legend>Simulated account and risk limits</legend>
-            <p className="market-note">Use a new run ID for a different forecast. This run can spend only its own paper capital.</p>
-            <label>Run ID<input name="run_id" required maxLength={64} pattern={"[a-z0-9][a-z0-9._\\-]{0,63}"} title="Up to 64 lowercase letters, numbers, dots, hyphens or underscores. Start with a letter or number." placeholder="weather-paper-1" /></label>
-            <label>Paper capital (maximum run loss)<input name="capital" required type="number" inputMode="decimal" min="0.000001" max="1000000" step="0.000001" /></label>
-            <label>Maximum contracts per order<input name="quantity" required type="number" inputMode="decimal" min="0.01" max="1000000" step="0.01" /></label>
-          </fieldset>
-          {setup === "manual" && <EventSummary provider={provider} market={market} canArm={canArm}
-            probability={preview.probability_yes} edge={preview.minimum_edge} risk={{
-              per_order_contracts: preview.quantity, per_market_capital: preview.capital,
-              per_run_capital: preview.capital, max_loss: preview.capital,
-            }} />}
-          {message && <p role="alert">{message}</p>}
-          <button className="market-arm--primary" type="submit" disabled={busy || frozen || !canArm}
-            aria-describedby={frozen ? id + "-frozen" : undefined}>{busy ? "Starting…" : "Start paper run"}</button>
-        </form>}
-        {detailed && <PredictionEditor key={editing?.version ?? 0} provider={provider} market={market}
-          setup={setup === "detailed" ? "manual" : setup}
-          original={editing?.pack} canArm={canArm && !frozen} busy={busy} setBusy={setBusy}
-          arm={startRun} validate={validatePack} onReplay={onReplay} />}
+        <PredictionEditor key={editing?.version ?? 0} provider={provider} market={market} setup={setup}
+          original={editing?.pack} canArm={canArm && !frozen} blockedBy={frozen ? id + "-frozen" : undefined}
+          busy={busy} setBusy={setBusy} arm={startRun} validate={validatePack} onReplay={onReplay} />
         {frozen && <p id={id + "-frozen"} className="market-caution">New entries are frozen. Release the freeze in Operations to start a paper run.</p>}
         {!canArm && <div className="market-controls">
           <p className="market-caution" role="status">Refresh the market to confirm it is open and eligible. Your inputs are kept here.</p>
@@ -307,7 +241,8 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
       {decision.observations !== undefined && run.pack?.entry?.kind === "mean_reversion" &&
         <> · {decision.observations} of {run.pack.entry.lookback} quotes collected</>}
     </p>}
-    {decision?.intent && <p className="market-note">
+    {decision?.intent && (decision.status === "waiting" || (exits && decision.intent.startsWith("sell_"))) &&
+      <p className="market-note">
       {decision.intent.replaceAll("_", " ")} · {decision.quantity} contracts · Limit {decision.limit_price}
       {decision.edge_per_contract && <> · Estimated edge {decision.edge_per_contract} per contract</>}
       {decision.spend_limit && <> · Spending limit {decision.spend_limit}</>}

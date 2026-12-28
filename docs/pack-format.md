@@ -722,7 +722,7 @@ Add these fields inside `risk` as needed.
 
 Omit `sizing` for fixed contracts. With leg probability `q` and estimated cost of one contract including fees `c`, the Kelly budget is available cash times `fraction × (q − c) / (1 − c)` when `q > c`, otherwise zero. All sizes round down to a supported lot and respect the fee-inclusive reserve, quantity and exposure caps. If both exit prices are present, take profit must exceed stop loss.
 
-The strictest shared caps across armed and paused prediction runs apply even to a run with neither field. See [sizing and exits](prediction-markets.md#size-positions-and-limit-losses) for currency and lifecycle details.
+The strictest shared caps across armed and paused prediction runs apply even to a run with neither field. The workstation retains an active cap if that run’s details become unreadable. See [sizing and exits](prediction-markets.md#size-positions-and-limit-losses) for currency and lifecycle details.
 
 Use the same authenticated loopback session and CSRF header as arming. Send `{"pack": <pack>}` to `POST /api/v1/prediction-paper/validate` for offline validation, or `{"recording": <recording>, "strategy": {"pack": <pack>}}` to `POST /api/v1/prediction-replay`. Neither command arms a strategy.
 

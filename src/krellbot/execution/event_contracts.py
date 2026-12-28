@@ -410,6 +410,18 @@ class PredictionPaperLedger:
         def gate():
             return live_gate.entry_decision(home, freeze_generation) if buy else nullcontext(True)
 
+        def exit_clock_refusal(stamp, prior):
+            if stamp < prior:
+                return "exit_clock_regressed"
+            if stamp - min(created_ms, book_observed_ms, market.observed_at_ms) > max_age_ms:
+                return "stale_decision"
+            eligibility = trading_eligibility(market, now_ms=stamp)
+            if not eligibility.eligible:
+                return eligibility.reasons[0]
+            if isinstance(fees, FeeSchedule) and not fees.current(stamp):
+                return "fee_schedule_expired"
+            return None
+
         with gate() as permitted, self.store.transaction() as conn:
             state, others = read(conn)
             previous = state.orders.get(coid)
@@ -481,11 +493,13 @@ class PredictionPaperLedger:
             available = state.cash[owner] - sum((Decimal(o["reservation"]) for o in state.pending(owner)), ZERO)
             if reserve > available:
                 raise ValueError("insufficient_available_cash")
-            reserved_ms = now_ms
+            reserved_ms = entry_clock() if entry_clock else now_ms
+            if not buy and entry_clock:
+                refusal = exit_clock_refusal(reserved_ms, now_ms)
+                if refusal:
+                    raise ValueError(refusal)
             if buy and entry_guard:
                 # Shared limits and this reservation must see the same ledger.
-                if entry_clock:
-                    reserved_ms = entry_clock()
                 refusal = entry_guard(conn, reserve, coid, reserved_ms)
                 if refusal:
                     raise ValueError(refusal)
@@ -554,17 +568,20 @@ class PredictionPaperLedger:
                 if blocked or (cash_change < 0 and state.cash[owner] - other_reserves + cash_change < 0):
                     self._cancel(conn, order)
                     return
-                posted_ms = now_ms
+                posted_ms = entry_clock() if entry_clock else now_ms
+                if not buy and entry_clock:
+                    refusal = exit_clock_refusal(posted_ms, reserved_ms)
+                    if refusal:
+                        self._cancel(conn, {**order, "cancel_reason": refusal, "reason": refusal})
+                        return
                 if buy and entry_guard:
                     # Another worker can change limits before dispatch. The
                     # guard excludes this order's own durable reservation.
-                    if entry_clock:
-                        posted_ms = entry_clock()
                     refusal = entry_guard(conn, reserve, coid, posted_ms)
                     if posted_ms < reserved_ms:
                         refusal = "entry_clock_regressed"
                     if refusal:
-                        self._cancel(conn, {**order, "cancel_reason": refusal})
+                        self._cancel(conn, {**order, "cancel_reason": refusal, "reason": refusal})
                         return
                 for fill in fills:
                     price = fill["native_price"]
@@ -778,6 +795,8 @@ class PredictionPaperLedger:
                 and family not in state.families.get(market_id, ())
             ):
                 self._append(conn, owner, family={"market": market_id, "key": family})
+            if p is not None and p["status"] == "exited":
+                return _public(p)
             if p is None or not (Decimal(p["quantity"]) or Decimal(p["settled_quantity"])):
                 return {"status": "no_position", "market": market_id}
             result = (

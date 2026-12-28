@@ -1,5 +1,7 @@
 """Shared prediction limits, later-book exits and independent paper balances."""
 
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal
 
@@ -174,3 +176,17 @@ def test_waiting_no_intent_cannot_fill_on_a_later_crossed_yes_book(workstation):
     blocked = command(app, headers, "tick", run_id=run["run_id"], request_id="crossed")
     assert blocked["last_decision"]["reason"] == "invalid_book"
     assert not blocked["account"]["orders"] and blocked["account"]["cash"] == "10"
+
+
+@pytest.mark.parametrize("corrupt", ["{", "[" * 2000 + "0" + "]" * 2000])
+def test_corrupt_run_details_cannot_discard_an_armed_daily_limit(tmp_path, venue, corrupt):
+    svc = start(tmp_path, venue, "holding")
+    assert tick(svc, "holding")["account"]["positions"][0]["cost_basis"] == "0.82"
+    start(tmp_path, venue, "limit", daily_loss="0.82")
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db, db:
+        db.execute("UPDATE prediction_runs SET payload=? WHERE id='limit'", (corrupt,))
+    restarted = start(tmp_path, venue, "neighbor")
+    blocked = tick(restarted, "neighbor")
+    assert blocked["last_decision"]["reason"] == "daily_loss_limit"
+    assert blocked["account"]["orders"] == []
+    assert blocked["account"]["cash"] == "10"

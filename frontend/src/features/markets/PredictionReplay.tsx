@@ -72,11 +72,16 @@ export function PredictionReplay({ provider, market_id, saved, replayPack }: {
   const [execution, setExecution] = useState<{ahead:string; latency:string} | null>(null);
   const variant = !!changes && Object.keys(changes).length > 0;
   const panel = useRef<HTMLDetailsElement>(null);
+  const request = useRef<AbortController | null>(null);
   const [usePack, setUsePack] = useState(Boolean(replayPack));
   const [pack, setPack] = useState<PredictionPack | null>(replayPack ?? null);
   const [baseline, setBaseline] = useState<StrategyReport | null>(null);
   useEffect(() => {
     if (!replayPack || saved) return;
+    request.current?.abort();
+    request.current = null;
+    setBusy(false);
+    setError("");
     setUsePack(true);
     setPack(replayPack);
     setResult(null);
@@ -95,7 +100,6 @@ export function PredictionReplay({ provider, market_id, saved, replayPack }: {
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const request = useRef<AbortController | null>(null);
   const range = useRef<HTMLSpanElement>(null);
   const previewButton = useRef<HTMLButtonElement>(null);
   const summary = useRef<HTMLElement>(null);
@@ -122,7 +126,9 @@ export function PredictionReplay({ provider, market_id, saved, replayPack }: {
     setError("");
     try { await work(ctl.signal); }
     catch (e) { if (!ctl.signal.aborted) setError(e instanceof Error ? e.message : "The recording could not be used."); }
-    finally { request.current = null; if (!ctl.signal.aborted) setBusy(false); }
+    finally {
+      if (request.current === ctl) { request.current = null; setBusy(false); }
+    }
   }
   function capture() {
     setRemember(false);
@@ -232,6 +238,9 @@ export function PredictionReplay({ provider, market_id, saved, replayPack }: {
     }
     void act(async signal => {
       setResult(null);
+      const chosenPack = saved?.pack ?? (usePack ? pack : null);
+      if (execution && chosenPack && (chosenPack.risk.take_profit || chosenPack.risk.stop_loss))
+        throw new Error("Queue and latency replay does not model bid-triggered exits.");
       // A checked file replays only with the digest it was checked with, so a file changed since is refused.
       if (preview && expected && expected !== preview.sha256)
         throw new Error("Recording SHA-256 does not match. Check the selected file.");
@@ -256,6 +265,9 @@ export function PredictionReplay({ provider, market_id, saved, replayPack }: {
   }
   const count = recording?.observations.length ?? preview?.observation_count ?? 0;
   const mismatch = usePack && pack ? draftError(pack, recording) : "";
+  const chosenPack = saved?.pack ?? (usePack ? pack : null);
+  const hasExits = Boolean(chosenPack?.risk.take_profit || chosenPack?.risk.stop_loss);
+  useEffect(() => { if (hasExits) setExecution(null); }, [hasExits]);
   const sameBaseline = detailed(result) && baseline?.sha256 === result.sha256 &&
     baseline.events.length === result.events.length &&
     baseline.events.every((event, index) => event.at_ms === result.events[index].at_ms) ? baseline : null;
@@ -343,8 +355,10 @@ export function PredictionReplay({ provider, market_id, saved, replayPack }: {
       </>}
       <fieldset disabled={busy}><legend>Execution assumptions</legend>
         <label className="market-replay-variant"><input type="checkbox" checked={!!execution}
+          disabled={hasExits}
           onChange={e => setExecution(e.target.checked ? {ahead:"0", latency:"0"} : null)} /> Simulate queue and latency</label>
-        {execution && <>
+        {hasExits && <p className="market-note">Queue and latency replay does not model bid-triggered exits.</p>}
+        {execution && !hasExits && <>
           <p className="market-note">Competing orders take the selected number of contracts from the best
             prices. A delayed order can take only depth shown by both the first later book and the book it
             arrives at. An order the default replay fills can still be refused. A decision never gets more

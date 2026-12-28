@@ -24,13 +24,54 @@ class EntryBudget:
         return self.reason if self.remaining is not None and debit > self.remaining else None
 
 
+def _limits_exist(db: sqlite3.Connection) -> bool:
+    return (
+        db.execute("SELECT 1 FROM sqlite_master WHERE name='prediction_entry_limits' AND type='table'").fetchone()
+        is not None
+    )
+
+
+def persist_entry_limits(db: sqlite3.Connection, run: dict) -> None:
+    """Keep active caps even if the separately presented run later cannot be read."""
+    risk = run["pack"]["risk"]
+    daily, category = risk.get("daily_loss"), risk.get("category_capital")
+    if daily is None and category is None:
+        return
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS prediction_entry_limits (
+            run_id TEXT PRIMARY KEY, daily_loss TEXT, category_capital TEXT
+        )
+    """)
+    if run["state"] == "stopped":
+        db.execute("DELETE FROM prediction_entry_limits WHERE run_id=?", (run["run_id"],))
+    else:
+        db.execute("INSERT OR REPLACE INTO prediction_entry_limits VALUES (?,?,?)", (run["run_id"], daily, category))
+
+
+def entry_limits(db: sqlite3.Connection) -> tuple[Decimal | None, Decimal | None]:
+    if not _limits_exist(db):
+        return None, None
+    rows = list(db.execute("SELECT daily_loss, category_capital FROM prediction_entry_limits"))
+    daily = min((Decimal(amount) for amount, _ in rows if amount is not None), default=None)
+    category = min((Decimal(amount) for _, amount in rows if amount is not None), default=None)
+    return daily, category
+
+
 def _category(value):
-    return " ".join((value or "").casefold().split())
+    if not isinstance(value, str) or len(value) > 128 or not value.isprintable():
+        return ""
+    return " ".join(value.casefold().split())
 
 
 @exact
 def entry_budget(
-    db: sqlite3.Connection, runs: list[dict], category: str | None, now_ms: int, *, exclude_order: str | None = None
+    db: sqlite3.Connection,
+    runs: list[dict],
+    category: str | None,
+    now_ms: int,
+    limits: tuple[Decimal | None, Decimal | None],
+    *,
+    exclude_order: str | None = None,
 ) -> EntryBudget:
     """Use the tightest active caps, including when a different pack opens risk.
 
@@ -39,11 +80,7 @@ def entry_budget(
     can leave a run without a final tick receipt. A caller reserving or filling
     an order must use its existing write transaction.
     """
-    active = [run["pack"]["risk"] for run in runs if run["state"] in ("armed", "paused")]
-    daily = min((Decimal(r["daily_loss"]) for r in active if "daily_loss" in r), default=None)
-    category_cap = min((Decimal(r["category_capital"]) for r in active if "category_capital" in r), default=None)
-    if daily is None and category_cap is None:
-        return EntryBudget()
+    daily, category_cap = limits
 
     categories = {strategy_owner(r["run_id"]): _category(r.get("category")) for r in runs}
     target = _category(category)
@@ -77,16 +114,16 @@ def entry_budget(
         for o in orders.values()
         if o["status"] == "reserved" and o["coid"] != exclude_order
     )
-    limits = []
+    remaining_caps = []
     if daily is not None:
         # Every outstanding contract may settle at zero before midnight.
-        limits.append((daily - losses - sum((amt for _, amt in exposure), _ZERO), "daily_loss_limit"))
+        remaining_caps.append((daily - losses - sum((amt for _, amt in exposure), _ZERO), "daily_loss_limit"))
     if category_cap is not None:
         # Unknown categories count against every category, including on old runs.
         used = sum(
             (amt for owner, amt in exposure if not target or not categories.get(owner) or categories[owner] == target),
             _ZERO,
         )
-        limits.append((category_cap - used, "category_capital_limit"))
-    remaining, reason = min(limits)
+        remaining_caps.append((category_cap - used, "category_capital_limit"))
+    remaining, reason = min(remaining_caps)
     return EntryBudget(max(_ZERO, remaining), reason)

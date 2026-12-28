@@ -131,7 +131,7 @@ export function ReplayReport({ result, baseline, pin }: {
       <h3>{result.label}</h3>
       <button type="button" onClick={pin}>{baseline ? "Replace baseline" : "Pin as baseline"}</button>
     </div>
-    <p className="market-note">{result.observation_count} observations · {result.gaps_over_60s} gaps over 60 seconds. Each replay starts alone with simulated cash. Fills use up to 20 recorded levels per side. Queue position and depth between observations are unknown.</p>
+    <p className="market-note">{result.observation_count} observations · {result.gaps_over_60s} gaps over 60 seconds. Each replay starts alone with simulated cash. Fills use up to 50 recorded levels per side. Queue position and depth between observations are unknown.</p>
     {baseline && prior ? <div className="market-table">
       <table className="replay-comparison">
         <caption>Same recording · independent balances</caption>
