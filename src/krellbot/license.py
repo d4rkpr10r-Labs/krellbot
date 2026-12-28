@@ -321,7 +321,7 @@ def refresh(
         status = verified["status"]
         period_end = int(verified["period_end"])
         grace_until = int(verified["grace_until"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         raise ValueError(_REJECT_MSG) from None
 
     write_cache(home, status=status, period_end=period_end, grace_until=grace_until)
