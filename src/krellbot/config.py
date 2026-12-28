@@ -323,13 +323,35 @@ def _read_float(token: str) -> float | _OverflowingNumber:
 
 
 def _encode_with_overflow(value: object) -> str:
-    if isinstance(value, _OverflowingNumber):
-        return value.token
-    if isinstance(value, dict):
-        return "{" + ", ".join(f"{json.dumps(key)}: {_encode_with_overflow(value[key])}" for key in sorted(value)) + "}"
-    if isinstance(value, list):
-        return "[" + ", ".join(map(_encode_with_overflow, value)) + "]"
-    return json.dumps(value)
+    """Encode raw numeric tokens while walking parsed containers without recursion."""
+    pieces: list[str] = []
+    # Wrapped values still need encoding. Unwrapped strings are JSON syntax.
+    pending: list[str | tuple[object]] = [(value,)]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            pieces.append(item)
+            continue
+        (node,) = item
+        if isinstance(node, _OverflowingNumber):
+            pieces.append(node.token)
+        elif isinstance(node, dict):
+            pieces.append("{")
+            pending.append("}")
+            for key in sorted(node, reverse=True):
+                pending.extend(((node[key],), ": ", json.dumps(key), ", "))
+            if node:
+                pending.pop()
+        elif isinstance(node, list):
+            pieces.append("[")
+            pending.append("]")
+            for child in reversed(node):
+                pending.extend(((child,), ", "))
+            if node:
+                pending.pop()
+        else:
+            pieces.append(json.dumps(node))
+    return "".join(pieces)
 
 
 def encode_config_value(value: object) -> str:
@@ -375,8 +397,9 @@ def _read_record(entry: dict) -> ArmedPack:
         mode=str(entry.get("mode", "paper")),
         starting_cash=(_finite_number(entry["starting_cash"]) if entry.get("starting_cash") is not None else None),
         requires_license=bool(entry.get("requires_license", False)),
-        armed_at_ts=int(entry.get("armed_at_ts", 0)),
+        # A bad legacy timestamp must not hide a corrupt quantity from the restore fence.
         owned_qty=_finite_number(entry.get("owned_qty", "0")),
+        armed_at_ts=int(entry.get("armed_at_ts", 0)),
         pending_version=(str(entry["pending_version"]) if entry.get("pending_version") is not None else None),
         entries_paused=bool(entry.get("entries_paused", False)) or (entry.get("mode", "paper") == "paper" and corrupt),
         hold_generation=0 if corrupt else generation,
@@ -384,6 +407,28 @@ def _read_record(entry: dict) -> ArmedPack:
         daily_loss_limit_pct=_stored_loss_limit(entry),
         arm_id=_stored_arm_id(entry),
     )
+
+
+def _copy_config_json(value):
+    """Copy snapshot objects to the parser's depth without consuming Python call frames."""
+    if not isinstance(value, (dict, list)):
+        return value
+    snapshot = value.copy()
+    pending = [snapshot]
+    copies = {id(value): snapshot}
+    while pending:
+        container = pending.pop()
+        children = container.items() if isinstance(container, dict) else enumerate(container)
+        for key, child in children:
+            if not isinstance(child, (dict, list)):
+                continue
+            clone = copies.get(id(child))
+            if clone is None:
+                clone = child.copy()
+                copies[id(child)] = clone
+                pending.append(clone)
+            container[key] = clone
+    return snapshot
 
 
 def _decode_config(raw: dict) -> Config:
@@ -405,14 +450,14 @@ def _decode_config(raw: dict) -> Config:
             except (KeyError, ValueError, TypeError):
                 unread.append(entry)
                 continue
-            record.stored = StoredRecord(raw=copy.deepcopy(entry), read_as=_serialize_fields(record))
+            record.stored = StoredRecord(raw=_copy_config_json(entry), read_as=_serialize_fields(record))
             armed.append(record)
     return Config(
         armed=armed,
         live_first_armed=bool(raw.get("live_first_armed", False)),
         unread=unread,
         unread_numbers=unread_numbers,
-        loaded=LoadedFile(raw=copy.deepcopy(raw), keys=frozenset(_record_key(a) for a in armed)),
+        loaded=LoadedFile(raw=_copy_config_json(raw), keys=frozenset(_record_key(a) for a in armed)),
     )
 
 
@@ -463,7 +508,7 @@ def save_config(home: Path, config: Config) -> None:
         numbered = _number_new_arms(home, config, current)
         try:
             payload = _unread_keys(config.loaded.raw if config.loaded is not None else {})
-            payload["armed"] = [_serialize_armed(a) for a in config.armed] + copy.deepcopy(config.unread)
+            payload["armed"] = [_serialize_armed(a) for a in config.armed] + _copy_config_json(config.unread)
             payload["live_first_armed"] = config.live_first_armed
             exact = True
             keys = [_record_key(a) for a in config.armed]
@@ -733,7 +778,7 @@ def _last_arm_id(home: Path, current: dict | None) -> int:
 
 def _unread_keys(raw: dict) -> dict:
     """The top-level keys of a stored config that this build does not read."""
-    return {k: copy.deepcopy(v) for k, v in raw.items() if k not in _FILE_FIELDS}
+    return {k: _copy_config_json(v) for k, v in raw.items() if k not in _FILE_FIELDS}
 
 
 def _now_loaded(config: Config, payload: dict, *, exact: bool) -> None:
@@ -748,10 +793,10 @@ def _now_loaded(config: Config, payload: dict, *, exact: bool) -> None:
     for record in config.armed:
         entry = written.get(_record_key(record))
         if entry is not None:
-            record.stored = StoredRecord(raw=copy.deepcopy(entry), read_as=_serialize_fields(record))
+            record.stored = StoredRecord(raw=_copy_config_json(entry), read_as=_serialize_fields(record))
     config.live_first_armed = bool(payload["live_first_armed"])
     config.loaded = LoadedFile(
-        raw=copy.deepcopy(payload),
+        raw=_copy_config_json(payload),
         keys=frozenset(_record_key(a) for a in config.armed if _record_key(a) in written),
         exact=exact,
     )
@@ -878,13 +923,13 @@ def _apply_to(current: dict, config: Config) -> dict:
     for entry in theirs if isinstance(theirs, list) else []:
         key = _entry_key(entry)
         if key is None or key in seen or not _readable_entry(entry):
-            merged.append(copy.deepcopy(entry))
+            merged.append(_copy_config_json(entry))
             continue
         seen.add(key)
         record = mine.get(key)
         if record is None:
             if key not in loaded.keys:
-                merged.append(copy.deepcopy(entry))  # another writer's, or one this build cannot read
+                merged.append(_copy_config_json(entry))  # another writer's, or one this build cannot read
             elif _run(entry) != _run(was.get(key)):
                 raise ConfigConflict(*key, "was armed again meanwhile")
             continue  # else this save removed it
@@ -896,7 +941,7 @@ def _apply_to(current: dict, config: Config) -> dict:
         if _run(entry) != _run(record.stored.raw):
             if _serialize_fields(record) != record.stored.read_as:
                 raise ConfigConflict(*key, "was armed again meanwhile")
-            merged.append(copy.deepcopy(entry))  # unchanged here: the other writer's run stays
+            merged.append(_copy_config_json(entry))  # unchanged here: the other writer's run stays
             continue
         merged.append(_changed_fields_onto(record, entry))
     for key, record in mine.items():
@@ -914,7 +959,7 @@ def _apply_to(current: dict, config: Config) -> dict:
 def _changed_fields_onto(record: ArmedPack, entry: dict) -> dict:
     """``entry`` with the fields this build changed in ``record`` since it loaded it."""
     assert record.stored is not None
-    out = copy.deepcopy(entry)
+    out = _copy_config_json(entry)
     now = _serialize_fields(record)
     for name in _RECORD_FIELDS:
         value = now.get(name, _MISSING)
@@ -933,10 +978,10 @@ def _serialize_armed(a: ArmedPack) -> dict:
         return out
     if out == a.stored.read_as:
         # Unchanged here: written back as stored, with what this build reads differently.
-        return copy.deepcopy(a.stored.raw)
+        return _copy_config_json(a.stored.raw)
     for key, value in a.stored.raw.items():
         if key not in _RECORD_FIELDS:
-            out[key] = copy.deepcopy(value)
+            out[key] = _copy_config_json(value)
     return out
 
 

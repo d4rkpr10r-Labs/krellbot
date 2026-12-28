@@ -270,6 +270,12 @@ Run, Operations, and paper fills export still show readable records.
 unreadable line. Krellbot holds new buys while the journal cannot establish
 what each run owns. Protective stops already resting at the venue stay in place.
 
+### If a saved run cannot be read
+
+**More → Operations → Alerts** shows **Run record unreadable** with the
+saved run name when Krellbot can recover it. Other readable runs keep
+checking. A stop already resting at the venue stays in place.
+
 ### Report a bug
 
 1. Open **Settings → This computer** and find **Diagnostic report**. Press

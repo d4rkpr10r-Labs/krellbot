@@ -50,8 +50,8 @@ export function summarizeAlertCode(
       isUnknown: true,
     };
   }
-  if (kind === "pack_file_skipped") {
-    // Here the code is a relative filename, not a machine status token.
+  if (kind === "pack_file_skipped" || kind === "run_record_unreadable") {
+    // These messages contain identifiers a person needs to find exactly.
     return { label: code, code, isKnown: true, isUnknown: false };
   }
   const known = KNOWN_ALERT_CODE_LABELS[code];

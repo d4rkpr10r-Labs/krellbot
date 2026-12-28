@@ -608,6 +608,34 @@ describe("OperationsView alerts", () => {
       expect(client.ackAlert).toHaveBeenCalledWith("abc123");
     });
   });
+  it("keeps the unread run's exact identifier and the resting-stop warning", async () => {
+    const code = "Run mean_rev_v2 cannot be read. Any stop already resting at the venue stays in place.";
+    const client = makeClient({
+      getOperations: vi.fn().mockResolvedValue(
+        view({
+          alerts: [
+            {
+              id: "unread-run",
+              kind: "run_record_unreadable",
+              severity: "warning",
+              code,
+              venue: "kraken",
+              pair: "SUIUSD",
+              count: 1,
+              first_ts: 0,
+              last_ts: 0,
+              acknowledged: false,
+            },
+          ],
+        }),
+      ),
+    });
+    render(<OperationsView client={client} />);
+    const row = await screen.findByTestId("ops-alert-unread-run");
+    expect(row.textContent).toContain(code);
+    expect(row.textContent).toContain("kraken SUIUSD");
+  });
+
   it("renders title-cased alert kind labels for known and unknown kinds", async () => {
     const client = makeClient({
       getOperations: vi.fn().mockResolvedValue(
