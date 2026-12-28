@@ -91,8 +91,13 @@ def _amount(value, *, signed=False) -> bool:
 
 def _check_pool(pool, revision_id, kind):
     """Fields paper risk reads, with the types it reads them as. A market is held once, so counted once."""
+    fields = _POOL
+    if kind == "margin" and "collateral_before_mark" in pool:
+        if not _amount(pool["collateral_before_mark"], signed=True):
+            raise ValueError("invalid unmarked collateral")
+        fields = _POOL | {"collateral_before_mark"}
     if (
-        set(pool) != _POOL
+        set(pool) != fields
         or pool["pool_id"] != f"forward:{kind}:{revision_id}"
         or pool["status"] != "recorded"
         or not all(isinstance(pool[key], str) for key in ("venue", "currency"))
@@ -440,7 +445,7 @@ def _pool(revision_id, pack, tape, result) -> dict:
             if kind == "margin":
                 position["collateral"] = result["collateral"]
             positions.append(position)
-        return {
+        pool = {
             "pool_id": f"forward:{kind}:{revision_id}",
             "venue": tape["venue"],
             "currency": currency,
@@ -452,6 +457,15 @@ def _pool(revision_id, pack, tape, result) -> dict:
             "status": "recorded",
             "positions": positions,
         }
+
+        if kind == "margin" and positions:
+            entry = result["fills"][-1]
+            collateral = cost + sum(
+                (Decimal(row["collateral_change"]) for row in result["carry"] if row["bar"] > entry["bar"]),
+                Decimal(0),
+            )
+            pool["collateral_before_mark"] = _text(collateral)
+        return pool
 
 
 def _encode(revision_id, body, pool, kind=None):
@@ -674,7 +688,10 @@ def _priced(revision_id, pack, tape, result):
 def read(home, revision_id):
     head, body = _load(home, revision_id)
     result = _same(body)
-    if _priced(revision_id, body["pack"], body["tape"], result) != head["pool"]:
+    priced = _priced(revision_id, body["pack"], body["tape"], result)
+    if "collateral_before_mark" not in head["pool"]:
+        priced.pop("collateral_before_mark", None)  # Older receipts committed all the other fields.
+    if priced != head["pool"]:
         raise Refusal("forward_replay_changed")
     return _view(head, body, result)
 

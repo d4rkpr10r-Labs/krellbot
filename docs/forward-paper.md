@@ -243,6 +243,21 @@ start a new, flat account. A maker account's file is `<account_id>.json` instead
 `account_id` its answers carry, with any `<account_id>.<random>.tmp` file beside it. This loses
 its books, fills, holding and receipt, and its pair can then start a new, flat account.
 
+## Read a forward account in the paper risk dashboard
+
+Grid cash includes the money planned for outstanding bids. **Planned for bids**
+includes fees and excludes sells. **Available** leaves those funds out. For
+example, with 360 in cash and 40 planned for a bid, 320 is available.
+Requesting a close cancels the bid and restores available cash to 360.
+Open cost is the remaining holdings' purchase cost before fees. The result
+after fees includes charges exactly once.
+
+A margin account separates the original **Margin posted**, **Collateral after
+carrying charges** and **Collateral at last mark**. The middle value can be
+negative even when the marked position still covers maintenance. Older account
+receipts do not have that field. **Unknown** stays until the next accepted step
+writes the new balance. The marked value continues to follow price freshness.
+
 ## Enter the next close with fields
 
 Use **Read account** after returning to the saved revision, then choose **Enter observed fields**.
