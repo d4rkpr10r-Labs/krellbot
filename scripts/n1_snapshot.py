@@ -61,7 +61,7 @@ def _decisions(rows, paths):
                 yield f"[{match[1]}]({REPO}/blob/{sha}/{path}) · #{row['number']}"
 
 
-def compose(rows, main, date, notes, compare, on_main, present, paths):
+def compose(rows, main, date, notes, compare, on_main, present, paths, *, changed=None):
     """Holding all output in memory lets checks finish before any file changes."""
     waves = n1_waves.render(
         n1_waves.backlog(),
@@ -71,6 +71,7 @@ def compose(rows, main, date, notes, compare, on_main, present, paths):
         date,
         on_main,
         present,
+        changed if changed is not None else lambda _sha, _path: False,
     )
     items = {}
     for wave in waves.values():
@@ -101,7 +102,13 @@ def compose(rows, main, date, notes, compare, on_main, present, paths):
         lines.append(line)
 
     status = n1_status.render(
-        rows, date, notes["blocker"], notes["benchmark"], waiting=notes["waiting"], decisions=_decisions(rows, paths)
+        rows,
+        date,
+        notes["blocker"],
+        notes["benchmark"],
+        waiting=notes["waiting"],
+        decisions=_decisions(rows, paths),
+        deferred=notes.get("deferred", ""),
     )
     summary = Counter(items.values())
     counts = Counter(("draft" if p["isDraft"] else "review") if p["state"] == "OPEN" else p["state"] for p in rows)
@@ -139,6 +146,7 @@ def main():
     args = parser.parse_args()
     inventory = json.loads(args.snapshot.read_text(encoding="utf-8"))
     notes = json.loads(args.notes.read_text(encoding="utf-8"))
+    notes.setdefault("deferred", (N1 / "DEFERRED.md").read_text(encoding="utf-8"))
     tip = revision(n1_release.git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}").decode().strip())
 
     def on_main(sha):
@@ -162,10 +170,11 @@ def main():
         tip,
         args.date,
         notes,
-        lambda prs, main: n1_release.report(prs, main, read),
+        lambda prs, main: n1_release.current_report(prs, main, read),
         on_main,
         present,
         decisions,
+        changed=n1_waves.changed,
     )
     body = issue_body(files["STATUS.md"], args.ref)
     for name, text in files.items():
