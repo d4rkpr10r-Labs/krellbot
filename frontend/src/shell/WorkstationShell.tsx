@@ -2054,6 +2054,12 @@ export function WorkstationShell({
             <OperationsView
               client={operations}
               paperClient={paper}
+              onOpenManual={tool => {
+                if (tool === "maker") {
+                  openRunAdvanced();
+                  setActive("workstation");
+                } else setActive("strategies");
+              }}
               onOpenRun={() => setActive("workstation")}
               onOpenDeploy={() => setActive("deployments")}
             />

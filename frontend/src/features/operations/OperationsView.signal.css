@@ -893,3 +893,13 @@
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
   font-size: var(--font-size-xs);
 }
+
+.ops-manual-runs > div {
+  border-top: 1px solid var(--line);
+  padding-block: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.ops-manual-runs button {
+  min-height: 44px;
+  margin-top: var(--space-2);
+}
