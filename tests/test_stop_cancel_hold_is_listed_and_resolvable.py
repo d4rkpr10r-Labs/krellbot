@@ -1219,7 +1219,7 @@ def test_the_restore_fence_refuses_a_check_as_it_refuses_a_close(live_env, venue
 
 
 GATE_REFUSALS = {
-    "live_not_turned_on": (lambda home, mp: mp.delenv("KRELLBOT_ENABLE_LIVE"), live_gate.CODE_LIVE_DISABLED),
+    "live_disabled_by_env": (lambda home, mp: mp.setenv("KRELLBOT_ENABLE_LIVE", "0"), live_gate.CODE_LIVE_DISABLED),
     "no_live_grant": (lambda home, mp: live_gate.auth_path(home).unlink(), live_gate.CODE_LIVE_NOT_AUTHORIZED),
 }
 

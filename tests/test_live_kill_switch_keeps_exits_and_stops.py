@@ -500,9 +500,9 @@ def test_kill_switch_still_refuses_arms_and_promotion(home, monkeypatch, capsys)
 
 
 @pytest.mark.parametrize("missing", ["env", "grant"])
-def test_killed_live_tick_still_needs_env_and_grant(home, monkeypatch, capsys, missing):
+def test_killed_live_tick_still_respects_env_refusal_and_grant(home, monkeypatch, capsys, missing):
     if missing == "env":
-        monkeypatch.delenv("KRELLBOT_ENABLE_LIVE", raising=False)
+        monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "0")
         write_grant(home, venue=VENUE, pair=PAIR)
     else:
         monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")

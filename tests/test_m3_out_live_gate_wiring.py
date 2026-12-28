@@ -14,7 +14,7 @@ Coverage map (RED → GREEN):
   test_live_tick_with_grant_passes_gate_and_places_one_entry
   test_cmd_tick_live_no_grant_refuses_without_transport_calls
   test_cmd_tick_offline_live_no_grant_refuses_without_transport_calls
-  test_arm_pack_live_env_unset_does_not_call_key_check
+  test_arm_pack_live_env_zero_does_not_call_key_check
   test_arm_pack_live_env_one_no_grant_does_not_call_key_check
   test_cmd_arm_live_no_grant_does_not_call_probe
   test_paper_tick_with_kill_engaged_suppresses_new_entries
@@ -404,18 +404,19 @@ def test_cmd_tick_offline_live_no_grant_refuses_without_transport_calls(home, mo
 # ---------------------------------------------------------------------------
 
 
-def test_arm_pack_live_env_unset_does_not_call_key_check(home, monkeypatch):
-    """run.arm_pack with live mode + no env: returns 1, key_check never called,
+def test_arm_pack_live_env_zero_does_not_call_key_check(home, monkeypatch):
+    """run.arm_pack with live mode + env=0: returns 1, key_check never called,
     config bytes unchanged.
     """
     from krellbot.run import arm_pack
 
-    monkeypatch.delenv("KRELLBOT_ENABLE_LIVE", raising=False)
-    pack_path = _write_pack(home, pack_id="m3-arm-env-unset")
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "0")
+    write_grant(home, venue="kraken", pair="SUIUSD")
+    pack_path = _write_pack(home, pack_id="m3-arm-env-zero")
     config_path = home / "config.json"
 
     def key_check(_venue: str):
-        raise AssertionError("key_check must not run when env is unset")
+        raise AssertionError("key_check must not run when env is 0")
 
     rc = arm_pack(
         pack_path,

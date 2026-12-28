@@ -151,11 +151,14 @@ def _asset_pairs_for(pair: str) -> dict:
 # ---- tests ----------------------------------------------------------------
 
 
-def test_live_arm_with_env_unset_exits_1_and_posts_nothing(home, fresh_keyring, monkeypatch):
-    """Live arm, KRELLBOT_ENABLE_LIVE unset: cmd_tick exits 1, no order POST."""
+def test_live_arm_with_env_zero_exits_1_and_posts_nothing(home, fresh_keyring, monkeypatch):
+    """Live arm, KRELLBOT_ENABLE_LIVE=0: cmd_tick exits 1, no order POST."""
+    from fakes.live_grant import write_grant
+
     from krellbot.cli import cmd_tick
 
-    monkeypatch.delenv("KRELLBOT_ENABLE_LIVE", raising=False)
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "0")
+    write_grant(home, venue="kraken", pair="SUIUSD")
     pack_path = _write_pack(home)
     _arm(home, pack_path, mode="live")
     _store_kraken_key(fresh_keyring)

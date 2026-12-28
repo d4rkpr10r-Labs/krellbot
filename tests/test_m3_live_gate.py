@@ -80,7 +80,7 @@ def test_missing_auth_file_returns_live_not_authorized(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "env",
     [
-        pytest.param({}, id="env_empty"),
+        pytest.param({"KRELLBOT_ENABLE_LIVE": ""}, id="env_empty_string"),
         pytest.param({"KRELLBOT_ENABLE_LIVE": "0"}, id="env_zero"),
         pytest.param({"KRELLBOT_ENABLE_LIVE": "true"}, id="env_true_string"),
         pytest.param({"KRELLBOT_ENABLE_LIVE": " 1"}, id="env_padded_space"),
@@ -348,14 +348,14 @@ def test_check_promotion_owner_deferred_when_fully_authorized(tmp_path: Path) ->
     assert result.ok is False
 
 
-def test_check_promotion_live_disabled_when_env_not_one(tmp_path: Path) -> None:
+def test_check_promotion_live_disabled_when_env_is_zero(tmp_path: Path) -> None:
     _write_valid_auth(tmp_path)
     result = live_gate.check_promotion(
         tmp_path,
         venue=GRANTED_VENUE,
         pair=GRANTED_PAIR,
         revision_id="rev-abc",
-        env={},
+        env={"KRELLBOT_ENABLE_LIVE": "0"},
         now=NOW,
     )
     assert result.code == live_gate.CODE_LIVE_DISABLED
@@ -394,8 +394,8 @@ def test_check_promotion_requires_nonempty_revision_id(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_live_status_shape_with_no_files(tmp_path: Path) -> None:
-    result = live_gate.live_status(tmp_path, env={}, now=NOW)
+def test_live_status_shape_with_no_files_and_denied_environment(tmp_path: Path) -> None:
+    result = live_gate.live_status(tmp_path, env={"KRELLBOT_ENABLE_LIVE": "0"}, now=NOW)
     assert result == {
         "schema_version": "1",
         "live_enabled": False,

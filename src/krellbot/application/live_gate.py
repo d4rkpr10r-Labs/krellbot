@@ -8,7 +8,8 @@ owner-approved code/release change is the only way to re-enable live.
 
 When live is re-enabled, order paths require THREE things, all of them true:
 
-1. ``KRELLBOT_ENABLE_LIVE`` is exactly the string ``"1"``.
+1. ``KRELLBOT_ENABLE_LIVE`` does not refuse the action. Unset and legacy ``"1"``
+   impose no restriction. ``"0"`` and invalid values refuse.
 2. The operator-written authorization record under
    ``<home>/live-authorization.json`` names the exact ``(venue, pair)`` and
    has not yet expired.
@@ -1252,6 +1253,11 @@ def _read_only_refusal(home: Path, *, venue: str | None = None) -> LiveGateResul
     return _refusal(CODE_LIVE_READ_ONLY, guard.message(venue))
 
 
+def _environment_refuses_live(env: Mapping[str, str] | None) -> bool:
+    """The environment switch can refuse live actions, without granting them."""
+    return _resolve_env(env, "KRELLBOT_ENABLE_LIVE") not in (None, "1")
+
+
 def _check_operator_authorization(
     home: Path,
     *,
@@ -1261,8 +1267,8 @@ def _check_operator_authorization(
     now: int | None,
 ) -> LiveGateResult:
     """``KRELLBOT_ENABLE_LIVE`` and an operator grant for the exact venue/pair."""
-    if _resolve_env(env, "KRELLBOT_ENABLE_LIVE") != "1":
-        return _refusal(CODE_LIVE_DISABLED, "KRELLBOT_ENABLE_LIVE is not '1'; live send refused")
+    if _environment_refuses_live(env):
+        return _refusal(CODE_LIVE_DISABLED, "KRELLBOT_ENABLE_LIVE disables live sends")
     grants = read_authorization(home, now=_resolve_now(now))
     if (venue, pair) not in grants:
         return _refusal(
@@ -1401,7 +1407,7 @@ def check_web_live_arm(
     """Authorize (or refuse) a web ``live.arm`` command.
 
     Same fence as :func:`check_live_send`: paper-only release, kill switch,
-    ``KRELLBOT_ENABLE_LIVE == "1"``, and an active operator grant for the
+    the deny-only environment switch, and an active operator grant for the
     exact ``(venue, pair)``. When this returns ``ok``, the workstation path
     must not re-prompt ``Type LIVE to arm:`` on stdin —
     :func:`grant_authorization` already required typed ``LIVE``.
@@ -1456,7 +1462,7 @@ def live_status(
     extra: dict[str, object] = {"downgrade_guard": guard.to_dict()} if guard.blocked else {}
     return {
         "schema_version": SCHEMA_VERSION,
-        "live_enabled": (not paper_only) and _resolve_env(env, "KRELLBOT_ENABLE_LIVE") == "1",
+        "live_enabled": not paper_only and not _environment_refuses_live(env),
         "release_policy": "paper_only" if paper_only else "live_allowed",
         "release_policy_code": CODE_PAPER_ONLY_RELEASE if paper_only else CODE_OK,
         "authorized": [{"venue": v, "pair": p} for v, p in grants],

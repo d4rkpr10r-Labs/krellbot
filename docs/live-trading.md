@@ -124,9 +124,10 @@ revision ID, type `LIVE`, and press **Arm live**. Arming refuses unless:
 - the strategy has a stop and a max account percent;
 - the stored key passes its permission check.
 
-The engine also sends live orders only when its environment sets
-`KRELLBOT_ENABLE_LIVE=1`. Krellbot's installer and its hourly service do
-not set it.
+The optional `KRELLBOT_ENABLE_LIVE` setting can turn live sends off.
+Set it to `0` to refuse all live sends. Unset and the legacy value `1`
+leave the other checks in force. Any other value refuses. The Docker
+build and Compose recipes keep this setting at `0`.
 
 ## 6. Stop new buys, or get out
 
@@ -147,8 +148,8 @@ stricter than the kill switch:
   outcome it does not know. A stop already resting at the exchange stays
   there and can still fill, but Krellbot is not managing the position.
 - Only **Release kill switch** lifts the fence. Releasing it is not a live
-  grant: the run still needs `KRELLBOT_ENABLE_LIVE=1` and an unexpired grant
-  for that exchange and pair, or every order stays refused.
+  grant: the run still needs an unexpired grant for that exchange and pair.
+  The deny-only environment setting still applies.
 - After the release, the run's exits and stops wait until the exchange
   agrees with the restored records, and its new buys stay paused until you
   confirm the account and the records in More → Operations → **Restored
