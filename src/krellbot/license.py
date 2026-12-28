@@ -410,19 +410,11 @@ def verify_catalogue(payload: bytes, sig: str, *, release: bool = False) -> dict
 
 
 def read_catalogue_cache(home: Path) -> dict | None:
-    """Return the cached verified catalogue, or None if absent/unreadable."""
-    path = catalogue_cache_path(home)
-    if not path.exists():
-        return None
+    """Return cached catalogue metadata, or None if absent or unreadable."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    try:
+        data = json.loads(catalogue_cache_path(home).read_text(encoding="utf-8"))
         return _normalize_catalogue(data)
-    except ValueError:
+    except (OSError, ValueError, TypeError, RecursionError):
         return None
 
 
