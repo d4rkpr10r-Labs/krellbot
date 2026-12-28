@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from krellbot import notifications
 from krellbot.application import alerts, paper
 from krellbot.service import supervise
 from tests.test_community_pack_paper_arm import _auth, _bootstrap, _get
@@ -93,7 +94,7 @@ def test_journal_alert_ack_follows_the_damaged_line_and_clears_after_repair(home
     path.write_bytes(DAMAGED)
 
     def warnings() -> list[alerts.Alert]:
-        return [alert for alert in alerts.collect(home, now=NOW, include_unread_journal=True) if alert.kind == KIND]
+        return [alert for alert in alerts.collect(home, now=NOW) if alert.kind == KIND]
 
     [first] = warnings()
     alerts.acknowledge(home, first.id, now=NOW)
@@ -110,3 +111,18 @@ def test_journal_alert_ack_follows_the_damaged_line_and_clears_after_repair(home
 
     path.write_bytes(_deployment("later", NOW))
     assert warnings() == []
+
+
+def test_the_journal_diagnostic_does_not_duplicate_desktop_notifications(home: Path) -> None:
+    path = home / "journal" / "incident.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(DAMAGED)
+    notifications.update_settings(home, {"desktop_enabled": True})
+    desktop = notifications.FakeNotifier()
+    operations_alerts = alerts.collect(home, now=NOW)
+    assert [alert.kind for alert in operations_alerts] == [KIND]
+
+    for incoming in (operations_alerts, [], operations_alerts):
+        assert notifications.maybe_notify(home, incoming, notifier=desktop, now=NOW) == 0
+
+    assert desktop.sent == []
