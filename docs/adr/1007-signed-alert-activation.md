@@ -71,3 +71,11 @@ other's alerts. Hosted TradingView still cannot deliver directly.
 **Reversal** Delete the keychain entry, or unset the variables and restart.
 The journal and the per-rule records remain. Current paper runs stay under
 normal supervision.
+
+**Local sender** Use the same one-time reconnect flow as a second browser.
+An interactive hidden prompt accepts the exact loopback URL. Avoid bearer
+credentials in arguments, files or alerts. Read bounded JSON lines after
+pairing, keep session state in memory and pin the workstation instance and freeze generation for
+the whole connection. Failure stops the sender. Reconnecting requires
+a new offer and fresh triggers. Removing this client leaves the protocol
+and all other paired sessions unchanged.

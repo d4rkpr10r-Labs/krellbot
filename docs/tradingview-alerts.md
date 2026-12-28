@@ -6,8 +6,7 @@ Krellbot can validate and preview an alert supplied through an authenticated
 local workstation session. In Run, open the TradingView alert panel and paste
 the alert JSON. This preview leaves runs, orders, and local
 trading state untouched. A separate signed delivery can arm a validated
-paper revision, but only from a sender on this computer, which Krellbot
-does not include yet.
+paper revision through the included local sender.
 
 ## Alert format
 
@@ -37,14 +36,11 @@ local network boundary stays in place.
 
 ## Arm a paper strategy from a signed entry alert
 
-There is nothing to set up until a sender ships. This needs a sender on
-this computer, which Krellbot does not include yet, and turning on the
-settings below without one does nothing.
-
-A sender on this computer can turn a signed entry alert into a paper arm of
-one saved strategy revision. Hosted TradingView cannot reach this computer
-or sign alerts this way, so the sender must first check where each alert
-came from. A signature proves only that the sender holds the key.
+The included sender can arm one saved paper strategy from a signed entry
+alert on this computer. Hosted TradingView cannot deliver to this local
+endpoint. Verify the source of each alert before pasting it or passing it
+through standard input. The workstation signature authenticates the local
+sender, so it cannot establish where the original alert came from.
 
 Choose a validated, runnable spot revision with exactly one market. Set
 these environment variables for the workstation process, then restart it.
@@ -125,17 +121,31 @@ means Krellbot stopped during an arm, so check Paper. While a record cannot
 be read, alerts for its rule are refused. Delete it only after freezing new
 entries and releasing the freeze, which voids every earlier signature.
 
+### Pair the local sender
+
+1. Start the workstation with the mapping and native keychain entry above.
+   Run `krellbot tradingview-send` in a second terminal with the same mapping.
+2. In **Settings → Reconnect another browser → Show reconnect code**, copy
+   the private URL. Paste it directly into the sender's hidden prompt.
+   Keep the URL out of shell arguments, scripts and alerts.
+3. When the sender reports **Paired for paper only**, send fresh entry
+   alerts as one JSON object per line. It signs the body for the instance
+   and freeze generation it read at pairing. Use end of input to stop.
+   The sender reads its key at launch. After changing the key, restart
+   and pair the sender again. The workstation checks the key on each alert.
+4. A refusal or uncertain response stops delivery. Check Paper and the
+   journal, discard buffered alerts and pair again with a new offer.
+
 ## Remaining implementation
 
-1. A local sender that pairs with a workstation session and signs alerts.
-2. Add an explicit mapping from each alert
+1. Add an explicit mapping from each alert
    rule and TradingView ticker to a validated, paper-armed revision and
    canonical market. Signed alerts use the single mapping above.
-3. Add a separate authenticated HTTPS relay that lets the workstation pull
+2. Add a separate authenticated HTTPS relay that lets the workstation pull
    deliveries. Preserve the loopback boundary. Limit delivery age, data
    retention, payload size, and retries. Document how to rotate the relay
    credential and verify source authentication.
-4. Carry accepted signals into the deterministic paper tick and journal path.
+3. Carry accepted signals into the deterministic paper tick and journal path.
    Reuse paper risk controls, kill/restore fences, and stale-metadata refusal.
    Prove duplicate and out-of-order delivery handling across restarts with
    fixtures. Keep live orders outside this integration.

@@ -131,7 +131,7 @@ def register(app: FastAPI):
                 "frozen": freeze.engaged,
                 "instance": instance,
             },
-            headers=_HEADERS,
+            headers={**_HEADERS, "X-Krellbot-Server-Time": str(_app_now(state))},
         )
 
     @app.post(PATH)
