@@ -1,0 +1,160 @@
+{
+  "format": "static-driver-diagnostic",
+  "qualifying": false,
+  "browser": "156.0.8078.79",
+  "node": "v24.22.3",
+  "median_ms": 109,
+  "p95_ms": 251,
+  "runs": [
+    {
+      "index": 1000,
+      "click_ms": 515,
+      "detail_ms": 640
+    },
+    {
+      "index": 4300,
+      "click_ms": 106,
+      "detail_ms": 169
+    },
+    {
+      "index": 7600,
+      "click_ms": 97,
+      "detail_ms": 134
+    },
+    {
+      "index": 10900,
+      "click_ms": 103,
+      "detail_ms": 160
+    },
+    {
+      "index": 14200,
+      "click_ms": 73,
+      "detail_ms": 125
+    },
+    {
+      "index": 17500,
+      "click_ms": 103,
+      "detail_ms": 136
+    },
+    {
+      "index": 20800,
+      "click_ms": 117,
+      "detail_ms": 183
+    },
+    {
+      "index": 24100,
+      "click_ms": 105,
+      "detail_ms": 181
+    },
+    {
+      "index": 27400,
+      "click_ms": 66,
+      "detail_ms": 98
+    },
+    {
+      "index": 30700,
+      "click_ms": 104,
+      "detail_ms": 149
+    },
+    {
+      "index": 34000,
+      "click_ms": 125,
+      "detail_ms": 251
+    },
+    {
+      "index": 37300,
+      "click_ms": 154,
+      "detail_ms": 240
+    },
+    {
+      "index": 40600,
+      "click_ms": 43,
+      "detail_ms": 73
+    },
+    {
+      "index": 43900,
+      "click_ms": 93,
+      "detail_ms": 111
+    },
+    {
+      "index": 47200,
+      "click_ms": 63,
+      "detail_ms": 93
+    },
+    {
+      "index": 50500,
+      "click_ms": 81,
+      "detail_ms": 159
+    },
+    {
+      "index": 53800,
+      "click_ms": 53,
+      "detail_ms": 73
+    },
+    {
+      "index": 57100,
+      "click_ms": 69,
+      "detail_ms": 107
+    },
+    {
+      "index": 60400,
+      "click_ms": 39,
+      "detail_ms": 62
+    },
+    {
+      "index": 63700,
+      "click_ms": 72,
+      "detail_ms": 111
+    },
+    {
+      "index": 67000,
+      "click_ms": 66,
+      "detail_ms": 96
+    },
+    {
+      "index": 70300,
+      "click_ms": 65,
+      "detail_ms": 99
+    },
+    {
+      "index": 73600,
+      "click_ms": 50,
+      "detail_ms": 86
+    },
+    {
+      "index": 76900,
+      "click_ms": 29,
+      "detail_ms": 57
+    },
+    {
+      "index": 80200,
+      "click_ms": 41,
+      "detail_ms": 65
+    },
+    {
+      "index": 83500,
+      "click_ms": 75,
+      "detail_ms": 90
+    },
+    {
+      "index": 86800,
+      "click_ms": 47,
+      "detail_ms": 70
+    },
+    {
+      "index": 90100,
+      "click_ms": 73,
+      "detail_ms": 90
+    },
+    {
+      "index": 93400,
+      "click_ms": 77,
+      "detail_ms": 113
+    },
+    {
+      "index": 96700,
+      "click_ms": 59,
+      "detail_ms": 90
+    }
+  ]
+}

@@ -6,6 +6,11 @@ import json
 import re
 from pathlib import Path
 
+if __package__:
+    from .n1_waves import item_for_branch
+else:
+    from n1_waves import item_for_branch
+
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "https://github.com/d4rkpr10r-Labs/krellbot"
 BASELINE = (
@@ -20,13 +25,12 @@ def update_trace(text, pulls):
     slices = {}
     planned = set(re.findall(r"^\| ([A-Z]-\d\d[a-z]?) \|", text, re.MULTILINE))
     for pr in sorted(pulls, key=lambda pr: pr["number"]):
-        match = re.match(r"^n1/([A-Z]-[0-9]{2}[a-z]?)-", pr["headRefName"])
-        if not match:
+        item = item_for_branch(pr["headRefName"])
+        if not item:
             continue
         state = {"MERGED": "Merged", "CLOSED": "Closed unmerged", "OPEN": "Draft" if pr["isDraft"] else "In review"}[
             pr["state"]
         ]
-        item = match.group(1)
         if item in planned:
             rows.setdefault(item, []).append((state, pr["number"]))
         elif item[:-1] in planned and item[-1].islower():
@@ -38,7 +42,8 @@ def update_trace(text, pulls):
         if len(cells) == 5 and (parent in rows or parent in slices):
             items = rows.get(parent, [])
             if items:
-                cells[3] = items[-1][0]
+                # A later PR cannot undo a landing. The snapshot lists each PR's own state.
+                cells[3] = "Merged" if any(state == "Merged" for state, _ in items) else items[-1][0]
             evidence = cells[4].removesuffix(" |")
             for _, number in items:
                 link = f"[#{number}]({REPO}/pull/{number})"
@@ -71,10 +76,9 @@ def render(pulls, date, blockers, benchmarks, root=ROOT, waiting=(), decisions=(
     ]
     lanes = set()
     for row in sorted(pulls, key=lambda pr: pr["number"]):
-        found = re.match(r"^n1/([A-Z]-[0-9]{2}[a-z]?)-", row["headRefName"])
-        if not found:
+        item = item_for_branch(row["headRefName"])
+        if not item:
             continue
-        item = found.group(1)
         state = {
             "MERGED": "Merged",
             "CLOSED": "Closed unmerged",

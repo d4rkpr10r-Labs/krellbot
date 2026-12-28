@@ -1,0 +1,44 @@
+{
+  "note": "Raw Chromium event counts. The sum counts recalculations including repeat elements. Selector trial used five synthetic selections. The other rows are full workstation diagnostics, each a separate 30-selection session with native checks and additional developer tracing. No fixed-host qualification.",
+  "synthetic": {
+    "descendant": {
+      "sha256": "694c39f6fc662a62cfe9259541fd209de79daf66eb7c23ba281c4c6d581f590c",
+      "updates": 105,
+      "element_count_sum": 14048,
+      "largest_update": 1003,
+      "updates_at_least_900_elements": 14,
+      "body_subtree_invalidations": 14
+    },
+    "direct_child": {
+      "sha256": "72508639068f3a20758a4f7817a7009f5485146540744fa6426ea2e240ed5887",
+      "updates": 98,
+      "element_count_sum": 405,
+      "largest_update": 39,
+      "updates_at_least_900_elements": 0,
+      "body_subtree_invalidations": 0
+    }
+  },
+  "workstation": {
+    "3041ed58b576268bd0b6d67c1a036e2163429212": {
+      "sha256": "c60546098da45fcbb1ccb6cb9a4422c8bb89ef528086a107448faed6e90fdcc1",
+      "updates": 1013,
+      "element_count_sum": 107988,
+      "largest_update": 1178,
+      "updates_at_least_900_elements": 90
+    },
+    "7db4584473a1ab006e4ba977ccf37ebfd3d82c12": {
+      "sha256": "0548fcb24dad3842cbf8de2aef700e1d34366b1967b87a0eeeb330ee1cd710d8",
+      "updates": 1019,
+      "element_count_sum": 106545,
+      "largest_update": 1178,
+      "updates_at_least_900_elements": 90
+    },
+    "2bfc903ec4a06168e7aad057861900fc8e5fa9af": {
+      "sha256": "9c829647d1b04e4358f55b75bba3bcb91674240bb44d5738d539685eb34c2419",
+      "updates": 1011,
+      "element_count_sum": 2428,
+      "largest_update": 39,
+      "updates_at_least_900_elements": 0
+    }
+  }
+}

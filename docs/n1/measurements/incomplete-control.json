@@ -1,0 +1,17 @@
+{
+  "format": "krellbot.ns20-local-observation.v1",
+  "complete": false,
+  "attempt_started_utc": "2026-12-14T02:57:37Z",
+  "control": "19cf7caeca5fe41788a93a7069b1444061490a49",
+  "collector": "b6da33ae1f90a9da419c49b5037987c7d67eb435",
+  "requested_candidate": "a45c256f5354124313aaa5c2b4f42ba23bd1a6e5",
+  "control_pairs_completed": 24,
+  "failed_pair_number": 25,
+  "total_pairs_requested_per_role": 30,
+  "candidate_started": false,
+  "error": "research-result not visible before 120000 ms timeout",
+  "private_control_log_sha256": "aabd503a2074b3de4ecd8ed57e14f29fd336f2a8307eea237d545222551600c8",
+  "comparison_available": false,
+  "qualifying": false,
+  "correction": "6cecf64d97007407ec74a5e703270778213abd62"
+}
