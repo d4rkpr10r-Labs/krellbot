@@ -4,13 +4,16 @@ import { BasketResults, HEX, checkedForwardBasket, shaped, type Basket } from ".
 import { GridResults, checkedForwardGrid, told, type Grid, type Kind } from "./GridReplay";
 import { MarginResults, checkedForwardMargin, type Margin } from "./MarginResults";
 // The replay panel's rules for labels, fields, targets and lists apply here too (GridReplay.signal.css).
+import { ObservationFields } from "./ObservationFields";
+import { periods as PERIODS, validInput, type NextInput } from "./observationInput";
+
 import "./GridReplay.signal.css";
 import "./ForwardAccount.signal.css";
 
 type Action = "read" | "start" | "advance" | "close";
 type Status = "active" | "closing" | "closed";
 type Shown = { kind: "grid"; result: Grid } | { kind: "basket"; result: Basket } | { kind: "margin"; result: Margin };
-type Account = Shown & { receipt: string; status: Status; next_close_ms: number; blocked: boolean; bars: number };
+type Account = Shown & { receipt: string; status: Status; next_close_ms: number; blocked: boolean; bars: number; next_input?: NextInput | null };
 // unread: nothing is known, so only a read is offered. none: a read found no account. known: `account` is the last read.
 type Known = "unread" | "none" | "known";
 
@@ -20,7 +23,6 @@ const LIMIT = 1024 * 1024;
 const TOO_LARGE = "Use at most 1 MiB in all. Send fewer bars.";
 // A long account replays every bar at each step: the ADR measured up to about 20 seconds.
 const DEADLINE_MS = 120_000;
-const PERIODS: Record<string, number> = { "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 };
 const STATES: Record<Status, string> = { active: "Active", closing: "Closing", closed: "Closed" };
 
 // Every code the forward paper route can answer, in plain words. tests/test_forward_paper_screen_words_every_refusal.py
@@ -99,7 +101,7 @@ function when(ms: number) {
 }
 
 /** What a step must hold, by kind: a grid or margin plan's one market, or every market of a basket. */
-function Needs({ kind, starting }: { kind: Kind; starting: boolean }) {
+function Needs({ kind, starting, structured }: { kind: Kind; starting: boolean; structured: boolean }) {
   if (starting) return <ul>
     <li>{kind === "grid" ? "The grid replay's recording: venue, pair, timeframe, cash, fee_bps and frames, with a book for each " +
       "frame for a depth-limited grid."
@@ -115,10 +117,9 @@ function Needs({ kind, starting }: { kind: Kind; starting: boolean }) {
       : kind === "basket" ? "venue, timeframe and series holding only the next bar of every market, each in a list of one."
       : "venue, pair, timeframe, frames and marks holding only the next bar and its mark, and rates holding the rate due at " +
       "its open, or an empty list."}</li>
-    {/* The answer holds no contract terms, so only the starting bars say when carry falls due. */}
     {kind === "margin" && <li>A rate is due when the bar opens at first_rate_ms, or a whole number of rate_period_bars bars
-      after it, as the instrument in your starting bars set them. This page can't tell you: the account's answer doesn't
-      hold those terms.</li>}
+      after it, as the instrument in your starting bars set them. {structured ? "The fields show whether a rate is due." :
+        "This page can't tell you: the account's answer doesn't hold those terms."}</li>}
     <li>Times are bar openings in milliseconds. Leave out cash, fees{kind === "margin" && " and contract terms"}.</li>
     <li>Send each bar once it has closed. A bar sent after the next bar has closed can't {words(kind).buy}.</li>
   </ul>;
@@ -126,7 +127,8 @@ function Needs({ kind, starting }: { kind: Kind; starting: boolean }) {
 
 /** The answer as an account of this revision and kind, or null unless every field is the route's and its result checks. */
 async function checked(answer: unknown, revision: string, kind: Kind, plan: Record<string, unknown> | undefined) {
-  if (!shaped(answer, "revision_id status receipt next_close_ms blocked result") || answer.revision_id !== revision
+  const fields = "revision_id status receipt next_close_ms blocked result";
+  if (!(shaped(answer, fields) || shaped(answer, fields + " next_input")) || answer.revision_id !== revision
     || typeof answer.receipt !== "string" || !HEX.test(answer.receipt)
     || !(answer.status === "active" || answer.status === "closing" || answer.status === "closed")
     || !Number.isSafeInteger(answer.next_close_ms) || (answer.next_close_ms as number) <= 0
@@ -136,9 +138,12 @@ async function checked(answer: unknown, revision: string, kind: Kind, plan: Reco
     : kind === "basket" ? wrap("basket", await checkedForwardBasket(answer.result, revision, plan))
     : wrap("margin", await checkedForwardMargin(answer.result, revision, plan));
   if (!shown) return null;
+  const nextInput = answer.next_input;
+  if (nextInput !== undefined && (answer.status === "closed" ? nextInput !== null :
+    !validInput(nextInput, shown.result.model.id, answer.next_close_ms as number))) return null;
   // One decision for every bar after the first.
   const bars = (shown.result as { decisions: unknown[] }).decisions.length + 1;
-  return { ...shown, bars, receipt: answer.receipt, status: answer.status as Status,
+  return { ...shown, bars, next_input: nextInput, receipt: answer.receipt, status: answer.status as Status,
     next_close_ms: answer.next_close_ms as number, blocked: answer.blocked } as Account;
 }
 
@@ -177,6 +182,7 @@ export function ForwardAccount({ revision, kind, plan }: { revision: string; kin
   // Whether the account shown is the answer to its start, whose bars never buy.
   const [started, setStarted] = useState(false);
   const [raw, setRaw] = useState("");
+  const [technical, setTechnical] = useState(true);
   const [confirmation, setConfirmation] = useState("");
   const [working, setWorking] = useState<Action | null>(null);
   const [note, setNote] = useState("");
@@ -184,6 +190,7 @@ export function ForwardAccount({ revision, kind, plan }: { revision: string; kin
   // A second press before the first answer must not send a second step.
   const busy = useRef(false);
   const request = useRef<AbortController | null>(null);
+  const fileInput = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const alert = useRef<HTMLParagraphElement>(null);
   const controls = useRef<HTMLDivElement>(null);
@@ -205,12 +212,14 @@ export function ForwardAccount({ revision, kind, plan }: { revision: string; kin
   }, [working, error, account]);
 
   async function load(file: File) {
+    const token = ++fileInput.current;
     setError("");
     if (file.size > LIMIT) return setError(TOO_LARGE);
     try {
-      setRaw(await file.text());
+      const rawFile = await file.text();
+      if (token === fileInput.current) setRaw(rawFile);
     } catch {
-      setError("Could not read the file.");
+      if (token === fileInput.current) setError("Could not read the file.");
     }
   }
 
@@ -220,16 +229,16 @@ export function ForwardAccount({ revision, kind, plan }: { revision: string; kin
     setKnown("unread");
   }
 
-  async function send(action: Action) {
+  async function send(action: Action, observation = raw) {
     if (busy.current) return;
     if ((action === "advance" || action === "close") && !account) return;
     if (action === "close" && confirmation !== "CLOSE") return;
     // Bars typed or loaded while the step is being sent stay in the box: only the bars it sent are cleared.
-    const sent = raw;
+    const sent = observation;
     let body = JSON.stringify(action === "advance" || action === "close" ? { action, receipt: account!.receipt } : { action });
     if (action === "start" || action === "advance") {
       // The bars go as typed, so the route judges their exact spelling and any repeated field.
-      const text = raw.replace(/^\uFEFF/, "");
+      const text = sent.replace(/^\uFEFF/, "");
       let value: unknown;
       try {
         value = JSON.parse(text);
@@ -364,23 +373,40 @@ export function ForwardAccount({ revision, kind, plan }: { revision: string; kin
       {sending && <>
         <details className="kbot-forward__needs">
           <summary>{starting ? "What to send to start" : "What to send for each bar"}</summary>
-          <Needs kind={kind} starting={starting} />
+          <Needs kind={kind} starting={starting} structured={Boolean(account?.next_input) && !technical} />
           <p>Bars are not checked against any venue: check where they came from yourself. Starting bars never {noun.buy},
             and the bar open at the start usually can't. No bar can {noun.buy} while entries are frozen, past a paper loss
             limit, when sent late or once the account is closing. A freeze never stops sales, stops or a close.</p>
         </details>
-        <label>{starting ? "Starting bars file" : "Next bar file"}<input type="file" accept=".json,application/json"
-          onChange={event => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (file) void load(file);
-          }} /></label>
-        <label>{starting ? "Starting bars JSON" : "Next bar JSON"}<textarea rows={4} spellCheck={false} value={raw}
-          onChange={event => setRaw(event.target.value)} /></label>
-        <button type="button" className={button} disabled={!raw.trim()} aria-disabled={working !== null}
-          onClick={() => void send(starting ? "start" : "advance")}>
-          {starting ? "Start account" : "Add next bar"}
-        </button>
+        {account?.next_input && <button type="button" className={button} disabled={working !== null}
+          onClick={() => {
+            fileInput.current++;
+            setTechnical(!technical);
+            setRaw("");
+            setError("");
+          }}>
+          {technical ? "Enter observed fields" : "Enter observation as JSON"}
+        </button>}
+        {account?.next_input && !technical ?
+          <ObservationFields key={account.receipt} input={account.next_input} model={account.result.model.id}
+            busy={working !== null} borrow={account.kind === "margin" && account.result.product === "spot_margin_short"}
+            send={value => void send("advance", JSON.stringify(value))} /> : <>
+          <label>{starting ? "Starting bars file" : "Next bar file"}<input type="file" accept=".json,application/json"
+            onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) void load(file);
+            }} /></label>
+          <label>{starting ? "Starting bars JSON" : "Next bar JSON"}<textarea rows={4} spellCheck={false} value={raw}
+            onChange={event => {
+              fileInput.current++;
+              setRaw(event.target.value);
+            }} /></label>
+          <button type="button" className={button} disabled={!raw.trim()} aria-disabled={working !== null}
+            onClick={() => void send(starting ? "start" : "advance")}>
+            {starting ? "Start account" : "Add next bar"}
+          </button>
+        </>}
       </>}
       {known === "known" && account?.status === "active" && <>
         <label>Type CLOSE to {noun.close}<input value={confirmation} autoComplete="off" spellCheck={false}

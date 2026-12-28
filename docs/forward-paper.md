@@ -28,8 +28,8 @@ below it, **Forward paper account**, which reads nothing until you choose **Read
 account**. With no account yet, it offers the start: paste or choose a file holding the
 recording the replay takes, without `frozen_ms`, that ends with the bar that closed most
 recently. Then it shows when the next bar opens and closes. Send that one bar once it has
-closed; **What to send for each bar** lists its fields. The panel cannot say whether a margin
-account's next bar needs a carry rate: work it out from the contract terms you started it with.
+closed; **What to send for each bar** lists its fields. Choose **Enter observed fields**
+to see whether a margin account needs a carrying rate for the next bar.
 Nothing advances by itself. To close, type `CLOSE`: the account makes no new entry and, from the first
 bar that opens after the request, sells every holding or closes any open margin position. A
 depth-limited grid sells only into recorded bids, so its sale waits while there are none. Keep
@@ -242,6 +242,28 @@ realized. Start the workstation and release the freeze if it is engaged. The rev
 start a new, flat account. A maker account's file is `<account_id>.json` instead, named by the
 `account_id` its answers carry, with any `<account_id>.<random>.tmp` file beside it. This loses
 its books, fills, holding and receipt, and its pair can then start a new, flat account.
+
+## Enter the next close with fields
+
+Use **Read account** after returning to the saved revision, then choose **Enter observed fields**.
+Check the venue, market,
+interval, UTC opening time and next close. Fill in the observed open, high, low, close
+and volume for each named pair. The form keeps decimal text and starts each step empty.
+**Process next close** submits exactly one observation under the displayed account
+receipt. Check the confirmed account result before continuing.
+
+- For baskets, provide every leg. The account supplies the same opening time for all.
+- For margin, include the mark candle separately. The rate field appears when the
+  account's carrying calendar requires it. Enter the signed fraction for funding and a
+  nonnegative fraction for borrow. A fraction of 0.001 represents 0.1%.
+- For depth grids, give bids and asks separately. Use price, a space and size on each
+  line. Sort from the best level outward. Enter **none** only for a known empty side.
+  A missing observation cannot establish zero depth.
+
+Use **Enter observation as JSON** for the original manual input path. Switching
+input modes clears partial values. Both paths use the same server validation.
+The account response includes a read-only `next_input` description. An update cannot
+replace it. A closed account has no next input.
 
 ## Refusals
 
