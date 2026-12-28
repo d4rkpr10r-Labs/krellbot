@@ -4,6 +4,28 @@
 
 Use batch order below. Current impact includes transitive PR bases and Git ancestry through every parent. Historical references are retained separately for patch inspection when earlier copies may survive a rebase. #933 landed at `025b068b2c0b468c085b4a73166b8f20d25d72ac`. Its list identifies byte-identical regression files, not a request to replay the squash. Refresh before landing and verify each actual parent and patch. [Options and reproduction](README.md).
 
+## Current impact · 28 December 2026, 14:39 UTC
+
+42 open n+1 pull requests. Earlier lists follow below. Declared bases and exact Git ancestry describe verified relationships. A patch can survive a squash without retaining its historical parent SHA.
+
+| Decision | Current disposition | Open declared descendants | Open heads containing the decision’s current head or landed squash |
+| --- | --- | --- | --- |
+| [#896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896) | [Landed 9f881d163](https://github.com/d4rkpr10r-Labs/krellbot/commit/9f881d163cb1bc35282381020010e72fa7d653d1) | None | #1026, #1077, #1078, #1137 |
+| [#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933) | [Landed 025b068b2](https://github.com/d4rkpr10r-Labs/krellbot/commit/025b068b2c0b468c085b4a73166b8f20d25d72ac) | None | #1026, #1077, #1078, #1137 |
+| [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900) | [Landed b1b521d6f](https://github.com/d4rkpr10r-Labs/krellbot/commit/b1b521d6fefc43d7e02168726ce245e9ba34c3f1) | None | #1026, #1077, #1078, #1137 |
+| [#903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903) | [Landed cee7ab075](https://github.com/d4rkpr10r-Labs/krellbot/commit/cee7ab075d4a6be1e2d076da45ea39752c0f4507) | None | #1026, #1077, #1078, #1137 |
+| [#1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) | [Draft 13ca43f12](https://github.com/d4rkpr10r-Labs/krellbot/commit/13ca43f12cd40291f6cdc4f9a2c2a07bd30a2567) | None | None |
+| [#1000](https://github.com/d4rkpr10r-Labs/krellbot/pull/1000) | [Landed deb61da39](https://github.com/d4rkpr10r-Labs/krellbot/commit/deb61da398d94eb0f42ee01e515a4cbf030a92f4) | None | #1026, #1077, #1078, #1137 |
+| [#1003](https://github.com/d4rkpr10r-Labs/krellbot/pull/1003) | [Landed 2daf2d19f](https://github.com/d4rkpr10r-Labs/krellbot/commit/2daf2d19fbda457f49d85778348ed08ec67708a6) | None | #1026, #1077, #1078, #1137 |
+| [#1015](https://github.com/d4rkpr10r-Labs/krellbot/pull/1015) | [Open 38e5139f3](https://github.com/d4rkpr10r-Labs/krellbot/commit/38e5139f3d5e6bb53257b501f5ee4ac781194477) | #1120 | #1100, #1116, #1120 |
+| [#1014](https://github.com/d4rkpr10r-Labs/krellbot/pull/1014) | [Landed eaf3dedc4](https://github.com/d4rkpr10r-Labs/krellbot/commit/eaf3dedc4588f8726d29f306f57e93891079c6a0) | None | #1026, #1077, #1078, #1137 |
+| [#1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) | [Landed 72795edf9](https://github.com/d4rkpr10r-Labs/krellbot/commit/72795edf920de085cbd28f770f530182e67b87e3) | None | #1026, #1077, #1078, #1137 |
+| [#1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) | [Open e757852f8](https://github.com/d4rkpr10r-Labs/krellbot/commit/e757852f8bc1f7c51de332301d2259b1473897c0) | None | None |
+| [#1119](https://github.com/d4rkpr10r-Labs/krellbot/pull/1119) | [Landed a5769d88a](https://github.com/d4rkpr10r-Labs/krellbot/commit/a5769d88a8fa7f3cc262e516ce6b0a419c22ffb0) | None | #1026, #1077, #1078, #1137 |
+| [#1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) | [Open 14df56621](https://github.com/d4rkpr10r-Labs/krellbot/commit/14df566212ec2e41f7c43cc4d10386d349d74600) | None | None |
+
+## Recorded decisions and earlier impact
+
 ## 896
 
 Current head `ea8682af267875b9714c228b4846ae74bddaa636`.
