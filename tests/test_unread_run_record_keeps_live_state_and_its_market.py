@@ -247,3 +247,41 @@ def test_unvalidated_market_cannot_displace_cash_refusal(tmp_path):
     result = PaperService(tmp_path).arm(pack, venue="kraken", mode="paper", paper_balance=Decimal(100))
     assert not result.ok and result.code == "over_reserved"
     assert config.config_path(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize("mode", ["paper", "live"])
+def test_stale_save_preserves_an_unread_market_and_its_reservation_scope(tmp_path, mode, live_capable_release):
+    from krellbot.application.paper import PaperService
+
+    # Exercise the on-disk marker in a simulated live-capable build, without a venue adapter.
+    live_marker.raise_marker(tmp_path, "kraken", {live_marker.REASON_ARM})
+    healthy = {**PAPER, "pair": "ETHUSD"}
+    _store(tmp_path, healthy)
+    stale = config.load_config(tmp_path)
+    stale.armed[0].entries_paused = True
+
+    # Another writer records an arm after the editor read its snapshot.
+    unread = {**UNREAD, "mode": mode, "operator_note": "preserve this field"}
+    path = config.config_path(tmp_path)
+    path.write_text(json.dumps({"armed": [healthy, unread]}), encoding="utf-8")
+    config.save_config(tmp_path, stale)
+    saved = config.load_config(tmp_path)
+    assert saved.unread == [unread]
+    assert [(arm.pair, arm.entries_paused) for arm in saved.armed] == [("ETHUSD", True)]
+    before = path.read_bytes()
+
+    pack = _write_pack(tmp_path, pack_id="reserved-market")
+    result = PaperService(tmp_path).arm(pack, venue="kraken", mode="paper", paper_balance=Decimal(100))
+    assert not result.ok
+    assert result.code == "already_armed"
+    assert result.revision_before == result.revision_after
+    assert would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal(40)) == (mode == "paper")
+
+    run._settle_live_state(tmp_path, "kraken")
+    marker = live_marker.read_marker(tmp_path)
+    if mode == "live":
+        assert isinstance(marker, live_marker.Marker)
+        assert marker.venues == {"kraken": (live_marker.REASON_ARM,)}
+    else:
+        assert marker is None
+    assert path.read_bytes() == before
