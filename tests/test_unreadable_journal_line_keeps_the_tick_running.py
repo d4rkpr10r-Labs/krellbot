@@ -151,3 +151,24 @@ def test_revision_evidence_must_be_readable_even_after_a_matching_bar(home, dama
     assert _seen(home, 42)
     with pytest.raises(ValueError):
         run._already_journaled(home, ARM.pack_id, 42, venue=ARM.venue, pair=PAIR, require_readable=True)
+
+
+def test_repaired_journal_allows_a_new_signal_to_buy(home):
+    fake = _armed(home)
+    directory = home / "journal"
+    directory.mkdir(exist_ok=True)
+    path = directory / "01.jsonl"
+    path.write_bytes(b'{"kind":"supervision","note":"\xff"}\n')
+
+    _tick(home, ARM.venue, fake, ENTRY_BARS, clock=1_000_000)
+    assert project_ownership(home, ARM).ambiguous
+    assert not [call for call in fake.calls if call.method == "entry"]
+
+    path.write_bytes(b'{"kind":"supervision","note":"repaired"}\n')
+    later_bars = [*ENTRY_BARS, _candle(10_800_000, "9"), _candle(14_400_000, "12")]
+    _tick(home, ARM.venue, fake, later_bars, clock=1_007_200)
+
+    [entry] = [call for call in fake.calls if call.method == "entry"]
+    assert entry.qty > 0
+    assert project_ownership(home, ARM).attributable_qty == entry.qty
+    assert not project_ownership(home, ARM).ambiguous
