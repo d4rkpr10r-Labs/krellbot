@@ -849,24 +849,21 @@ _KEY_RULE_KEYWORDS = frozenset({"$schema", "$id", "$defs", "additionalProperties
 # Plain-words notes for defs whose meaning the keywords alone do not carry.
 # A tuple def must have one: it is the only place its items' order is said.
 _PACK_DEF_NOTES: dict[str, str] = {
-    "leaf": "[left, op, right] compares price fields, numbers or indicator names.",
+    "leaf": "[left, op, right]: price field/number/indicator name.",
 }
 # Defs given one compact, permissive form instead of being inlined: recursive
 # ones, and ones whose inlined form would not fit the listing's byte budget.
 # A compact object still shows every key it takes, as ``_CLOSED_NOTE`` says.
 _PACK_COMPACT_DEFS: dict[str, str] = {
-    "all_any": (
-        'A group: {"all": [conditions]} or {"any": [conditions]}, exactly one key; groups nest at most two levels.'
-    ),
+    "all_any": '{"all": [conditions]} or {"any": [conditions]}, one key, at most two levels.',
     "protections": (
-        "{version: 1} plus one or more of cooldown {lock_bars}, stoploss_guard {lock_bars, trades, stops}, "
+        "{version: 1} (version=1) plus cooldown {lock_bars}, stoploss_guard {lock_bars, trades, stops}, "
         "drawdown_lock {lock_bars, trades, max_drawdown_bps}, low_profit_lock {lock_bars, trades, min_profit_bps}. "
-        "Integers: lock_bars 1..1000, trades 1..100, stops 1..trades, max_drawdown_bps 1..10000, "
-        "min_profit_bps -10000..10000."
+        "Integers: lock_bars 1..1000, trades 1..100, stoploss_guard stops 1..trades, "
+        "drawdown_lock max_drawdown_bps 1..10000, low_profit_lock min_profit_bps -10000..10000."
     ),
     "parameter": 'Sweep: {"path": "risk.stop.pct", "type": "number", "values": [2, 3]}',
 }
-_PACK_NOTE = "Follow the example pack."
 # Said once at the root when every object in the source is closed.
 _CLOSED_NOTE = "Every object takes only the keys shown."
 
@@ -1073,9 +1070,7 @@ def provider_safe_schema(source: dict) -> dict:
 def _draft_pack_schema() -> dict:
     """The ``pack`` schema of the draft tool, derived from ``pack/schema.json``."""
     source = json.loads(resources.files("krellbot.pack").joinpath("schema.json").read_text(encoding="utf-8"))
-    schema = provider_safe_schema(source)
-    schema["description"] = " ".join([_PACK_NOTE, schema.get("description", "")]).strip()
-    return schema
+    return provider_safe_schema(source)
 
 
 DRAFT_PACK_SCHEMA: dict = _draft_pack_schema()
@@ -1096,7 +1091,7 @@ DRAFT_EXAMPLE_PACK: dict = {
 }
 
 DRAFT_DESCRIPTION = (
-    "Save and validate a draft. Returns runnable and errors. A draft never trades. "
+    "Save English alone as a draft, or validate a pack. A draft never trades. "
     "id: your own short slug, or leave it out and one is made from the label. Example pack: "
     + json.dumps(DRAFT_EXAMPLE_PACK, separators=(",", ":"))
 )
@@ -1608,6 +1603,7 @@ def _builtin_specs() -> tuple[ToolSpec, ...]:
     imported here, when a core is built.
     """
     from krellbot.agent.tools_research import backtest_spec
+    from krellbot.application.english_drafts import EXAMPLE
 
     return (
         ToolSpec(
@@ -1626,12 +1622,11 @@ def _builtin_specs() -> tuple[ToolSpec, ...]:
             name="draft",
             effect="research",
             cost="light",
-            # "english" has no description: the listing is at its byte budget. A refusal shows the two forms.
             input_schema={
                 "type": "object",
                 "properties": {
                     "pack": copy.deepcopy(DRAFT_PACK_SCHEMA),
-                    "english": {"type": "string"},
+                    "english": {"type": "string", "description": EXAMPLE},
                     "prediction_pack": {"type": "object", "description": "See prediction_pack_schema."},
                     "parent_revision_id": {"type": "string", "description": "Revision to edit; keeps its strategy id."},
                 },

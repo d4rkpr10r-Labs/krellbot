@@ -104,6 +104,11 @@ Clients that support MCP prompts offer them as slash commands, for example
 
 ## Tools
 
+Krell and MCP share a `draft` listing capped at 6,000 UTF-8 bytes. It
+includes an English example, a runnable pack example and the limits for
+all four optional entry protections. The pack validator checks explicit
+packs. An English request only creates an unvalidated draft.
+
 Effects: `read` changes nothing; `research` writes drafts or runs
 backtests in-process (no jobs, no orders); `change` acts on **paper**
 strategies only. Cost `heavy` work can take a while.
