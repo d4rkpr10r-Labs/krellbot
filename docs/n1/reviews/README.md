@@ -1,6 +1,6 @@
 # Review order
 
-261 PRs tracked in 34 historical batches. 232 landed on main. For today's actionable heads and bases, read the current-status section at the top of each digest. Start at the first linked page. Each row lists batches containing direct prerequisites. Independent rows may be reviewed in parallel.
+261 PRs tracked in 34 historical batches. 234 landed on main. For today's actionable heads and bases, read the current-status section at the top of each digest. Start at the first linked page. Each row lists batches containing direct prerequisites. Independent rows may be reviewed in parallel.
 
 These pages grant no merge approval. Rebase descendants on changed parents, rerun checks and renew exact-head review. Only main-targeting PRs can enter the protected queue. Joe retains the instruction and workflow decisions. Hex verifies scope and the current revision.
 
