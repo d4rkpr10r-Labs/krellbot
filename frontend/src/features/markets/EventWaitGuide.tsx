@@ -128,7 +128,7 @@ export function EventWaitGuide({ venue }: { venue?: Provider }) {
     </>}
     <p>Start with 100 {unit}. The example estimates a 90% chance of YES and asks for 5 contracts at 0.50 each.</p>
     {phase === "ready" && <p>First, see what happens when the second check returns the original book.</p>}
-    <div role={busy || phase !== "ready" ? "status" : undefined} aria-live="polite">
+    <div role="status">
       {/* The region is read as a whole, so a running replay hides the previous step. */}
       {busy && <p>Replaying the example…</p>}
       {!busy && phase === "waiting" && <p>Both books have the same timestamp. The decision is waiting. No cash was spent.

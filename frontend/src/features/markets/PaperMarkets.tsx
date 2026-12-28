@@ -252,12 +252,14 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
     </p>}
     {run.exited && run.state !== "stopped" && <p className="market-note">This position has closed. Stop the run to release its shared limits.</p>}
     <dl className="market-facts market-balance">
-      {[["Paper cash", run.account.cash], ["Available", run.account.available], ["Reserved", run.account.reserved], ["Fees", run.account.fees], ["Realized P&L before fees", run.account.realized_pnl]].map(([label, amount]) =>
+      {[["Paper cash", run.account.cash], ["Available", run.account.available], ["Reserved", run.account.reserved], ["Fees", run.account.fees], ["Realized P&L", run.account.realized_pnl]].map(([label, amount]) =>
         <div key={label}><dt>{label}</dt><dd title={amount}>{formatQuantity(amount)}</dd></div>)}
     </dl>
+    <p className="market-note">Realized P&L is before fees.</p>
     <details><summary>Strategy and estimate</summary>
       {run.pack && <PackRules pack={run.pack} />}
-      <p>YES estimate {run.probability_yes} · Minimum edge {run.minimum_edge} · Capital cap {run.capital}</p>
+      <p>{!run.pack?.entry && "Probability edge · "}
+        YES estimate {run.probability_yes} · Minimum edge {run.minimum_edge} · Capital cap {run.capital}</p>
       <p>Source · {run.source}</p>
       <p>Observed {plainTime(run.as_of_ms).text} · Expires {plainTime(run.expires_at_ms).text}</p>
       <ExportPredictionPack runId={run.run_id} />
