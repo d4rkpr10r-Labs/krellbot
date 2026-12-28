@@ -14,12 +14,13 @@ from krellbot.application.tradingview import MAX_ALERT_BYTES, preview_alert
 from krellbot.application.tradingview_delivery import mapping
 
 _PATH = "/api/v1/alerts/tradingview"
-_PAIR = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/\?reconnect=([a-zA-Z0-9_-]{22})")
+_LOOPBACK = "127.0.0.1"
+_PAIR = re.compile(re.escape(f"http://{_LOOPBACK}") + r":([1-9][0-9]{0,4})/\?reconnect=([a-zA-Z0-9_-]{22})")
 
 
 def _call(port, path, headers, raw=None, *, response_header=None):
     # Fixed IP and relative paths only. No redirects or environment proxies.
-    conn = HTTPConnection("127.0.0.1", port, timeout=10)
+    conn = HTTPConnection(_LOOPBACK, port, timeout=10)
     try:
         conn.request("GET" if raw is None else "POST", path, body=raw, headers=headers)
         response = conn.getresponse()
@@ -37,7 +38,7 @@ def _pair():
         match = _PAIR.fullmatch(getpass.getpass("Paste the private reconnect URL from Settings: ").strip())
     if not match or (port := int(match[1])) > 65535:
         raise ValueError
-    headers = {"Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"}
+    headers = {"Origin": f"http://{_LOOPBACK}:{port}", "Content-Type": "application/json"}
     response, cookie = _call(
         port,
         "/api/v1/session/reconnect/redeem",
