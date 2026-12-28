@@ -1,13 +1,13 @@
 # Moderator checklist for Joe
 
-Use two **separate ten-person cohorts** of consenting first-time users.
+Use separate cohorts of consenting first-time users: ten for C-09 and twelve for C-11.
 Keep each cohort together for all its tasks. Do not recruit the same person
 into both studies. No automation counts as a participant.
 
 | Protocol | Tasks per person | Instructions and private keys |
 | --- | --- | --- |
 | C-09 | 3, one each for spot, Kalshi and Polymarket | [Comprehension](comprehension.md) |
-| C-11 | 6, matched A/B cases against Freqtrade, Homerun and Bot for Kalshi | [Competitive trial](competitive-trial.md) |
+| C-11 | 6, matched A/B cases against Jesse or Freqtrade, Homerun and Bot for Kalshi | [Competitive trial](competitive-trial.md) |
 
 ## Rehearse the display before each study
 
@@ -24,9 +24,9 @@ Run this check on the actual terminal, display and sharing setup.
    window switcher and accessible history. Neither the key nor the prior
    response, grade, session code or private prompt should be accessible.
 3. Repeat with an interruption during grading. Confirm that no session
-   was saved and the next public task starts without prior material.
-   Hidden input and an alternate terminal screen are additional safeguards.
-   They cannot protect an exposed moderator window.
+   was saved and reset the private terminal before showing the next public
+   task. The timer clears a supported terminal after grading. Inputs are
+   visible as you type, and an interruption can prevent the clear.
 4. Run reports privately. Never run `--sheet` on a shared terminal.
    Inspect only the aggregate report for handoff. Remove the disposable
    inputs and outputs before collecting real observations.
@@ -54,10 +54,10 @@ python -m scripts.study_packet prepare competitive "$trial"
 Each directory gets two private UTF-8 CSVs. Keep these off the participant
 screen. Preserve row order and header names.
 
-* **scores.csv** is the assignment and grading sheet. It has 30 or 60
+* **scores.csv** is the assignment and grading sheet. It has 30 or 72
   rows in presentation order. Each row identifies the protocol, code,
   step, task, elapsed milliseconds, unaided flag and three marks. For
-  C-11 the task is opponent/product/form. Never enter results into the
+  C-11 the task identifies the pairing slot and product. Never enter results into the
   blank sheet for import. The confirmed timer files supply every grade.
 * **keys.csv** has three C-09 tasks or twelve C-11 cases. Fill in the
   exact version and starting screen, including environment and case
@@ -69,13 +69,18 @@ screen. Preserve row order and header names.
   names, paths, credentials or observations about participants in any cell.
 
 Verify both pinned C-09 examples in fresh paper homes before testing users.
-For C-11 prepare distinct A and B cases within each product. Privately
+For C-11 use the A rows for the six cases used by the scored protocol.
+Mirror those exact native tasks in the private setup sheet and moderator
+materials. The separate B rows hold distinct rehearsal cases and stay out
+of the scored cohort. The shipped timer schedules products and slots, and
+checks the frozen setup fingerprint for each scored record. Privately
 retain the native references, input hashes and setup sheet. Require a
 second examiner to verify the keys and equivalence across products.
 Use plain text cells. Set `lawful` to `yes` only when permitted to use the
 evidence. Set `checked` to `yes` only after verification. If unavailable,
 enter `no`, report the unavailable pairing and withhold that study's
 verdict. A well-formed hash cannot establish authenticity or permission.
+Fill the competitive `setup.json` before either preflight or collection.
 
 ```sh
 python -m scripts.study_packet check comprehension "$study"
@@ -87,8 +92,8 @@ python -m scripts.study_packet check competitive "$trial"
 Use the consent, reset and grading instructions in the linked protocol.
 Read them before displaying the timer. Use these commands in place of
 the individual collector commands. They call the same timers and save
-the same v1 records. Run one command for one person in the correct
-study. Assign P01 through P10 in recruitment order within each cohort.
+the same v1 records. Run one command for one person in the correct study.
+Assign P01 through P10 for C-09 and P01 through P12 for C-11 in recruitment order.
 
 ```sh
 python -m scripts.study_packet collect comprehension "$study" P01
@@ -97,14 +102,15 @@ python -m scripts.study_packet collect competitive "$trial" P01
 
 Keep grades private while entering them. Never coach or repeat attempts.
 Stop at the first final answer or give-up. Mark any help as assisted and
-unanswered parts incorrect. Ask for permission before saving. Do not
-replace participants after an interruption or withdrawal. Delete a
-withdrawn file and all derived score copies. Withhold results for any
-incomplete cohort. Log only the number of interruptions separately.
+unanswered parts incorrect. Ask for permission before saving. Replace a
+participant only after a withdrawal, using the same code, as both protocols
+require. Delete the withdrawn file and all derived score copies. Withhold
+results for an incomplete cohort and report only counts of interruptions
+and withdrawals.
 
 ## Reconstruct and report
 
-Only after verifying ten real, eligible, consented sessions against the
+Only after verifying all real, eligible, consented sessions against the
 frozen protocol, use `--verified` for that study. It records the operator's
 attestation at invocation only. The program cannot prove provenance.
 Keep the detailed sheet private. Redirect only to a new, private file
@@ -125,8 +131,10 @@ builds, study conditions, interruptions and limitations alongside it.
   credit unaided answers regardless of time. Time and assistance can overlap.
 * C-11 reports the full and both-correct median reductions per opponent.
   Each must reach **25%**, without lower total or per-part accuracy.
-  Full medians use ten attempts per product. The paired denominator is
-  `both_correct`. Zero pairs yields a null reduction and no pass. Use the
-  original scorer verdict, never a rounded percentage.
+  Full competitive medians use twelve attempts per product. The paired denominator is
+  `both_correct`. Zero pairs yields a null reduction and no packet pass.
+  `protocol_passed` reports the shipped scorer's full-cohort verdict.
+  The packet's `passed` also requires the both-correct speed check.
+  These verdicts use exact comparisons before displaying percentages.
 
 The procedure never sends data or publishes a result.
