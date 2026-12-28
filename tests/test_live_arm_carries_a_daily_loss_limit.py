@@ -73,3 +73,136 @@ def test_unpriced_sell_waits_for_the_remaining_named_fills_and_never_caches_that
     assert complete.equity == Decimal(125)
     verified = daily_loss.observe(partial_state, complete, now=NOW + 60)
     assert measure(verified, []).equity == complete.equity
+
+
+@pytest.mark.parametrize(("venue", "pair"), [("kraken", "BTCUSD"), ("coinbase", "BTC-USD")])
+@pytest.mark.parametrize("cached_first", [False, True])
+def test_live_exit_deltas_share_one_fill_set_and_retire_cache_when_the_order_grows(home, venue, pair, cached_first):
+    identity = OwnershipIdentity(pack_id=PACK, venue=venue, pair=pair, mode="live")
+
+    def append_delta(offset):
+        journal.append(
+            {
+                "ts": NOW + offset,
+                "kind": "tick",
+                "venue": venue,
+                "pack": PACK,
+                "bar_ts": NOW * 1000,
+                "detail": {"pair": pair, "mode": "live", "resolved_coid": ORDER, "exit_qty": "1"},
+            }
+        )
+
+    def measure(fills, cached):
+        return daily_loss.measure(
+            home,
+            identity,
+            ownership=OwnershipProjection(Decimal(0)),
+            starting_cash=Decimal(100),
+            fills=fills,
+            candles=[SimpleNamespace(close=Decimal(10))],
+            cached=cached,
+            fee_bps=0,
+            hold_coid=lambda _: "",
+        )
+
+    append_delta(0)
+    first = Fill("first", "first", pair, "sell", Decimal(1), Decimal(10), NOW * 1000, order_coid=ORDER)
+    previous = daily_loss.observe(None, measure([first], {}), now=NOW) if cached_first else None
+    append_delta(1)
+    partial = measure([first], daily_loss.cached_cash_flows(previous))
+    assert (partial.equity, partial.reason, partial.priced) == (None, "fill_price_unknown", {})
+    state = daily_loss.observe(previous, partial, now=NOW + 1)
+    assert daily_loss.cached_cash_flows(state) == {}
+
+    second = Fill("second", "second", pair, "sell", Decimal(1), Decimal(15), NOW * 1000 + 1, order_coid=ORDER)
+    complete = measure([first, second], daily_loss.cached_cash_flows(state))
+    assert complete.equity == Decimal(125)
+    assert sum(map(Decimal, complete.priced.values())) == Decimal(25)
+    assert len(complete.priced) == 2
+    assert measure([], complete.priced).equity == Decimal(125)
+
+
+@pytest.mark.parametrize(("venue", "pair"), [("kraken", "BTCUSD"), ("coinbase", "BTC-USD")])
+def test_a_different_fill_of_the_same_live_stop_cannot_price_a_missing_named_fill(home, venue, pair):
+    identity = OwnershipIdentity(pack_id=PACK, venue=venue, pair=pair, mode="live")
+    journal.append(
+        {
+            "ts": NOW,
+            "kind": "tick",
+            "venue": venue,
+            "pack": PACK,
+            "bar_ts": NOW * 1000,
+            "detail": {
+                "pair": pair,
+                "mode": "live",
+                "resolved_coid": ORDER,
+                "stop_qty": "1",
+                "stop_fill_ids": ["named-fill"],
+            },
+        }
+    )
+
+    def measure(fills):
+        return daily_loss.measure(
+            home,
+            identity,
+            ownership=OwnershipProjection(Decimal(0)),
+            starting_cash=Decimal(100),
+            fills=fills,
+            candles=[SimpleNamespace(close=Decimal(10))],
+            cached={},
+            fee_bps=0,
+            hold_coid=lambda _: "",
+        )
+
+    other = Fill("other-fill", "other-fill", pair, "sell", Decimal(1), Decimal(10), NOW * 1000, order_coid=ORDER)
+    named = Fill("named-fill", "named-fill", pair, "sell", Decimal(1), Decimal(15), NOW * 1000 + 1, order_coid=ORDER)
+    pending = measure([other])
+    assert (pending.equity, pending.reason, pending.priced) == (None, "fill_price_unknown", {})
+    assert measure([other, named]).equity == Decimal(115)
+
+
+def test_live_stops_cannot_count_the_same_fill_twice_after_a_second_journal_row(home):
+    venue, pair = "kraken", "BTCUSD"
+    identity = OwnershipIdentity(pack_id=PACK, venue=venue, pair=pair, mode="live")
+    fill = Fill("named", "named", pair, "sell", Decimal(1), Decimal(15), NOW * 1000, order_coid=ORDER)
+
+    def append_stop(offset):
+        journal.append(
+            {
+                "ts": NOW + offset,
+                "kind": "tick",
+                "venue": venue,
+                "pack": PACK,
+                "bar_ts": NOW * 1000,
+                "detail": {
+                    "pair": pair,
+                    "mode": "live",
+                    "resolved_coid": ORDER,
+                    "stop_qty": "1",
+                    "stop_fill_ids": ["named"],
+                },
+            }
+        )
+
+    def measure(cached):
+        return daily_loss.measure(
+            home,
+            identity,
+            ownership=OwnershipProjection(Decimal(0)),
+            starting_cash=Decimal(100),
+            fills=[fill],
+            candles=[SimpleNamespace(close=Decimal(10))],
+            cached=cached,
+            fee_bps=0,
+            hold_coid=lambda _: "",
+        )
+
+    append_stop(0)
+    first = measure({})
+    assert first.equity == Decimal(115)
+    previous = daily_loss.observe(None, first, now=NOW)
+    append_stop(1)
+    duplicate = measure(daily_loss.cached_cash_flows(previous))
+    assert (duplicate.equity, duplicate.reason, duplicate.priced) == (None, "fill_price_unknown", {})
+    assert daily_loss.cached_cash_flows(daily_loss.observe(previous, duplicate, now=NOW + 1)) == {}

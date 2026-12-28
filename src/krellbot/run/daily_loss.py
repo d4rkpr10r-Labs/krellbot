@@ -30,6 +30,9 @@ quantity spans every record journaled under its coid: an entry
 ``run._account_intent`` sees ``partial``, then ``filled``, is two records,
 and fills that cover each on its own need not cover both. So the records
 are priced together, only from fills that cover all of them at once.
+Live exit deltas use the same whole-order rule. A new delta invalidates the
+cached value for the smaller set of records. Live stop rows keep their exact
+fill IDs, and a fill named by a stop cannot also price an exit.
 Paper fills always name their orders. Live adapters name a fill's order
 from the venue's own record of it: Kraken follows a trade's ``ordertxid`` to
 the order's ``cl_ord_id``, Coinbase a fill's ``order_id`` to the order's
@@ -183,12 +186,33 @@ def measure(
                 exits = _exit_coids(home, identity)
             return exits.get(bar_ts, set()) if isinstance(bar_ts, int) else set()
 
+        records = attributed_records(home, identity)
+        exit_prices: dict[int, Decimal | None] = {}
+        invalid_keys: set[str] = set()
+        ambiguous_stops: set[int] = set()
+        if identity.mode == "live":
+            stop_ids, ambiguous_stops = _live_stop_sources(records)
+            available = [fill for fill in fills if getattr(fill, "id", None) not in stop_ids]
+            exit_prices, invalid_keys = _live_exit_cash(
+                identity, records, available, fee, hold_coid, exit_coids, cached
+            )
+            invalid_keys.update(key for key, record in records if id(record) in ambiguous_stops)
+            cached = {key: value for key, value in cached.items() if key not in invalid_keys}
+
         def record_cash(record: dict, buy: Decimal | None = None) -> tuple[Decimal | None, str | None]:
+            if id(record) in ambiguous_stops:
+                return None, "fill_price_unknown"
             return _record_cash(
-                identity, record, fills=fills, fee=fee, hold_coid=hold_coid, exit_coids=exit_coids, buy=buy
+                identity,
+                record,
+                fills=fills,
+                fee=fee,
+                hold_coid=hold_coid,
+                exit_coids=exit_coids,
+                buy=buy,
+                live_exit=exit_prices.get(id(record)),
             )
 
-        records = attributed_records(home, identity)
         # Why a quantity had no price; kept as a set so the reason does not
         # depend on record order.
         unpriced: set[str] = set()
@@ -237,7 +261,7 @@ def measure(
             else:
                 cash += pending
                 qty = max(qty - stop_fill_qty, Decimal(0))
-        keys = frozenset(key for key, _record in records)
+        keys = frozenset(key for key, _record in records if key not in invalid_keys)
         if unpriced:
             return Measure(None, min(unpriced), priced, keys)
         return Measure(starting_cash + cash + qty * last_close, None, priced, keys)
@@ -387,6 +411,7 @@ def _record_cash(
     hold_coid: Callable[[str], str],
     exit_coids: Callable[[object], set[str]],
     buy: Decimal | None = None,
+    live_exit: Decimal | None = None,
 ) -> tuple[Decimal | None, str | None]:
     """The net cash of one attributed record, or ``(None, reason)`` when a quantity in it has no price.
 
@@ -410,7 +435,14 @@ def _record_cash(
         if side == "buy" and buy is not None:
             total += buy
             continue
-        if resolved is not None:
+        if name == "exit_qty" and identity.mode == "live":
+            if live_exit is None:
+                return None, "fill_price_unknown"
+            total += live_exit
+            continue
+        if name == "stop_qty" and identity.mode == "live":
+            coids, fill_ids = set(), ids
+        elif resolved is not None:
             # A reconciled record: the intent's own coid names its fills (an
             # exit hold's coid names the sell it holds), plus any stop fill ids.
             coids, fill_ids = {resolved}, ids
@@ -436,6 +468,78 @@ def _record_cash(
             return None, "entry_fill_unlinked" if side == "buy" else "fill_price_unknown"
         total += value
     return total, None
+
+
+def _live_stop_sources(records: list[tuple[str, dict]]) -> tuple[set[str], set[int]]:
+    """Disallow missing or reused stop fill IDs and reserve named fills for the stop rows."""
+    owners: dict[str, int] = {}
+    ambiguous: set[int] = set()
+    for _, record in records:
+        detail = record["detail"]
+        if _qty(detail, "stop_qty") == 0:
+            continue
+        ids = _fill_ids(detail)
+        if not ids:
+            ambiguous.add(id(record))
+        for fill_id in ids:
+            owner = owners.setdefault(fill_id, id(record))
+            if owner != id(record):
+                ambiguous.update((owner, id(record)))
+    return set(owners), ambiguous
+
+
+def _live_exit_cash(
+    identity: OwnershipIdentity,
+    records: list[tuple[str, dict]],
+    fills: list,
+    fee: Decimal,
+    hold_coid: Callable[[str], str],
+    exit_coids: Callable[[object], set[str]],
+    cached: dict[str, str],
+) -> tuple[dict[int, Decimal | None], set[str]]:
+    """Price one complete live exit order, regardless of how many deltas were journaled."""
+    groups: dict[str, list[int]] = {}
+    invalid: set[str] = set()
+    prices: dict[int, Decimal | None] = {}
+    for index, (key, record) in enumerate(records):
+        detail = record["detail"]
+        if _qty(detail, "exit_qty") == 0:
+            continue
+        declared = _text(detail.get("resolved_coid"))
+        candidates = {declared} if declared else exit_coids(record.get("bar_ts"))
+        if len(candidates) == 1:
+            groups.setdefault(next(iter(candidates)), []).append(index)
+        else:
+            invalid.add(key)
+
+    for coid, indexes in groups.items():
+        # A larger journaled order must be covered again in full. Old cache
+        # entries for a smaller cohort cannot keep counting after another delta.
+        if len(indexes) > 1:
+            cohort = hashlib.sha256("|".join(records[i][0] for i in indexes).encode("ascii")).hexdigest()[:32]
+            for index in indexes:
+                key, record = records[index]
+                records[index] = (f"{key}:{cohort}", record)
+        members = [records[i] for i in indexes]
+        if all(_decimal(cached.get(key)) is not None for key, _ in members):
+            continue
+        # Replace the cohort in one calculation whenever any member is missing.
+        invalid.update(key for key, _ in members)
+        quantities = [_qty(record["detail"], "exit_qty") for _, record in members]
+        if any(qty is None or qty <= 0 for qty in quantities):
+            continue
+        sizes = [qty for qty in quantities if qty is not None]
+        quantity = sum(sizes, Decimal(0))
+        value = _cash(identity.pair, "sell", quantity, fills, {coid}, set(), hold_coid, fee, whole=True)
+        if value is None:
+            continue
+        remaining = value
+        for qty, (_, record) in zip(sizes[:-1], members[:-1], strict=True):
+            share = value * qty / quantity
+            prices[id(record)] = share
+            remaining -= share
+        prices[id(members[-1][1])] = remaining
+    return prices, invalid
 
 
 def _buy_groups(records: list[tuple[str, dict]]) -> dict[str, list[int]]:
