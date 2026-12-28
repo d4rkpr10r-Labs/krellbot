@@ -3,7 +3,7 @@ import { DisclosureSection } from "../../components/disclosure/DisclosureSection
 import { PageHeader } from "../../components/page/PageHeader";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
-import { marketPath, PROVIDERS, type Book, type Level, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
+import { marketPath, PROVIDERS, type Book, type Level, type Market, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
 import { observationAge } from "./predictionFreshness";
 import { useSnapshot } from "./useSnapshot";
 import { discover, firstPage, groupNames, thresholds, type BrowseState } from "./discovery";
