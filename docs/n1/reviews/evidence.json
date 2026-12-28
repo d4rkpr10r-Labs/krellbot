@@ -1,0 +1,1302 @@
+{
+  "F-01": [
+    "Bind the original plan and track all 107 PRs",
+    "Unconfirmed workflow exceptions",
+    "Plan hash matched the upload and three tests passed"
+  ],
+  "R-01": [
+    "Persist the entry freeze across restarts and concurrent writes",
+    "Stale commits after a freeze and release",
+    "113 checks passed, including corrupt freeze state"
+  ],
+  "C-03": [
+    "Distinguish teaching modes, previews, signals and trades",
+    "A signal may look like an executed trade",
+    "The 390 by 844 tour regression passed"
+  ],
+  "F-03": [
+    "Reproduce the ETH mismatch and both frozen entry failures",
+    "Baseline defects must stay reproducible",
+    "ETH diverged at bar 10, both venues filled five units"
+  ],
+  "F-02": [
+    "Benchmark 30 paired cold and warm runs over 100,000 bars",
+    "Timing a stale row on an unverified host",
+    "All four hashes matched in 60 shared-host runs"
+  ],
+  "E-05": [
+    "Apply dated Kalshi fee waivers and preserve replay terms",
+    "Expired waivers may understate fees",
+    "Five YES cost 0.0875 in fees, zero under waiver"
+  ],
+  "O-01": [
+    "Send opted-in events to Telegram, Discord and Slack",
+    "Stale settings may undo an opt-out",
+    "Stale writes returned HTTP 409, 26 UI tests passed"
+  ],
+  "F-04": [
+    "Generate daily status and collect PR acceptance evidence",
+    "A closed PR may look accepted",
+    "Nine tracker checks covered supplemental PR links"
+  ],
+  "C-01": [
+    "Show coverage, fees and check schedules per instrument",
+    "File-only data may look current",
+    "Checked 24 spot venues and both event providers"
+  ],
+  "X-04": [
+    "Link research jobs and assign fills to the right wallet",
+    "Counting shared cash more than once",
+    "A shared wallet shortfall suppressed net P&L"
+  ],
+  "P-01": [
+    "Show research timings from queue to first visible summary",
+    "Double-counting parsing or rendering",
+    "Nine stages reconciled within 0.01 ms on two runs"
+  ],
+  "R-02": [
+    "Block frozen event entries while allowing settlement",
+    "A pending signal may cross a freeze",
+    "Zero arms and fills, one settlement, 124 tests passed"
+  ],
+  "D-01": [
+    "Search and filter Kalshi and Polymarket across pages",
+    "Repeated cursors may loop indefinitely",
+    "Both venues returned later-page hits, 97 checks passed"
+  ],
+  "T-01": [
+    "Validate bounded v1.1 order plans and preserve v1 packs",
+    "Malformed allocations or auto-arming",
+    "All 13 legacy pack digests stayed identical"
+  ],
+  "R-03": [
+    "Enforce freeze across spot, scheduler, MCP and Krell entries",
+    "Late commits or lost protective exits",
+    "1,325 checks passed, including freeze races"
+  ],
+  "C-02": [
+    "Explain coverage, costs and check timing before paper runs",
+    "Promising checks after a market closes",
+    "Both venues warned when close preceded the next check"
+  ],
+  "M-02": [
+    "Show fill model, resolution and unknown size on receipts",
+    "Inferring available depth from bars",
+    "Bar-only size stayed unknown, 118 checks passed"
+  ],
+  "C-04": [
+    "Show book age and next check for expiring markets",
+    "Clock skew may hide an expiring window",
+    "Six runs rotated through two slots"
+  ],
+  "R-04": [
+    "Show freeze state and prior commitments across paper views",
+    "Missing activity may be shown as zero",
+    "Chromium covered spot and both event providers"
+  ],
+  "R-05": [
+    "Keep exits managed on Stop and offer a confirmed close",
+    "Deleting a pack may orphan holdings",
+    "Exit management survived restart and pack deletion"
+  ],
+  "V-01": [
+    "Find the first mismatch and close tick stores before paging",
+    "Delayed checkpoint changes paper files",
+    "Index 10, all six reads unchanged after collection"
+  ],
+  "E-01": [
+    "Replay saved event packs with forecast identity and limits",
+    "Rounding may change asymmetric limits",
+    "Replay took 4.2 in funding to 5.165 in cash"
+  ],
+  "V-02": [
+    "Explain the first mismatch by data, gate, size or price",
+    "Missing evidence may appear to match",
+    "Missing wallet price and gaps stayed unknown"
+  ],
+  "M-06": [
+    "Compare fixed and trailing stops on identical paper bars",
+    "Variant runs may overwrite history",
+    "ETH trailing exit at bar 10, fixed exit at bar 11"
+  ],
+  "R-06": [
+    "Separate exposure by asset, currency and funding pool",
+    "Combining USD and pUSD or shared cash",
+    "Shared cash counted once, settlement stayed in pool"
+  ],
+  "E-02": [
+    "Label scenario variants and report seven replay hashes",
+    "A scenario edit may hide changed inputs",
+    "All seven hashes repeated for three observations"
+  ],
+  "V-03": [
+    "Preserve tick prices and reconciliation gates separately",
+    "Changing existing journal bytes",
+    "Cleared hold persisted on reread, 50 checks passed"
+  ],
+  "E-03": [
+    "Reject unverifiable event books and isolate replay balances",
+    "Wrong token or frame order may pass",
+    "Swapped tokens and reordered frames were rejected"
+  ],
+  "T-02": [
+    "Repeat paper DCA buys up to a spending cap while holding",
+    "Duplicate buys or fees over the cap",
+    "Buys of 25, 25 and 10 respected a cap of 60"
+  ],
+  "M-04a": [
+    "Compare six bar and cost scenarios on the same history",
+    "Return deltas may hide decision changes",
+    "Normal close changed 10 decisions, first at bar 4"
+  ],
+  "P-02": [
+    "Reuse research results for summaries and decision details",
+    "Stale cached results or changed hashes",
+    "Four hashes held across 60 shared-host cases"
+  ],
+  "P-03": [
+    "Bind public synthetic tape timings to ordered evidence",
+    "Accepting reordered inputs",
+    "30 samples each produced 24 events and 10 fills"
+  ],
+  "R-07": [
+    "Cap exposure across related event contracts",
+    "Opposite outcomes may evade a family cap",
+    "Tightening the cap refunded reserved cash"
+  ],
+  "D-02": [
+    "Save a cross-page watchlist with provider coverage",
+    "Colliding identifiers across providers",
+    "Both venues survived restart, 46 checks passed"
+  ],
+  "V-04": [
+    "Open the first mismatch and its journal, rule and fills from Run",
+    "Links may point to a previous selection",
+    "Chromium found ETH index 10 and verified Back"
+  ],
+  "M-05": [
+    "Use shorter candles to order stop and target touches",
+    "Assuming order inside a single candle",
+    "Separate touches resolved, same candle stayed ambiguous"
+  ],
+  "F-02a": [
+    "Prevent a false On flash for a confirmed paused market",
+    "Early pause while a read is pending",
+    "Both first-paint directions, 16 tests and hosted CI"
+  ],
+  "E-04": [
+    "Explain event replay differences and rerun one decision",
+    "Equal cash can mask swapped decisions",
+    "Swapped decisions detected at index 0"
+  ],
+  "T-04": [
+    "Scale into paper positions and take profits in stages",
+    "Oversized stop after a partial sale",
+    "Bought 40 then 60, sold 30 percent then the rest"
+  ],
+  "D-03": [
+    "Schedule watched event recordings and preserve gaps on restart",
+    "Duplicate observations during freeze",
+    "Ten markets recorded in passes of 4, 4, 2 and 0"
+  ],
+  "M-01": [
+    "Read public Kraken and Coinbase spot books on demand",
+    "Using Kraken timestamps as sequence IDs",
+    "14 reader and capture checks passed"
+  ],
+  "V-05": [
+    "Link decision markers to source bars, rules and receipts",
+    "Gap fill attached to the wrong bar",
+    "ETH stop raised on bar 9, gap fill on bar 10"
+  ],
+  "R-07a": [
+    "Start chart reads before announcing a paper market switch",
+    "Old chart shown for a new market",
+    "20 chart and selection checks passed across five files"
+  ],
+  "E-04b": [
+    "Inspect and rerun a disputed event decision in Markets",
+    "Stale results after editing a comparison",
+    "13 event comparison UI tests passed"
+  ],
+  "R-08": [
+    "Apply four spot entry protections in paper and backtests",
+    "Locks may last longer in one mode",
+    "All four unlocked on matching bars in both modes"
+  ],
+  "M-01b": [
+    "Record watched spot books with local sequences and gaps",
+    "Failed reads may escape the budget",
+    "Sequence advanced from 1 to 3 across a failed read"
+  ],
+  "C-05": [
+    "Explain market, trigger, order size and loss before Start",
+    "A stale choice may arm before review",
+    "Snapshots covered three starters and both venues"
+  ],
+  "D-04": [
+    "Run continuous paper checks and captures within a budget",
+    "Stopped holdings may miss settlement",
+    "Six slots rotated, a stopped holding settled once"
+  ],
+  "T-03": [
+    "Simulate weighted grids with crossing and recorded depth",
+    "Reusing depth or overspending the cap",
+    "A cap of 80 bought four at 10 and five at 8"
+  ],
+  "M-01c": [
+    "Schedule opt-in spot recording and pin the four fixture clocks",
+    "Unrequested reads or a false close",
+    "Zero default reads and four rollover checks passed"
+  ],
+  "E-06": [
+    "Model queue position and latency in event depth replay",
+    "Invalid prices hidden by competing orders",
+    "Nine ahead and 1 s delay cut two contracts to one"
+  ],
+  "P-06": [
+    "Verify the public tape with an independent interpreter",
+    "Comparing speed before outputs agree",
+    "Six digests, 24 events and 10 fills matched"
+  ],
+  "T-03b": [
+    "Run a grid replay and inspect per-level results in Strategies",
+    "Edits may leave stale results visible",
+    "Browser replay showed five fills and 378 cash"
+  ],
+  "R-09": [
+    "Freeze paper entries on combined loss or missing marks",
+    "Wrong bid or mixing unlike currencies",
+    "Losses of 1 and 0.5875 breached 1.50 and froze both"
+  ],
+  "D-05": [
+    "Show missed market checks and honor provider retry delays",
+    "Coverage after a restart or rate limit",
+    "Mock p95 was 14.25 s at 10 markets and 37.25 s at 40"
+  ],
+  "V-05a": [
+    "Open a signal or fill at its original bar on a zoomed chart",
+    "Overlapping markers and delayed fills",
+    "37 UI tests passed and Chromium saw no console errors"
+  ],
+  "M-03": [
+    "Simulate spot fills level by level with fees and unfilled size",
+    "Limit enforcement on each book level",
+    "Five-unit buy filled two and left three unfilled"
+  ],
+  "P-05": [
+    "Benchmark both event venues and a ten-market paper rotation",
+    "Mock ages versus live provider latency",
+    "810 simulated ages had 15.249 s p95 and no gaps"
+  ],
+  "M-07": [
+    "Share recorded spot depth across queued simulated orders",
+    "Reusing exhausted depth or charging twice",
+    "Two available units filled as 1.5, then 0.5, then 0"
+  ],
+  "S-01": [
+    "Keep one forecast per event horizon even when no trade fills",
+    "Duplicate samples or omitted skips",
+    "51 tests passed, including one settlement on two reads"
+  ],
+  "T-11": [
+    "Set paper limit expiry and time exits from the first fill",
+    "Old bids returning after pause or freeze",
+    "Freeze and pause tests blocked old bids on retry"
+  ],
+  "R-11": [
+    "Apply pause, stop and freeze rules across all paper venues",
+    "New buys between sizing and confirmation",
+    "Three stale buy cases refused, 378 tests passed"
+  ],
+  "V-06": [
+    "Compare static and ratcheting stops at a disputed decision",
+    "Replacing original paper evidence",
+    "ETH stopped at index 10 with ratchet and 11 without"
+  ],
+  "S-02": [
+    "Group related events before locking the forecast holdout",
+    "Overlapping outcomes leaking into training",
+    "68 checks passed, including a damaged reveal flag"
+  ],
+  "T-05": [
+    "Rebalance a BTC and ETH basket from one paper wallet",
+    "Funding purchases with net sale proceeds",
+    "All final weights within 0.05 points of target"
+  ],
+  "P-04": [
+    "Keep extrema and trade markers when zooming long histories",
+    "Detail selection drifting to a nearby bar",
+    "Warm p95 was 95 ms over 30 clicks on shared CPU"
+  ],
+  "X-07": [
+    "Run two research jobs concurrently and show waiting capacity",
+    "Concurrent jobs crossing the holdout lock",
+    "Two ran, eight waited and job 11 received HTTP 429"
+  ],
+  "X-01": [
+    "Record pack, costs, versions and ordered evidence in one file",
+    "Changed inputs or wrong-market fills",
+    "43 checks passed after Windows lockfile fix"
+  ],
+  "V-07": [
+    "Line up paper, replay and backtest views at one timestamp",
+    "Missing timestamps causing false matches",
+    "ETH index 10 difference survived a workstation restart"
+  ],
+  "T-05b": [
+    "Inspect basket targets, drift and fills in Strategies",
+    "Freeze hiding drift outside target bands",
+    "Four fills met targets, freeze left three and drift"
+  ],
+  "R-12": [
+    "Show observed marks and flag missing or stale paper prices",
+    "Using a slipped fill as the current price",
+    "Observed close stayed at 10 despite a higher buy fill"
+  ],
+  "E-07": [
+    "Stream large event recordings and page replay decisions",
+    "Truncated uploads or unbounded memory",
+    "10,000 observations with 50 levels per side passed"
+  ],
+  "S-03": [
+    "Score frozen forecasts against contemporaneous midpoints",
+    "Future quotes filling observation gaps",
+    "Fixture Brier scores were 0.065 versus midpoint 0.25"
+  ],
+  "X-06": [
+    "Run seeded loss, return and entry-rule studies on saved jobs",
+    "Stale seed or mismatched trade evidence",
+    "Seed 123 matched across precisions for 1,024 draws"
+  ],
+  "X-02": [
+    "Verify a replay in order and show its first changed decision",
+    "Equal final cash hiding reordered actions",
+    "Swapped actions flagged at index 2 despite equal cash"
+  ],
+  "C-06": [
+    "Try four stop distances in an offline ETH example",
+    "Tutorial diverging from replay results",
+    "All eight trials reproduced from the same inputs"
+  ],
+  "T-06": [
+    "Model short funding, margin and liquidation in isolated replay",
+    "Mark extremes triggering liquidation",
+    "Borrowed short covered at 105 and left 896 of 1,000"
+  ],
+  "V-08a": [
+    "Store full dated equity and reference prices beside receipts",
+    "Mixing two jobs with identical receipts",
+    "132 bars preserved the original 64-point receipt"
+  ],
+  "X-03": [
+    "Inspect detached drafts and match local inputs by digest",
+    "Private data exposure or script execution",
+    "79 tests passed, including planted secrets and paths"
+  ],
+  "V-07a": [
+    "Record a private keep, pause or retire decision against a run",
+    "A note inadvertently changing paper state",
+    "Only the review log changed across the ETH fixture"
+  ],
+  "T-06b": [
+    "Inspect funding receipts and liquidation losses in Strategies",
+    "Old result surviving a mark edit",
+    "Mobile replay showed 104.5 USDT uncovered"
+  ],
+  "R-10": [
+    "Review paper exposure, family limits and protection status",
+    "Stale protection status after rearming",
+    "Dashboard passed at 390 and 1440 pixels in Chromium"
+  ],
+  "X-07b": [
+    "Opt into 16 walk-forward folds with 256 trials per fold",
+    "Checkpoint recovery losing trial results",
+    "Recovered all 34 trials after a checkpoint failure"
+  ],
+  "X-05": [
+    "Distinguish future data leaks from warm-up and candle edits",
+    "False warnings from corrected history",
+    "Three seeded leaks traced to the first affected step"
+  ],
+  "V-07b": [
+    "Review paper and replay counts beside local decision history",
+    "Confusing a retire note with a stop command",
+    "Retire note left run controls active after refresh"
+  ],
+  "X-07c": [
+    "Score walk-forward trials in parallel and preserve their order",
+    "Workers changing order or opening holdouts",
+    "Two folds matched serial receipts with zero reveals"
+  ],
+  "S-04": [
+    "Inspect forecast calibration, paired errors and uncertainty",
+    "Showing an interval from one event family",
+    "47 checks passed with one-group uncertainty hidden"
+  ],
+  "S-05": [
+    "Score unverified forecast files outside the local registry",
+    "Late quotes replacing missing midpoints",
+    "YES and NO example scored 0.065 versus 0.25"
+  ],
+  "T-07": [
+    "Accept signed local TradingView alerts for paper entries",
+    "Replay after restart or freeze release",
+    "171 tests passed, including stale and duplicate alerts"
+  ],
+  "C-08": [
+    "Try three allocations offline on every starter strategy",
+    "Showing a receipt from a changed starter",
+    "Nine runs reproduced all starter allocation examples"
+  ],
+  "S-06": [
+    "Hide forecast scores when independent coverage is too low",
+    "Sparse cases implying a forecast advantage",
+    "99 forecasts, 29 families or 79% yielded counts only"
+  ],
+  "X-10": [
+    "Transfer experiments and verify them on a second workstation",
+    "Running a draft before explicit approval",
+    "Second home verified 50 steps at 390 pixels"
+  ],
+  "T-07b": [
+    "Pair a local sender to forward signed paper alerts",
+    "Secret leakage or accepting old alerts",
+    "Authenticated sender armed one run exactly once"
+  ],
+  "O-02": [
+    "Stream paper health, queue capacity and next checks to Operations",
+    "Guessing check times while offline",
+    "Browser saw freeze and release at two widths"
+  ],
+  "V-08": [
+    "Zoom dated return and drawdown charts and export trades as CSV",
+    "Losing prior peaks or same-bar stop exits",
+    "Every CSV cell matched the 24-bar ETH analysis"
+  ],
+  "C-07": [
+    "Explain book waits using offline Kalshi and Polymarket examples",
+    "Treating repeated timestamps as new books",
+    "Both three-frame replays left home files unchanged"
+  ],
+  "Q-03": [
+    "Bind local contract approval to exact rules and settlement terms",
+    "Approval persisting after terms change",
+    "49 checks passed, including conflicting verdict keys"
+  ],
+  "X-08": [
+    "Try seeded Bayesian proposals on development data only",
+    "Holdout scores steering proposals",
+    "Two runs matched 12 trials each with zero reveals"
+  ],
+  "O-03": [
+    "Read status and freeze entries via signed local webhooks",
+    "Replaying a freeze after local release",
+    "Local server refused a replay after release"
+  ],
+  "T-08": [
+    "Simulate maker orders, reservations and partial fills",
+    "Mistaking a price touch for a fill",
+    "Two later crossings filled one unit each"
+  ],
+  "V-09": [
+    "Compare five or more saved revisions under matching conditions",
+    "Comparing different fees or data windows",
+    "Five verified revisions appeared after restart"
+  ],
+  "C-10": [
+    "Draft starter packs from a bounded English request",
+    "Mixed instructions triggering extra actions",
+    "104 checks passed, English drafts could not run"
+  ],
+  "Q-01": [
+    "Pin BTC price references and deadlines before event forecasts",
+    "Late candles rewriting earlier forecasts",
+    "Late candle left all prior evidence unchanged"
+  ],
+  "D-06": [
+    "Validate event and spot stream snapshots with REST fallback",
+    "Sequence gaps after a stream interruption",
+    "121 checks passed, including a sequence rollback"
+  ],
+  "T-08b": [
+    "Inspect maker fills and cancellations in a two-sided replay",
+    "Confusing replay balances with paper funds",
+    "Freeze cancelled the bid and still allowed one sale"
+  ],
+  "O-04": [
+    "Read watchlists, masked forecasts and paper evidence via MCP",
+    "Sparse or locked forecast scores leaking",
+    "MCP returned the ETH difference at index 10"
+  ],
+  "C-09": [
+    "Time and score consented spot and event comprehension tasks",
+    "Counting assisted or late answers",
+    "23 automated checks covered consent and scoring"
+  ],
+  "X-09": [
+    "Separate portfolio capital by venue, quote asset and interval",
+    "One venue drawing on another wallet",
+    "Halving Coinbase funds left Kraken ledger unchanged"
+  ],
+  "D-06b": [
+    "Stream books, confirm stop lock refusal and fix Krell highlighting",
+    "Budget overruns and stale stop refusals",
+    "Four mock channels closed, 177 Krell checks passed"
+  ],
+  "V-10": [
+    "Filter paper and replay refusals and highlight Krell replies",
+    "Missing fills can look like refusals",
+    "Browser reopened the daily loss hold at bar four"
+  ],
+  "M-04": [
+    "Compare immediate and delayed fills at one or up to 50 levels",
+    "Book gaps can look like zero liquidity",
+    "19 depth and queue checks passed"
+  ],
+  "D-06c": [
+    "Restrict optional Kalshi login to the market data socket",
+    "Credentials sent to a different host",
+    "57 stream and scheduler tests passed"
+  ],
+  "T-09": [
+    "Check Hyperliquid and HollaEx spot terms before paper orders",
+    "Stale prices, lot steps and base fees",
+    "416 tests covered venue rules and precision"
+  ],
+  "O-04a": [
+    "Save and reopen five types of local MCP proposals",
+    "A saved proposal must never arm a run",
+    "178 checks covered drafts, freeze and verification"
+  ],
+  "Q-02": [
+    "Compare BTC forecasts with the prior and event midpoint",
+    "Late input or unequal scoring samples",
+    "128 BTC, forecast and replay checks passed"
+  ],
+  "D-09": [
+    "Preview Kalshi imports with gaps and unmatched trades",
+    "Confirmed bytes must match the preview",
+    "40 Python import and history checks passed"
+  ],
+  "Q-05": [
+    "Run a joint BTC and event pack in isolated paper mode",
+    "Late BTC data or missing later depth",
+    "Two contracts filled, fee 0.035, payout 2"
+  ],
+  "C-11": [
+    "Balance competitor tasks and avoid redundant paper file writes",
+    "Scoring bias or lost config changes",
+    "25 kit checks, 325 combined passes, no human results"
+  ],
+  "D-10": [
+    "Show book ages and compare REST with streaming per market",
+    "Synthetic ages mistaken for public data",
+    "30 synthetic pairs qualified, REST fallback reset it"
+  ],
+  "Q-04": [
+    "Simulate opposing venue orders and show unmatched contracts",
+    "One leg may lack executable depth",
+    "Ten versus six left four unmatched"
+  ],
+  "D-07": [
+    "Explain new, moving and closing markets from watch history",
+    "Comparing unrelated midpoint readings",
+    "58 discovery and trial tests passed"
+  ],
+  "S-05a": [
+    "Review imported forecast scores separately in Markets",
+    "Thin history could imply proven skill",
+    "99 scored forecasts showed counts only"
+  ],
+  "C-12": [
+    "Review an expiring local model estimate before registration",
+    "Edited or expired estimates accepted",
+    "0.75 forecast scored 0.0625 Brier on YES"
+  ],
+  "Q-07": [
+    "Find aligned or inverse venue pairs and compare fees",
+    "Similar titles can hide opposite terms",
+    "Inverted candidate stayed blocked by orientation"
+  ],
+  "Q-06": [
+    "Export an event study and verify its ordered results elsewhere",
+    "Altered fills can preserve the final sum",
+    "106 checks included fabricated study evidence"
+  ],
+  "D-07a": [
+    "See why a market surfaced and try its two recorded books",
+    "Changed input or a partial public scan",
+    "Three guarded browser checks passed"
+  ],
+  "X-07d": [
+    "Check serial and parallel walk-forward results at 16 folds",
+    "Worker order may change fills or balances",
+    "Each run scored 4,096 trials and 41,024 fills"
+  ],
+  "T-09b": [
+    "Apply native fees and guard paper state and scroll targets",
+    "Lost focus or misleading Pause state",
+    "27 trace checks plus 198 Guided Run cases passed"
+  ],
+  "E-07b": [
+    "Reuse earlier ledger entries during isolated event replay",
+    "A rollback may leave stale replay state",
+    "32 frames needed at most 160 ledger updates vs 1,623"
+  ],
+  "X-09b": [
+    "Show each portfolio pool’s own fill model and interval",
+    "A model could attach to the wrong pool",
+    "1h and 4h runs kept separate model records"
+  ],
+  "Q-07a": [
+    "Approve exact contract terms and inspect both unmatched legs",
+    "Old approval surviving a changed form",
+    "Five contracts, three matched and two left unmatched"
+  ],
+  "D-08": [
+    "Track and refresh a public Polymarket wallet locally",
+    "Repeated legs or wrong wallet identity",
+    "92 wallet history and related checks passed"
+  ],
+  "Q-05b": [
+    "Inspect, save and replay a joint BTC draft in Markets",
+    "Unowned revisions or stale evidence",
+    "11 UI tests and one phone browser case passed"
+  ],
+  "R-08b": [
+    "Keep entry protections active in cost-only reruns",
+    "Omitted traces can hide blocked buys",
+    "Gross and stressed returns matched full runs"
+  ],
+  "S-06a": [
+    "Preview purged forecast coverage before locking the split",
+    "Preview must never reveal held-out scores",
+    "Sparse lock at 320 px left outcomes sealed"
+  ],
+  "Q-06b": [
+    "Verify a portable study and replay one disputed decision",
+    "A single rerun cannot verify every row",
+    "20 UI and two guarded browser checks passed"
+  ],
+  "D-08a": [
+    "Replay public wallet buys with separate cash and skip reasons",
+    "Reusing spent depth across copied buys",
+    "77 wallet simulation and related checks passed"
+  ],
+  "T-09c": [
+    "Schedule Hyperliquid and HollaEx paper checks",
+    "Missing fee terms or stale candles",
+    "465 tests covered paper venues and accounting"
+  ],
+  "T-09d": [
+    "Show eligible public paper pairs and fees before selection",
+    "Extra pairs leaking into defaults",
+    "32 tests passed for picker and market coverage"
+  ],
+  "T-10": [
+    "Label schedules, ladders and baskets by executable behavior",
+    "Teaching examples mistaken for execution",
+    "86 Python and 18 UI checks passed"
+  ],
+  "T-09e": [
+    "Keep installment limits and exits aligned with net holdings",
+    "Unsupported orders mutating the wallet",
+    "257 checks included direct wallet refusals"
+  ],
+  "C-09a": [
+    "Keep the ETH evidence control reachable on a small phone",
+    "Touch target smaller than 44 pixels",
+    "Three automated paths passed at 390 by 844"
+  ],
+  "X-09c": [
+    "Verify every portfolio ledger against its own inputs",
+    "Rehashed list credits an unrelated pack",
+    "Tampered study lost its link to the wrong pack"
+  ],
+  "F-04a": [
+    "Check all four waves against main and each linked probe",
+    "Open work mistaken for delivered work",
+    "107 plan entries appeared once across four waves"
+  ],
+  "V-10a": [
+    "Explain protected entries and same-bar holds in replay",
+    "Equal holds reported as different",
+    "42 focused and 74 attribution tests passed"
+  ],
+  "O-01a": [
+    "Notify on a ten-point watchlist move across comparable books",
+    "Removed watches receiving stale alerts",
+    "Removal during an active read blocked the alert"
+  ],
+  "R-08c": [
+    "Recheck scheduled buys and protect Stop from open readers",
+    "A missed pause or a blocked Windows stop",
+    "183 checks, six stop cases on 12 source variants"
+  ],
+  "Q-07b": [
+    "Recheck fee and waiver expiry before pricing a pair",
+    "Expired fees used to justify a fill",
+    "All four pre-expiry controls passed"
+  ],
+  "D-08b": [
+    "Inspect wallet activity, test a paper copy and remove history",
+    "Wrong contract copied from public activity",
+    "One fill and one skip at 390 and 1440 pixels"
+  ],
+  "Q-06c": [
+    "Compare BTC alternatives only on a shared resolved sample",
+    "Sparse groups or rounded coverage",
+    "100 of 126 fell short, 100 of 125 met coverage"
+  ],
+  "T-10b": [
+    "Check exported pack revisions and show supported actions",
+    "Private data in another revision",
+    "Three imported formats stayed in draft"
+  ],
+  "R-10a": [
+    "Include public paper wallets and fees in risk and Operations",
+    "Removed runs hiding remaining holdings",
+    "Two browser checks passed at 390 and 1440 px"
+  ],
+  "O-02a": [
+    "Separate foreground capture health from hourly scheduling",
+    "A status read could refresh stale data",
+    "Both browser widths showed limits from an offline pass"
+  ],
+  "E-07c": [
+    "Preview event recording contents before replay",
+    "Replay of a file changed since preview",
+    "200 Python, 25 UI and three browser checks passed"
+  ],
+  "O-04b": [
+    "Fit English drafts and protection limits into MCP tool lists",
+    "Context limits dropping a required field",
+    "Both lists used 5,974 of 6,000 bytes"
+  ],
+  "P-05a": [
+    "Preserve paper evidence across two book valuation methods",
+    "Duplicate marks or shifted timestamps",
+    "Both runs recorded 60 captures and 10 orders"
+  ],
+  "Q-06d": [
+    "Start a joint decision study and fix first-reply highlighting",
+    "Changed input could retain an old result",
+    "Five API cases and 177 Krell checks passed"
+  ],
+  "F-04b": [
+    "Compare release policy and authorization with the control",
+    "Paper freeze confused with live authority",
+    "Protected files matched on all 156 checked heads"
+  ],
+  "M-03b": [
+    "Check a simulated opening fill against recorded spot depth",
+    "Using a later book at an earlier fill",
+    "Two units at 100 and 101 cost 0.2005 USD in fees"
+  ],
+  "T-03c": [
+    "Advance a saved paper grid one observation at a time",
+    "Closing against insufficient bid size",
+    "Ten checks covered partial exits and freeze races"
+  ],
+  "T-05c": [
+    "Carry one basket wallet across aligned paper observations",
+    "An incomplete basket changing holdings",
+    "Freeze allowed reductions while blocking buys"
+  ],
+  "R-09a": [
+    "Recheck the loss limit as soon as a paper exit fills",
+    "Fees alone can breach the loss cap",
+    "94 checks covered stops, sales and loss freezes"
+  ],
+  "T-06c": [
+    "Track funding and liquidation in forward paper accounts",
+    "Borrowed assets hiding a margin loss",
+    "Two funding observations moved 4 USDT per side"
+  ],
+  "P-04a": [
+    "Keep large-history selections stable across fills and reloads",
+    "A late reply can replace newer evidence",
+    "81 checks passed, including keyboard navigation"
+  ],
+  "C-08a": [
+    "Show a pinned example before starting a separate paper run",
+    "Tutorial settings leaking into a run",
+    "Paper filled five YES on Kalshi, five NO on Polymarket"
+  ],
+  "T-03d": [
+    "Manage grid, basket and margin paper accounts in Strategies",
+    "Stale receipt allowing another step",
+    "26 UI and 74 Python checks passed"
+  ],
+  "X-10b": [
+    "Verify a portable experiment with a private research CSV",
+    "CSV leakage or holdout overlap",
+    "Six bars reproduced across two homes, 90 tests passed"
+  ],
+  "T-08c": [
+    "Carry paper quotes and reserved funds across book updates",
+    "Resting bids crossing after a freeze",
+    "54 passed, partial fills survived restart"
+  ],
+  "R-12a": [
+    "Tie paper prices, fills and settlement to the original contract",
+    "Swapped tokens paying the wrong holding",
+    "92 passed, original pair paid once under freeze"
+  ],
+  "X-06a": [
+    "Check counts and ranges before displaying seeded study results",
+    "Contradictory counts and probabilities",
+    "13 passed, Chromium repeated three diagnostics"
+  ],
+  "X-08a": [
+    "Verify optimizer settings, trials and holdout before display",
+    "Hidden holdout reveal or cost mismatch",
+    "36 passed, six trials left the holdout lock unchanged"
+  ],
+  "D-07b": [
+    "Put search first in Markets and add keyboard shortcuts",
+    "Search visibility on narrow screens",
+    "Nine browser checks passed in combined rehearsal"
+  ],
+  "D-03a": [
+    "Replay a recorded watch with a saved pack and mask private results",
+    "Missing intervals or outcome disclosure",
+    "Both venues replayed, all 320 frames retained depth"
+  ],
+  "T-08d": [
+    "Manage paper quotes and inspect the bid used to close",
+    "Stale quotes authorizing another step",
+    "26 unit and two browser checks passed"
+  ],
+  "S-06b": [
+    "Withhold disputed outcomes and unverified labels from forecasts",
+    "Reopened markets still marked settled",
+    "90 Python and 31 UI passed, Brier scores matched"
+  ],
+  "M-04b": [
+    "Stress an earlier opening fill at different depths and delays",
+    "Mixing fee schedules or delay origins",
+    "35 Python and 35 UI passed, gaps withheld delayed fills"
+  ],
+  "T-10c": [
+    "Label which plans support schedules, forward paper or replay",
+    "Unsupported plans offered for trading",
+    "101 Python and 17 UI checks passed"
+  ],
+  "Q-02a": [
+    "Protect held-out event families and reject future labels",
+    "Results leaking into decision inputs",
+    "133 passed, valid quote kept the earlier 0.45 midpoint"
+  ],
+  "R-04a": [
+    "Refresh frozen accounts and read the paper ledger on each check",
+    "Stale release or stale ledger snapshot. Own the Start reset for #1122",
+    "42 Python, 627 UI and four Chromium at 1280 and 390"
+  ],
+  "D-03b": [
+    "Inspect recording ranges and replay verified bytes in Markets",
+    "Download differing from replay input",
+    "Both venues matched seven digests offline at 390 px"
+  ],
+  "D-03c": [
+    "Recheck linked event holdouts before releasing watch recordings",
+    "Sibling locked during file preparation",
+    "132 passed, reveal restored the same checked bytes"
+  ],
+  "T-10d": [
+    "Enter forward bars, basket legs, depth and rates without JSON",
+    "Stale forms or rates entered before due",
+    "42 Python and 13 UI checks passed"
+  ],
+  "R-10b": [
+    "Expire each currency valuation with its oldest verified mark",
+    "Stale marks letting new entries through",
+    "66 Python and 11 UI passed including exact expiry"
+  ],
+  "C-04a": [
+    "Timestamp confirmed paper status separately from stop and quote",
+    "A failed read appearing newly confirmed",
+    "J5.4, J7.3 and J10.2 passed together in Chromium"
+  ],
+  "T-10e": [
+    "Start forward paper with explicit cash, fees and warmup candles",
+    "Implicit grid choice or uncapped fees",
+    "25 UI tests passed after the basket fee correction"
+  ],
+  "R-10c": [
+    "Separate bid reserves, cost basis and marked paper equity",
+    "Counting reserved bids as spendable cash",
+    "43 Python and 12 UI passed including partial sales"
+  ],
+  "X-10c": [
+    "Export exact UTC ranges and initialize SQLite atomically",
+    "Edited ranges or partial ledger creation",
+    "Five export journeys and rollback checks passed"
+  ],
+  "V-10b": [
+    "Inspect scheduled buys, exits and blocks in Why different?",
+    "Wrong run or duplicate receipt shown",
+    "78 Python and eight UI passed, freeze at 50 of 60"
+  ],
+  "O-02b": [
+    "List manual paper accounts and pending exits in Operations",
+    "Hidden exits when the scheduler is empty",
+    "45 Python and 87 UI checks passed"
+  ],
+  "S-06c": [
+    "Bind forecast prices and settlement to reviewed outcome tokens",
+    "Remapped winners entering scores",
+    "150 Python and 32 UI passed, 14 identity probes green"
+  ],
+  "F-04c": [
+    "Use one revision list for the pinned issue and wave reports",
+    "Closed replacement hiding an active PR",
+    "37 reporting checks passed, 107 primaries tracked"
+  ],
+  "E-03b": [
+    "Reject premature settlements and preserve unresolved holdings",
+    "Cash paid on a future final result",
+    "20 new probes passed, 328 in the broader suite"
+  ],
+  "T-10f": [
+    "Use the validated draft bytes for research and paper starts",
+    "A swapped file reusing prior approval",
+    "107 passed including changes to confirmed drafts"
+  ],
+  "Q-06e": [
+    "Enforce import holdouts and keep Search stable as fonts load",
+    "Bypassed locks and missed button presses",
+    "104 replay checks and 16 browser cases passed"
+  ],
+  "R-11a": [
+    "Keep catch-up entries frozen and recheck quote expiry",
+    "Delayed fills using expired permission",
+    "93 checks passed including restart and clock rollback"
+  ],
+  "Q-06f": [
+    "Check full study recordings and reject conflicting payouts",
+    "Same outcome label hiding changed payout",
+    "103 checks passed including disputed settlements"
+  ],
+  "Q-06g": [
+    "Show which field changed in a disputed frozen decision",
+    "Disclosing private rejection reasons",
+    "36 UI, 25 Python and three browser journeys passed"
+  ],
+  "Q-06h": [
+    "Recheck protected families when a pinned Discovery trial runs",
+    "An old pin revealing a sealed outcome",
+    "28 Python and four UI passed, stale pin returned 409"
+  ],
+  "T-10g": [
+    "Offer nine inspectable practice plans as editable drafts",
+    "Replaced edits or unconfirmed arming",
+    "J10.8 bought 25, 25 and 10 USD then hit the cap"
+  ],
+  "C-08b": [
+    "Name both practice choices on the first screen",
+    "Hidden simulation notice at phone widths",
+    "143 tests and eight Chromium checks passed"
+  ],
+  "T-10h": [
+    "Keep infeasible basket allocations in draft before first use",
+    "Asset aliases or weights exceeding cap",
+    "511 checks passed, 80% target blocked by 79% cap"
+  ],
+  "C-08d": [
+    "Show pinned runs in both pickers and verify pause eligibility",
+    "Wrong draft receipt or stale pause state",
+    "55 picker checks and 40 pause checks passed"
+  ],
+  "C-08c": [
+    "Compare two pinned inputs on each of nine paper examples",
+    "Copying trial settings into a new draft",
+    "Nine synthetic pairs showed smaller first fills"
+  ],
+  "D-06d": [
+    "Allow one authenticated watch session per home with Stop",
+    "Duplicate capture or advancing paper runs",
+    "122 passed, four fixture feeds kept freeze engaged"
+  ],
+  "P-06a": [
+    "Check both interpreters before recording spot benchmark timings",
+    "False agreement or machine drift",
+    "30 samples matched six digests, ten fills each"
+  ],
+  "T-10i": [
+    "Reject duplicate strategy fields in the editor and API",
+    "Escaped key overriding a risk limit",
+    "257 Python and 88 UI passed in combined rehearsal"
+  ],
+  "C-05a": [
+    "Explain scheduled order sizes, caps and exits before Start",
+    "Cumulative cap mistaken for per-buy cap",
+    "43 contract checks and 56 navigation tests passed"
+  ],
+  "E-07d": [
+    "Record machine and revision for the full 10,000-frame replay",
+    "Partial replay accepted as full evidence",
+    "86,870,762 bytes replayed, seven hashes verified"
+  ],
+  "D-06e": [
+    "Start and stop continuous watch capture in Markets",
+    "Outstanding pass after a failed stop",
+    "13 UI passed, capture toggled at 390 and 1440 px"
+  ],
+  "C-05b": [
+    "Review six forward plans before opening a paper account",
+    "Wrong account type or liquidation terms",
+    "66 combined checks passed across all nine examples"
+  ],
+  "R-05a": [
+    "Keep scheduled exits working after strategy files change",
+    "Lost stops or altered exit deadlines",
+    "63 passed after stop repair, 81 follow-ups passed"
+  ],
+  "C-05c": [
+    "Suppress ambiguous strategy reviews and explanation exports",
+    "Duplicate caps or overflowing numbers",
+    "208 checks passed including four new refusals"
+  ],
+  "Q-07c": [
+    "Withhold paired prices without valid currencies and depth",
+    "Wrong currency or unreported exposure",
+    "51 Python and nine UI checks passed"
+  ],
+  "R-05b": [
+    "Carry the exit clock, basis and spend cap across paper rearming",
+    "New buys after a partial sale",
+    "22 transfer checks passed, 82 on final revision"
+  ],
+  "P-06b": [
+    "Recover smoke timings from logs and refuse evidence overwrites",
+    "Losing earlier or failed measurements",
+    "Recovered all 2,858 smoke bytes, 54 combined checks"
+  ],
+  "P-04b": [
+    "Bind timings to results and limit page layout work",
+    "Dropped keyboard target or timing sample",
+    "54 unit and 15 tour tests passed, p95 missed at 756 ms"
+  ],
+  "V-10c": [
+    "Show every recorded decision hold and the effective spending cap",
+    "A freeze hiding a disputed allocation",
+    "281 paper checks after the Windows timeout correction"
+  ],
+  "C-05d": [
+    "Explain inherited spending limits before scheduled rearming",
+    "Implying a fresh budget on an open lot",
+    "66 UI, three mobile and 32 handoff checks passed"
+  ],
+  "Q-07d": [
+    "Bind pair consent to venue conditions, labels and outcome tokens",
+    "Old approval surviving token changes",
+    "Mobile trial showed three matched and two exposed"
+  ],
+  "D-06f": [
+    "Keep paper command and tick handles inside their owning scopes",
+    "Stale reads or releasing another lock",
+    "501 Python checks including independent writer locks"
+  ],
+  "R-05c": [
+    "Reject a paper close if the run changes during confirmation",
+    "Stale command selling a replacement run",
+    "251 passed including three rearm races"
+  ],
+  "F-01a": [
+    "Compare the four owner choices and identify affected stacks",
+    "Stale approvals after an edit",
+    "All four proposed option B patches apply cleanly"
+  ],
+  "F-02b": [
+    "Isolate storage and run both full benchmark populations",
+    "Partial collections mistaken for evidence",
+    "83 checks, clean handoff and exact archive digest"
+  ],
+  "D-10a": [
+    "Replay local or synthetic observations without provider access",
+    "Offline data mistaken for live coverage",
+    "128 offline tests including 30 bounded synthetic passes"
+  ],
+  "C-11a": [
+    "Print blank session sheets and audit retained study scores",
+    "Synthetic inputs counted as people",
+    "54 checks and zero participant records in rehearsal"
+  ],
+  "F-04d": [
+    "Order the reviews and retain the paper Start regressions",
+    "Keep the reset owned by #1075 and both [first-commit checks](../measurements/setup-tour-dec16.md)",
+    "34 batches, 260 unique PRs, runner restored offline"
+  ],
+  "X-07e": [
+    "Check both walk-forward workers against the original results",
+    "Two wrong results can match",
+    "4,096 trials per worker, all expected digests matched"
+  ],
+  "C-11b": [
+    "Rebuild six native cases without exposing the private answers",
+    "Case files can disclose answer keys",
+    "80 passed, six verified cases, zero human scores"
+  ],
+  "Q-04e": [
+    "Check minimum size again at each price on both venues",
+    "Partial fills can leave a small remainder",
+    "Filled 2 of 5, retained 3 unmatched, debit 0.824"
+  ],
+  "E-02a": [
+    "Save replay inputs locally and verify every reopened decision",
+    "Stale history or a sealed case leak",
+    "110 tests and four cross-checked event cases"
+  ],
+  "E-02b": [
+    "Show verified orders, book depth and fees in Markets history",
+    "Unintended save or stale account",
+    "143 UI tests and two Chromium checks passed"
+  ],
+  "C-11c": [
+    "Reopen one verified study case in a new private home",
+    "Changed inputs or draft activation",
+    "59 tests, six browser histories, zero participants"
+  ],
+  "V-10d": [
+    "Bind refusals, comparison pages and links to one paper run",
+    "Same-second rearm inherits prior refusals",
+    "188 Python and 18 UI checks including rearming"
+  ],
+  "V-10e": [
+    "Show journal refusals even when replay prices are absent",
+    "False diagnosis or holdout access",
+    "191 Python, 42 UI, four tour journeys and build"
+  ],
+  "C-11d": [
+    "Show fill fees on request and focus the revision question",
+    "Missed keyboard focus or stale fees",
+    "53 detail and 44 focus checks plus a touch journey"
+  ],
+  "M-01d": [
+    "Guard late closes, scheduled price readers and stop checks",
+    "Unfinished prices can mask stops",
+    "13 failures reproduced, then 110 cases passed"
+  ],
+  "T-10j": [
+    "Reject paths and URL credentials in public pack labels",
+    "Private metadata in a portable draft",
+    "183 checks, including 27 new boundary cases"
+  ],
+  "R-11b": [
+    "Retain valid maker exits when a stream falls back to REST",
+    "Counting a recycled book as new depth",
+    "165 checks including legacy close-only cases"
+  ],
+  "Q-06i": [
+    "Validate the decision and next book before a BTC comparison",
+    "False advantage from a pre-open book",
+    "212 cases including two false fills reproduced"
+  ],
+  "X-07f": [
+    "Score independent sweep trials concurrently and record in order",
+    "Winner published after cancellation",
+    "173 tests, 27 serial and parallel trial rows matched"
+  ],
+  "T-06a": [
+    "Isolate grid, basket and margin arithmetic from caller rounding",
+    "Changed fills or cash on another host",
+    "6 failures reproduced, then 102 cases passed"
+  ],
+  "D-07c": [
+    "Age Discovery from dispatch and match Polymarket IDs",
+    "An old trial becoming available again",
+    "83 Python, 42 UI, 781 combined including slow scans"
+  ],
+  "V-10f": [
+    "Label unverified paper evidence in comparison details",
+    "A missing tick mistaken for no fill",
+    "1,071 UI tests including unreadable ticks and null rows"
+  ],
+  "Q-04f": [
+    "Validate quote clocks on both sides of a paired simulation",
+    "Pre-open depth or hidden unmatched fills",
+    "12 failures reproduced, then 204 checks passed"
+  ],
+  "E-03c": [
+    "Check both venue clocks and native currencies before replay",
+    "Accepting a pre-open fill or wrong unit",
+    "42 new cases, 416 checks across 27 suites"
+  ],
+  "X-02a": [
+    "Use the same arithmetic to record and recheck an experiment",
+    "False disagreement about cash",
+    "7 failures then 118 passing, reference hashes matched"
+  ],
+  "X-06b": [
+    "Check stored trades and trace before computing seeded statistics",
+    "Altered trades with the same receipt ID",
+    "805 Python and 14 UI checks including altered inputs"
+  ],
+  "D-08c": [
+    "Use eligible books for Discovery and wallet-copy studies",
+    "A false mover or unsafe depth",
+    "121 tests and 48 combined cases across both data paths"
+  ],
+  "E-03d": [
+    "Check market terms and book times before a paper reservation",
+    "A fill on depth from before trading opened",
+    "18 failing cases reproduced, then 506 tests passed"
+  ],
+  "E-03e": [
+    "Withhold paper payouts if final evidence uses the wrong unit",
+    "Incorrect payout or reversal",
+    "11 failures reproduced, 572 tests passed"
+  ],
+  "D-05a": [
+    "Validate recording identity before counting watch coverage",
+    "False freshness from an invalid book",
+    "21 failures reproduced, 237 tests passed"
+  ],
+  "C-05e": [
+    "Explain entry locks and preserve checked draft fields",
+    "Omitted or invented reasons to block a buy",
+    "76 protection checks and 169 editor cases, typecheck"
+  ],
+  "X-03a": [
+    "Keep three verified refusal codes in detached experiments",
+    "Private text in a portable decision",
+    "4 refusals reproduced, 118 tests passed"
+  ],
+  "M-07a": [
+    "Pin depth and queue arithmetic and reuse book labels",
+    "Host settings changing receipt hashes",
+    "45 calculation and 19 UI passes, 3 digest pairs matched"
+  ],
+  "R-12b": [
+    "Invalidate held bids outside current trading hours",
+    "A stale quote understating account loss",
+    "99 branch and 139 combined checks, both rotations match"
+  ],
+  "V-05b": [
+    "Distinguish a next-open order from a recorded fill",
+    "An order rounded to zero shown as filled",
+    "513 UI tests with 40 decision cases and keyboard"
+  ],
+  "P-04c": [
+    "Reuse trace details and show the selected batch market",
+    "Stale details on a rapid selection",
+    "98 UI, two Chromium and 18 batch cases, build and lint"
+  ],
+  "F-01b": [
+    "Clarify the scope of n+1 workflow exceptions",
+    "Instruction change requires Joe review",
+    "4 lines on corrected #933, full hosted CI passed"
+  ],
+  "C-11e": [
+    "Bind study prompts, assignments and keys before collection",
+    "Report could accept changed answers",
+    "107 synthetic and guarded Python cases on the new base"
+  ],
+  "C-11f": [
+    "Keep earlier grades out of the participant prompt",
+    "A participant could see earlier scores",
+    "115 guarded tests and four terminal drills"
+  ]
+}

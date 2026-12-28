@@ -1,0 +1,28 @@
+diff --git a/frontend/src/features/research/BarAndFills.tsx b/frontend/src/features/research/BarAndFills.tsx
+index 93befa65..0ef667f3 100644
+--- a/frontend/src/features/research/BarAndFills.tsx
++++ b/frontend/src/features/research/BarAndFills.tsx
+@@ -55 +55 @@ function Inspection({ receipt, stamp, input, legs, loading, preciseStop }: Props
+-        <p>No simulated fills on this bar.</p>
++        <p>No fill recorded for this bar. An incomplete archive can omit fills.</p>
+diff --git a/frontend/src/features/research/ResearchView.barAndFills.test.tsx b/frontend/src/features/research/ResearchView.barAndFills.test.tsx
+index 74942543..5b79faf9 100644
+--- a/frontend/src/features/research/ResearchView.barAndFills.test.tsx
++++ b/frontend/src/features/research/ResearchView.barAndFills.test.tsx
+@@ -82 +82 @@ it.each([undefined, "n/a", Infinity])("does not infer a missing opening price (%
+-it("distinguishes a confirmed empty bar from a read failure", async () => {
++it("distinguishes an archive without recorded fills from a read failure", async () => {
+@@ -86 +86,4 @@ it("distinguishes a confirmed empty bar from a read failure", async () => {
+-  expect(inspect().getByText("No simulated fills on this bar.")).toBeDefined();
++  const panel = inspect();
++  expect(panel.getByText("No fill recorded for this bar. An incomplete archive can omit fills.")).toBeDefined();
++  expect(panel.queryByText("No simulated fills on this bar.")).toBeNull();
++  expect(panel.queryByText("Fills unavailable.")).toBeNull();
+diff --git a/frontend/src/features/research/ResearchView.traceWork.test.tsx b/frontend/src/features/research/ResearchView.traceWork.test.tsx
+index 6979f719..270aa5bb 100644
+--- a/frontend/src/features/research/ResearchView.traceWork.test.tsx
++++ b/frontend/src/features/research/ResearchView.traceWork.test.tsx
+@@ -42 +42,2 @@ async function load() {
+-  expect(screen.getByTestId("research-bar-fills").textContent).toContain("No fill on this bar.");
++  expect(screen.getByTestId("research-bar-fills").textContent).toContain("No fill recorded for this bar. An incomplete archive can omit fills.");
++  expect(screen.getByTestId("research-bar-fills").textContent).not.toContain("No fill on this bar.");
