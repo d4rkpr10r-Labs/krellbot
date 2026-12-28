@@ -40,6 +40,89 @@ _STEPS = bytes.maketrans(b"[{]}", b"\x01\x01\xff\xff")
 _OTHER = bytes(byte for byte in range(256) if byte not in b"[{]}")
 
 
+# No arbitrary text can leave in the ordinal evidence. A new reason needs a reviewed code.
+_STATUS = [
+    "observed",
+    "filled",
+    "waiting",
+    "holding",
+    "refused",
+    "no_trade",
+    "partial",
+    "cancelled",
+    "unresolved",
+    "pending",
+    "settled",
+    "locked",
+    "unfunded",
+    "needs_reconcile",
+]
+_REASONS = [
+    "entry",
+    "exit",
+    "warmup",
+    "flat",
+    "awaiting_post_intent_book",
+    "awaiting_simulated_latency",
+    "observe_position",
+    "forecast_exceeds_estimated_cost",
+    "no_affordable_positive_edge",
+    "forecast_expired",
+    "invalid_prediction_pack",
+    "market_identity_mismatch",
+    "stale_market",
+    "stale_book",
+    "native_book_required",
+    "no_recorded_book",
+    "off_grid_limit",
+    "no_conservative_price_limit",
+    "fee_schedule_unavailable",
+    "fee_schedule_expired",
+    "crossed_book",
+    "empty_book",
+    "invalid_market_data",
+    "invalid_book",
+    "off_grid_depth",
+    "not_open",
+    "before_open_time",
+    "past_close_time",
+    "unsupported_payoff",
+    "combination_market",
+    "settlement_bounds_unsupported",
+    "fresh_post_intent_book_required",
+    "invalid_quantity",
+    "invalid_buy_estimate",
+    "insufficient_available_cash",
+    "market_observation_superseded",
+    "book_observation_superseded",
+    "native_book_and_fee_schedule_required",
+    "invalid_observation_time",
+    "allocation_not_funded",
+    "book_identity_mismatch",
+    "entries_disarmed",
+    "entries_paused",
+    "future_settlement",
+    "insufficient_owned_contracts",
+    "intent_id_conflict",
+    "interrupted_tick",
+    "kill_switch_engaged",
+    "market_has_reserved_order",
+    "market_held_by_another_run",
+    "market_identity_unverified",
+    "market_owned_by_another_strategy",
+    "open_with_outcome",
+    "other_leg_held",
+    "paper_mark_unavailable",
+    "previous_order_needs_reconciliation",
+    "recording_market_mismatch",
+    "reservation_invariant",
+    "settlement_unit_mismatch",
+    "strategy_settlement_unresolved",
+    "token_mapping_changed",
+    "unsupported_scenario_intent",
+]
+
+
 def _schema():
     body = deepcopy(manifest.SCHEMA)
     del body["properties"]["pack"]
@@ -48,6 +131,12 @@ def _schema():
     for field in _DETACHED:
         del window["properties"][field]
         window["required"].remove(field)
+    step = body["properties"]["sequence"]["items"]["properties"]
+    step.update(
+        status={"enum": _STATUS},
+        reason={"enum": _REASONS},
+        intent={"enum": [None, "buy", "sell", "buy_yes", "buy_no"]},
+    )
     return body
 
 
