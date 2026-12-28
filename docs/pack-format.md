@@ -725,7 +725,10 @@ Choosing Hyperliquid or HollaEx fills in its one pair, read-only, and
 writes `"venue_registry_version": 2`, and the form says so. Choose an
 original venue to return the draft to the default document. Coinbase SOL-USD and
 LINK-USD drafts keep the default document. A saved registry v2 draft
-opens with its market whether or not the box is ticked.
+opens with its market whether or not the box is ticked. Registry v2 uses
+single-entry plans for these two venues. A direct paper command for an
+installment or ladder sale refuses before applying a wallet change. The
+next ordinary paper check can still fill a resting protective stop.
 
 Save and validate before selecting the revision in Run. Guided and
 Advanced Run offer Hyperliquid or HollaEx only beside a revision whose
