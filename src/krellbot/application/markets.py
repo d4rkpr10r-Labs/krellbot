@@ -213,12 +213,16 @@ def read_market(
                 body = _list_page(client, provider, int(limit), cursor)
         else:
             if book and provider == "polymarket":
-                quotes, identity = client.get_recording_book(market_id)
-                body = {**quotes, **identity}
+                body, identity = client.get_recording_book(market_id)
             else:
                 body = client.get_book(market_id) if book else client.get_market(market_id)
+                identity = None
             if body["market_id"] != market_id or body["provider"] != provider:
                 raise ValueError("unexpected market identity")
+            if identity is not None:
+                if identity["market_id"] != market_id or identity["provider"] != provider:
+                    raise ValueError("unexpected native outcome identity")
+                body = {**body, **identity}
         now = int(time.time() * 1000)
         observed = body.get("observed_at_ms", now)
         if type(observed) is not int or observed < 0:
