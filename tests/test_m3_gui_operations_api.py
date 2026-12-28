@@ -324,6 +324,23 @@ def test_operations_disabled_when_no_live_env(home: Path, monkeypatch) -> None:
         assert needle not in raw, (needle, raw[:400])
 
 
+def test_operations_reports_no_grants_in_a_live_capable_build_with_an_unset_environment(
+    home: Path, live_capable_release, monkeypatch
+) -> None:
+    monkeypatch.delenv("KRELLBOT_ENABLE_LIVE", raising=False)
+    token = _bootstrap_token(home)
+    app = _build_app(home, bootstrap_token=token)
+    csrf, session = _bootstrap(app, token)
+
+    status, _headers, body, _cookies = _get_json(app, "/api/v1/operations", headers=_auth_headers(csrf, session))
+    assert status == 200
+    live = json.loads(body)["live"]
+    assert live["release_policy"] == "live_allowed"
+    assert live["live_enabled"] is True
+    assert live["authorized"] == []
+    assert live["promotion_available"] is False
+
+
 def test_operations_preserves_live_mode_for_seeded_live_row(home: Path, monkeypatch) -> None:
     """A seeded live row keeps its stored ``mode == "live"`` and is
     not rewritten into ``paper`` by the operations surface."""

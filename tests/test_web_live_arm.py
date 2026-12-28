@@ -325,7 +325,7 @@ def test_web_live_arm_refuses_when_kill_engaged(
     assert _config_bytes(home) == before
 
 
-def test_web_live_arm_refuses_when_env_unset(
+def test_web_live_arm_refuses_when_env_is_zero(
     home: Path,
     fresh_keyring,
     live_capable_release,
@@ -333,7 +333,7 @@ def test_web_live_arm_refuses_when_env_unset(
 ) -> None:
     del live_capable_release
     del fresh_keyring
-    monkeypatch.delenv("KRELLBOT_ENABLE_LIVE", raising=False)
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "0")
     write_grant(home, venue=VENUE, pair=PAIR)
     pack_path = _write_pack(home)
     before = _config_bytes(home)

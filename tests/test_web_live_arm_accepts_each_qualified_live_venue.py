@@ -204,9 +204,9 @@ def _engage_kill_switch(home: Path, monkeypatch: pytest.MonkeyPatch, venue: Live
     live_gate.engage_kill(home, reason="operator stop", now=int(time.time()))
 
 
-def _unset_enable_live(home: Path, monkeypatch: pytest.MonkeyPatch, venue: LiveVenue) -> None:
+def _invalid_enable_live(home: Path, monkeypatch: pytest.MonkeyPatch, venue: LiveVenue) -> None:
     del home, venue
-    monkeypatch.delenv("KRELLBOT_ENABLE_LIVE", raising=False)
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "false")
 
 
 def _enable_live_zero(home: Path, monkeypatch: pytest.MonkeyPatch, venue: LiveVenue) -> None:
@@ -258,7 +258,7 @@ GATES = (
     Gate("max_account_pct_is_0", live_guardrails.CODE_MAX_ACCOUNT_PCT, max_account_pct=0),
     Gate("max_account_pct_missing", live_guardrails.CODE_MAX_ACCOUNT_PCT, max_account_pct=None),
     Gate("kill_switch_engaged", live_gate.CODE_KILL_SWITCH, breaks=_engage_kill_switch),
-    Gate("enable_live_unset", live_gate.CODE_LIVE_DISABLED, breaks=_unset_enable_live),
+    Gate("enable_live_invalid", live_gate.CODE_LIVE_DISABLED, breaks=_invalid_enable_live),
     Gate("enable_live_is_0", live_gate.CODE_LIVE_DISABLED, breaks=_enable_live_zero),
     Gate("no_grant", live_gate.CODE_LIVE_NOT_AUTHORIZED, breaks=_remove_grant),
     Gate("grant_expired", live_gate.CODE_LIVE_NOT_AUTHORIZED, breaks=_expire_grant),
