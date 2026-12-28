@@ -512,6 +512,7 @@ def _live_exit_cash(
         else:
             invalid.add(key)
 
+    ambiguous = _overlapping_exit_orders(identity.pair, fills, groups.keys(), hold_coid)
     for coid, indexes in groups.items():
         # A larger journaled order must be covered again in full. Old cache
         # entries for a smaller cohort cannot keep counting after another delta.
@@ -521,6 +522,9 @@ def _live_exit_cash(
                 key, record = records[index]
                 records[index] = (f"{key}:{cohort}", record)
         members = [records[i] for i in indexes]
+        if coid in ambiguous:
+            invalid.update(key for key, _ in members)
+            continue
         if all(_decimal(cached.get(key)) is not None for key, _ in members):
             continue
         # Replace the cohort in one calculation whenever any member is missing.
@@ -540,6 +544,32 @@ def _live_exit_cash(
             remaining -= share
         prices[id(members[-1][1])] = remaining
     return prices, invalid
+
+
+def _overlapping_exit_orders(
+    pair: str, fills: list, orders: Iterable[str], hold_coid: Callable[[str], str]
+) -> set[str]:
+    """A venue fill can cover at most one exit order, even across repeated response rows."""
+    known = set(orders)
+    if len(known) < 2:
+        return set()
+    claims: dict[object, set[str]] = {}
+    for fill in fills:
+        if getattr(fill, "pair", None) != pair or getattr(fill, "side", None) != "sell":
+            continue
+        qty, price = _decimal(getattr(fill, "qty", None)), _decimal(getattr(fill, "price", None))
+        if qty is None or qty <= 0 or price is None or price <= 0:
+            continue
+        coid = getattr(fill, "coid", None)
+        fill_id = getattr(fill, "id", "") or ""
+        names = {coid, getattr(fill, "order_coid", None)}
+        if fill_id:
+            names.add(hold_coid(fill_id))
+        matching = known.intersection(names)
+        if matching:
+            key = fill_id or (coid, getattr(fill, "ts_ms", None), qty, price)
+            claims.setdefault(key, set()).update(matching)
+    return set().union(*(matching for matching in claims.values() if len(matching) > 1))
 
 
 def _buy_groups(records: list[tuple[str, dict]]) -> dict[str, list[int]]:

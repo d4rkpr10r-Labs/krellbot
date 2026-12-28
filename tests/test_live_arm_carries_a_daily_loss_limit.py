@@ -206,3 +206,50 @@ def test_live_stops_cannot_count_the_same_fill_twice_after_a_second_journal_row(
     duplicate = measure(daily_loss.cached_cash_flows(previous))
     assert (duplicate.equity, duplicate.reason, duplicate.priced) == (None, "fill_price_unknown", {})
     assert daily_loss.cached_cash_flows(daily_loss.observe(previous, duplicate, now=NOW + 1)) == {}
+
+
+@pytest.mark.parametrize("repeated_row", [False, True])
+def test_live_exit_cash_refuses_one_fill_claimed_by_two_orders(home, repeated_row):
+    venue, pair = "kraken", "BTCUSD"
+    identity = OwnershipIdentity(pack_id=PACK, venue=venue, pair=pair, mode="live")
+    other = "other-recorded-sell"
+    for offset, order in enumerate((ORDER, other)):
+        journal.append(
+            {
+                "ts": NOW + offset,
+                "kind": "tick",
+                "venue": venue,
+                "pack": PACK,
+                "bar_ts": NOW * 1000,
+                "detail": {"pair": pair, "mode": "live", "resolved_coid": order, "exit_qty": "1"},
+            }
+        )
+
+    def measure(fills, cached=None):
+        return daily_loss.measure(
+            home,
+            identity,
+            ownership=OwnershipProjection(Decimal(0)),
+            starting_cash=Decimal(100),
+            fills=fills,
+            candles=[SimpleNamespace(close=Decimal(10))],
+            cached=cached or {},
+            fee_bps=0,
+            hold_coid=lambda _: "",
+        )
+
+    first = Fill("first", "first", pair, "sell", Decimal(1), Decimal(10), NOW * 1000, order_coid=ORDER)
+    second = Fill("second", "second", pair, "sell", Decimal(1), Decimal(15), NOW * 1000 + 1, order_coid=other)
+    complete = measure([first, second])
+    assert complete.equity == Decimal(125)
+    state = daily_loss.observe(None, complete, now=NOW)
+    if repeated_row:
+        duplicate = Fill("first", "first", pair, "sell", Decimal(1), Decimal(10), NOW * 1000, order_coid=other)
+        ambiguous = [first, duplicate]
+    else:
+        ambiguous = [Fill("first", other, pair, "sell", Decimal(1), Decimal(10), NOW * 1000, order_coid=ORDER)]
+    for previous in (None, state):
+        pending = measure(ambiguous, daily_loss.cached_cash_flows(previous))
+        assert (pending.equity, pending.reason, pending.priced) == (None, "fill_price_unknown", {})
+        assert daily_loss.cached_cash_flows(daily_loss.observe(previous, pending, now=NOW + 1)) == {}
+    assert measure([first, second]).equity == Decimal(125)
