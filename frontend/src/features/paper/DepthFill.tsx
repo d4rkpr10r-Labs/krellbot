@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import "./LastRunsPanel.signal.css";
@@ -785,7 +785,27 @@ function Simulation({ item, carried }: { item: Item; carried?: Carried }) {
     setError("");
   }
   // The chosen snapshot as picked, then the latest five, then any listed on request.
-  const snapshots = inOrder([...(chosen ? [chosen] : []), ...item.recent, ...(earlier ?? [])]);
+  // Choosing a current option can reuse that exact row. Keep the pinned copy if the feed changes.
+  const recentChoice = chosen ? item.recent.find(row => row.sequence === chosen.sequence) : undefined;
+  const pinned = chosen && (recentChoice?.observed_ms !== chosen.observed_ms || recentChoice?.gap !== chosen.gap)
+    ? chosen : null;
+  const snapshots = useMemo(
+    () => inOrder([...(pinned ? [pinned] : []), ...item.recent, ...(earlier ?? [])]),
+    [pinned, item.recent, earlier],
+  );
+  const localYear = new Date(Date.now()).getFullYear();
+  const options = useMemo(() => carried ? null : snapshots.map(row => (
+    <option
+      key={row.sequence}
+      value={row.sequence}
+      disabled={row.gap !== null && row.gap !== "missed_interval"}
+    >
+      #{row.sequence} · {plainTime(row.observed_ms, { seconds: true }).text}
+    </option>
+  )), [carried, snapshots, localYear]);
+  const barOpenMs = carried?.bar_ts;
+  const barOpen = useMemo(() => barOpenMs === undefined ? null : plainTime(barOpenMs, { seconds: true }),
+    [barOpenMs, localYear]);
   function choose(value: string) {
     const row = snapshots.find((r) => String(r.sequence) === value);
     setChosen(row ? { sequence: row.sequence, observed_ms: row.observed_ms, gap: row.gap } : null);
@@ -903,6 +923,7 @@ function Simulation({ item, carried }: { item: Item; carried?: Carried }) {
             bar at {carried.order.price}, in job <code>{carried.job_id}</code>. Book #{carried.book.sequence}, recorded{" "}
             {milliseconds(carried.book.age_ms)} before the bar opened. Fee: the run's {carried.fee_bps} bps.
           </p>
+          {barOpen && <p>Bar open <time dateTime={barOpen.iso ?? undefined}>{barOpen.text}</time> ({barOpenMs} ms).</p>}
           <p>
             Carried exactly as checked above, so only depth, delay and queue change here. Before each estimate,
             Krellbot finds this fill and this book again in the run's records and the recording, and refuses if
@@ -946,15 +967,7 @@ function Simulation({ item, carried }: { item: Item; carried?: Carried }) {
               Book sequence
               <select value={chosen ? String(chosen.sequence) : ""} onChange={(e) => choose(e.target.value)}>
                 <option value="">Choose a snapshot</option>
-                {snapshots.map((r) => (
-                  <option
-                    key={r.sequence}
-                    value={r.sequence}
-                    disabled={r.gap !== null && r.gap !== "missed_interval"}
-                  >
-                    #{r.sequence} · {plainTime(r.observed_ms, { seconds: true }).text}
-                  </option>
-                ))}
+                {options}
               </select>
             </label>
             <label>

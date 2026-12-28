@@ -254,7 +254,10 @@ Under **Record watched pairs**, choose **Simulate against recorded depth**
 on a pair. Select a snapshot from its latest five observations, or choose
 **Show earlier snapshots** to list its latest 64, oldest first, each at
 the time it was recorded: a clock that stepped back shows as an earlier
-time on a later one, and a failed read is listed but cannot be chosen.
+time on a later one. The times use your local clock, including the year for
+observations outside the current year. A missed interval still leaves the
+next valid snapshot selectable, while a failed read or invalid book cannot
+be chosen.
 Enter a quantity in base units and optionally a limit price. **Simulate fill**
 walks asks for a buy and bids for a sell. If a buy requests five units
 and only two are available, two fill and three remain unfilled. The
