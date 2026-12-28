@@ -568,7 +568,11 @@ def verify_home(home: Path, manifest: dict) -> list[str]:
             diffs.append(f"missing: {rel}")
             continue
         actual_size = target.stat().st_size
-        if int(expected_size or -1) != actual_size:
+        try:
+            recorded_size = int(expected_size) if type(expected_size) in (int, str) else -1
+        except ValueError:
+            recorded_size = -1
+        if recorded_size != actual_size:
             diffs.append(f"size mismatch: {rel}")
             continue
         actual_sha = _file_sha256(target)
