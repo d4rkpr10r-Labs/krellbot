@@ -93,7 +93,7 @@ def test_journal_alert_ack_follows_the_damaged_line_and_clears_after_repair(home
     path.write_bytes(DAMAGED)
 
     def warnings() -> list[alerts.Alert]:
-        return [alert for alert in alerts.collect(home, now=NOW) if alert.kind == KIND]
+        return [alert for alert in alerts.collect(home, now=NOW, include_unread_journal=True) if alert.kind == KIND]
 
     [first] = warnings()
     alerts.acknowledge(home, first.id, now=NOW)

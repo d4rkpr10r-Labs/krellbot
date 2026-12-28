@@ -89,7 +89,7 @@ def operations_view(home: Path, *, env: Mapping[str, str] | None = None, now: in
         "schema_version": SCHEMA_VERSION,
         "live": live_gate.live_status(home, env=env, now=now),
         "deployments": _deployment_projection(home, env=env, now=now),
-        "alerts": [a.to_dict() for a in alerts.collect(home, now=now)],
+        "alerts": [a.to_dict() for a in alerts.collect(home, now=now, include_unread_journal=True)],
     }
 
 

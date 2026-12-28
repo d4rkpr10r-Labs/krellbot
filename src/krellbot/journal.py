@@ -308,7 +308,7 @@ class Skipped:
     files: list[str] = dataclasses.field(default_factory=list)
 
 
-def read_records_lenient(home: Path, skipped: Skipped | None = None) -> list[dict]:
+def read_records_lenient(home: Path, skipped: Skipped | None = None, *, raise_on_recursion: bool = False) -> list[dict]:
     """Return valid dict journal records under ``home/journal``, oldest first.
 
     Malformed lines and unreadable files are skipped (API/history style),
@@ -316,7 +316,8 @@ def read_records_lenient(home: Path, skipped: Skipped | None = None) -> list[dic
     Non-dict JSON values are skipped. ``skipped``, when given, counts what
     was skipped, for a reader that must say its records may be incomplete.
     For paper ticks, attach only a verified model declaration. Never
-    expose sidecar offsets or digests.
+    expose sidecar offsets or digests. Status callers can keep a decoder
+    recursion failure distinct from a damaged line.
     """
 
     journal_dir = Path(home) / "journal"
@@ -336,7 +337,11 @@ def read_records_lenient(home: Path, skipped: Skipped | None = None) -> list[dic
             end += len(line)
             try:
                 record = json.loads(line.decode("utf-8"))
-            except (ValueError, RecursionError):
+            except RecursionError:
+                if raise_on_recursion:
+                    raise
+                record = None
+            except ValueError:
                 record = None
             if not isinstance(record, dict):
                 if skipped is not None and line.strip():

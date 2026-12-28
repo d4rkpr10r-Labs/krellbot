@@ -1040,7 +1040,7 @@ def current_arm_ticks(records: Iterable[object], armed: ArmedFeed) -> list[dict]
 
 def read_journal_records(home: Path) -> list[dict]:
     """Return readable history records for Paper health and Operations."""
-    return _read_journal_dicts(home)
+    return kb_journal.read_records_lenient(home, raise_on_recursion=True)
 
 
 # Tick refusal codes that are a deliberate hold the person chose, not a fault:
@@ -1395,7 +1395,9 @@ def _collect_stop_cancel_held(home: Path, *, now: int) -> list[Alert]:
     return out
 
 
-def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Alert]:
+def collect(
+    home: Path, *, now: int, read_license_cache: bool = True, include_unread_journal: bool = False
+) -> list[Alert]:
     """Collect alerts from every read-only source and return them in a
     stable order.
 
@@ -1427,6 +1429,9 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
       * run records the tick cannot manage, or an unreadable config file
         (``run_record_unreadable``, ``config_unreadable``)
 
+    The Operations panel can request file-and-line diagnostics without
+    duplicating the existing ownership warning in notification delivery.
+
     The function never creates any file. An empty home yields ``[]``
     and leaves the filesystem untouched.
     """
@@ -1442,7 +1447,8 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
     alerts.extend(_collect_stop_cancel_held(Path(home), now=now))
     alerts.extend(_collect_skipped_packs(Path(home), now=now))
     alerts.extend(_collect_unread_runs(Path(home)))
-    alerts.extend(_collect_unread_journal(Path(home)))
+    if include_unread_journal:
+        alerts.extend(_collect_unread_journal(Path(home)))
     alerts.extend(_collect_tick_failure(Path(home), now=now))
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
@@ -1521,7 +1527,7 @@ def acknowledge(home: Path, alert_id: str, *, now: int) -> Alert:
     """
 
     home = Path(home)
-    alerts = collect(home, now=now)
+    alerts = collect(home, now=now, include_unread_journal=True)
     for alert in alerts:
         if alert.id == alert_id:
             acks = _load_acks(home)
