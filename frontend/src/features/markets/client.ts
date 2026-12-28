@@ -41,7 +41,14 @@ export type MarketPage = Snapshot & {
   provider_busy?: boolean;
   search?: { pages_checked: number; contracts_checked: number; complete: boolean; cycle?: boolean; prior?: string; missing_close: number; groups: string[] };
 };
-export type MarketDetail = Market & Snapshot & {
+export type OutcomeIdentity = {
+  version?: string;
+  condition_id?: string;
+  yes_asset_id?: string;
+  no_asset_id?: string;
+};
+
+export type MarketDetail = Market & Snapshot & OutcomeIdentity & {
   rules: string;
   eligible?: boolean;
   eligibility_reasons?: string[];
@@ -50,7 +57,7 @@ export type MarketDetail = Market & Snapshot & {
   expected_expiration_time?: string | null;
 };
 export type Level = { price: string; quantity: string };
-export type Book = Snapshot & {
+export type Book = Snapshot & OutcomeIdentity & {
   provider?: Provider;
   market_id?: string;
   yes_bids: Level[];

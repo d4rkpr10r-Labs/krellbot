@@ -107,21 +107,27 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery, label
   // While the server serves the last list a busy provider left, the list is read again on a timer.
   const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1], applied, filters.history?.[pages.length - 1]), revision, true);
   const needle = search.trim().toLowerCase();
-  const loaded = !page.loading && "value" in page ? page.value.markets.map(row => {
+  const raw = !page.loading && "value" in page ? page.value.markets : [];
+  const loaded = raw.map(row => {
     const known = row.provider === "kalshi" && row.event_ticker ? labels.get(row.event_ticker) : undefined;
     return known ? { ...row, ...known } : row;
-  }) : [];
+  });
   const checked = "value" in page ? page.value.search : undefined;
   const nextCursor = "value" in page ? page.value.next_cursor : null;
   const repeated = checked?.cycle || (nextCursor !== null && pages.includes(nextCursor));
   const groups = [...new Set([...(checked?.groups ?? []), ...loaded.flatMap(groupNames)])].sort();
   const submitted = applied && search === applied.search && group === applied.group && closes === applied.closes;
   const hasFilter = Boolean(needle || group || closes);
+  const localGroup = Boolean(group && loaded.some((row, index) =>
+    groupNames(row).includes(group) && !groupNames(raw[index]).includes(group)));
+  const searchable = (market: Market) => [market.title, market.yes_label, market.market_id,
+    market.condition_id, market.category, market.series_ticker, market.event_ticker]
+    .some(value => value?.toLowerCase().includes(needle));
+  const localText = Boolean(needle && loaded.some((row, index) =>
+    searchable(row) && !searchable(raw[index])));
+  const localSearch = localGroup || localText;
   const serverMatches = submitted ? loaded : loaded.filter(
-    // The same fields the server searches across pages, so typing previews what Enter finds.
-    market => [market.title, market.yes_label, market.market_id, market.condition_id,
-      market.category, market.series_ticker, market.event_ticker]
-      .some(text => text?.toLowerCase().includes(needle)) && (!group || groupNames(market).includes(group)),
+    market => searchable(market) && (!group || groupNames(market).includes(group)),
   );
   const local = thresholds.some(key => filters[key]) || Boolean(filters.opened || filters.closing || filters.sort);
   const matches = discover(serverMatches, { ...filters, search: "", group: "" },
@@ -133,7 +139,7 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery, label
     <ScanGroups ids={matches.map(m => m.market_id)} provider={provider} discovery={discovery} />
     <form className="market-filters" role="search" aria-label="Find contracts" onSubmit={event => {
       event.preventDefault();
-      if (!hasFilter || page.loading) return;
+      if (!hasFilter || localSearch || page.loading) return;
       onFilter({ ...filters, pages: [""], history: [""], applied: { search, group, closes } });
       setRevision(n => n + 1);
     }}>
@@ -156,12 +162,14 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery, label
           <option value="7d">7 days</option>
         </select>
       </label>
-      <button type="submit" disabled={!hasFilter || page.loading}>Search across pages</button>
+      <button type="submit" disabled={!hasFilter || localSearch || page.loading}>Search across pages</button>
     </form>
     <DiscoveryFilters provider={provider} filters={filters} onFilter={onFilter} rows={loaded} onLabels={onLabels}
       canLookUp={"value" in page && !page.value.stale && !page.value.provider_busy} />
     {(hasFilter || applied || local) && <div className="market-controls">
-      {!submitted && <span className="market-note">Text and group preview this page. Search across pages to apply these fields and the closing window.</span>}
+      {localSearch
+        ? <span className="market-note">Loaded event labels apply to this page. Clear the label or search text to search across pages.</span>
+        : !submitted && <span className="market-note">Text and group preview this page. Search across pages to apply these fields and the closing window.</span>}
       <button type="button" onClick={() => onFilter(applied ? firstPage : { ...firstPage, pages })}>Clear filters</button>
     </div>}
     {page.loading ? <p role="status">Loading {PROVIDERS[provider]} contracts…</p> : "error" in page ? <>

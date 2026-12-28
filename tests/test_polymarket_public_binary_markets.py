@@ -263,3 +263,21 @@ def test_fees_require_explicit_free_or_a_supported_per_market_rate(pair):
         assert isinstance(client.get_paper_fees("123"), FeeUnavailable)
     t.row["feesEnabled"] = False
     assert client.get_paper_fees("123") == PaperFeeRate(rate=Decimal(0))
+
+
+def test_public_book_keeps_native_identity_when_a_market_id_retains_new_outcome_tokens(pair, tmp_path, monkeypatch):
+    from krellbot.application.markets import read_market
+
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    _, transport = pair
+    detail = read_market(tmp_path, provider="polymarket", market_id="123", transport=transport)
+    transport.row["clobTokenIds"] = '["789","456"]'
+
+    # The browse comparison receives the exact token checked by the CLOB read.
+    book = read_market(tmp_path, provider="polymarket", market_id="123", book=True, transport=transport)
+    assert book["market_id"] == detail["market_id"] == "123"
+    assert book["condition_id"] == detail["condition_id"] == CONDITION
+    assert book["no_asset_id"] == "789"
+    assert detail["no_asset_id"] == "456"
+    assert book["yes_asset_id"] == "456"
+    assert detail["yes_asset_id"] == "789"

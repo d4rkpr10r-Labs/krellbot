@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
 import { marketPath, PROVIDERS, type Book, type Market, type MarketDetail, type MarketPage, type Provider } from "./client";
@@ -17,9 +17,15 @@ function amount(value: bigint) {
   return "0." + value.toString().padStart(12, "0").replace(/0+$/, "").padEnd(1, "0");
 }
 
-function usable({ detail, book }: Contract) {
+const outcomeKeys = ["condition_id", "yes_asset_id", "no_asset_id", "version"] as const;
+function matchingOutcome({ detail, book }: Contract) {
+  return detail.provider !== "polymarket" || outcomeKeys.every(key => detail[key] === book[key]);
+}
+
+function usable({ detail, book }: Contract, now: number) {
   return !detail.stale && !book.stale && detail.origin !== "Fixture" && book.origin !== "Fixture" &&
-    detail.status === "open" && detail.eligible !== false && detail.close_time && Date.parse(detail.close_time) > Date.now() &&
+    detail.status === "open" && detail.eligible !== false && Date.parse(detail.close_time ?? "") > now &&
+    (!detail.open_time || Date.parse(detail.open_time) <= now) &&
     [[book.yes_bids, book.yes_asks], [book.no_bids, book.no_asks]].every(([bids, asks]) => {
       const bid = units(bids[0]?.price);
       const ask = units(asks[0]?.price);
@@ -48,7 +54,18 @@ function Venue({ detail, book }: Contract) {
 }
 
 function Gap({ a, b }: { a: Contract; b: Contract }) {
-  if (!usable(a) || !usable(b)) return <p className="market-caution">
+  const [clock, tick] = useState(0);
+  const now = Date.now();
+  const next = Math.min(...[a.detail.close_time, a.detail.open_time, b.detail.close_time, b.detail.open_time]
+    .map(time => Date.parse(time ?? ""))
+    .filter(time => time > now));
+  useEffect(() => {
+    if (!Number.isFinite(next)) return;
+    const delay = Math.max(0, Math.min(next - Date.now(), 2_147_483_647));
+    const timer = setTimeout(() => tick(n => n + 1), delay);
+    return () => clearTimeout(timer);
+  }, [next, clock]);
+  if (!usable(a, now) || !usable(b, now)) return <p className="market-caution">
     Gap unavailable. Check for fresh public books, open contracts, valid close times and uncrossed prices on both venues.
   </p>;
   const left = units(a.book.yes_asks[0]?.price);
@@ -83,6 +100,7 @@ function Comparison({ current, other, id, revision }: {
       book.value.provider !== other || book.value.market_id !== id) return <p role="alert">Contract identity mismatch.</p>;
   if (!current) return <p role="status">Both contracts and order books are required.</p>;
   const candidate = { detail: detail.value, book: book.value };
+  if (!matchingOutcome(current) || !matchingOutcome(candidate)) return <p role="alert">Contract identity mismatch.</p>;
   return <>
     <div className="market-summary"><Venue {...current} /><Venue {...candidate} /></div>
     {Date.parse(current.detail.close_time ?? "") !== Date.parse(candidate.detail.close_time ?? "") &&

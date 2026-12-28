@@ -42,7 +42,7 @@ public list requests. [Search bounds and evidence](adr/0401-market-search.md)
 
 Use **Sort by** and **Activity and timing filters** to find a recent listing, a tight YES spread or a contract near close. Filters and sorting apply to the displayed page. Krellbot remembers each provider's search and page while you inspect a contract. Times use the snapshot clock. Closing time can precede resolution. Missing values sort last and fail numeric filters.
 
-- On Kalshi, volume counts contracts and liquidity sums displayed size at the best YES bid and ask. **Load categories** looks up the series for up to five events per click.
+- On Kalshi, volume counts contracts and liquidity sums displayed size at the best YES bid and ask. **Load categories** looks up the series for up to five events per click. These labels filter the current page. Clear the loaded label or search text to search across pages.
 - On Polymarket, volume and liquidity are provider dollar figures. A contract without a reliable market-level YES price can still have a token order book. Open it to see the separate YES and NO books.
 
 ## Inspect prices and compare venues

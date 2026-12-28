@@ -83,3 +83,32 @@ it("resolves category and question once for two contracts on a Kalshi event only
   expect(screen.getAllByRole("link", { name: /Tomorrow/ })).toHaveLength(2);
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it("keeps locally loaded category and title filters out of cross-page requests", async () => {
+  const event_ticker = "WEATHER-26";
+  const summary = { ...row, event_ticker };
+  const fetch = vi.fn(async (path: string) => Response.json(path.includes("/TEMP-1?")
+    ? { ...meta, ...summary, category: "Weather", title: "Tomorrow?" }
+    : { ...meta, markets: [summary], next_cursor: null }));
+  vi.stubGlobal("fetch", fetch);
+  render(<MarketsView />);
+  await screen.findByRole("link", { name: row.title });
+  fireEvent.click(screen.getByText("Activity and timing filters"));
+  fireEvent.click(screen.getByRole("button", { name: "Load categories" }));
+  await screen.findByRole("option", { name: "Weather" });
+  const group = screen.getByLabelText("Category, series or event");
+  const search = screen.getByRole("searchbox");
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Search across pages" });
+  fireEvent.change(group, { target: { value: "Weather" } });
+  expect(submit.disabled).toBe(true);
+  expect(screen.getByText(/Loaded event labels apply to this page/)).toBeDefined();
+  fireEvent.change(group, { target: { value: "" } });
+  fireEvent.change(search, { target: { value: "Tomorrow" } });
+  expect(submit.disabled).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  fireEvent.change(group, { target: { value: event_ticker } });
+  fireEvent.change(search, { target: { value: "" } });
+  expect(submit.disabled).toBe(false);
+  fireEvent.click(submit);
+  expect(fetch.mock.calls[2][0]).toContain("group=WEATHER-26");
+});
