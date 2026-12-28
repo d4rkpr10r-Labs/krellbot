@@ -851,7 +851,12 @@ def maybe_notify(
     it, this pass sends and writes nothing and returns 0.
     """
 
-    return _notify_pass(home, alerts, notifier=notifier, now=now, kinds=kinds) or 0
+    from krellbot.application.alerts import KIND_JOURNAL_UNREADABLE
+
+    # This diagnostic is shown in Operations. Keep the existing standalone
+    # ownership warning as the notification of record across both callers.
+    deliverable = [alert for alert in alerts if _alert_kind(alert) != KIND_JOURNAL_UNREADABLE]
+    return _notify_pass(home, deliverable, notifier=notifier, now=now, kinds=kinds) or 0
 
 
 def _notify_pass(

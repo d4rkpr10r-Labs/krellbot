@@ -417,31 +417,10 @@ def _downsample_points(points: list[dict], *, max_points: int = PAPER_CHART_MAX_
 
 
 def _read_journal_dicts(home: Path) -> list[dict]:
-    """Return every parseable journal object under ``<home>/journal/*.jsonl``.
+    """Return readable records in journal order for paper history and export."""
+    from krellbot import journal as kb_journal
 
-    Malformed lines and unreadable files are skipped: the chart is
-    read-only evidence over an append-only journal.
-    """
-    journal_dir = Path(home) / "journal"
-    if not journal_dir.is_dir():
-        return []
-    records: list[dict] = []
-    for path in sorted(journal_dir.glob("*.jsonl")):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except (json.JSONDecodeError, ValueError):
-                continue
-            if isinstance(record, dict):
-                records.append(record)
-    return records
+    return kb_journal.read_records_lenient(home)
 
 
 def _position_series_from_journal(

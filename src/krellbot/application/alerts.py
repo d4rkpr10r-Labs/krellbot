@@ -89,6 +89,7 @@ from pathlib import Path
 from typing import Protocol
 
 from krellbot import config as kb_config
+from krellbot import journal as kb_journal
 from krellbot import paths as kb_paths
 from krellbot.application import live_gate, watch_activity
 from krellbot.doctor import TICK_STALE_SECONDS
@@ -368,33 +369,8 @@ def _collect_needs_reconcile(home: Path) -> list[Alert]:
 
 
 def _read_journal_dicts(home: Path) -> list[dict]:
-    """Read every JSON object line of every ``<home>/journal/*.jsonl`` file.
-
-    Unreadable files and unparseable lines are skipped silently; nothing is
-    created on a missing home. Records come back in the order the journal
-    wrote them.
-    """
-
-    journal_dir = Path(home) / "journal"
-    if not journal_dir.exists():
-        return []
-    out: list[dict] = []
-    files = sorted(p for p in journal_dir.iterdir() if p.is_file() and p.suffix == ".jsonl")
-    for file_path in files:
-        try:
-            text = file_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        for line in text.splitlines():
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(record, dict):
-                out.append(record)
-    return out
+    """Read journal objects in file order, skipping unreadable records."""
+    return kb_journal.read_records_lenient(home)
 
 
 def _iter_journal_records(home: Path) -> list[tuple[int, str, dict, int | float | None]]:
@@ -768,6 +744,73 @@ def _collect_skipped_packs(home: Path, *, now: int) -> list[Alert]:
     return found
 
 
+KIND_JOURNAL_UNREADABLE = "journal_unreadable"
+_MAX_UNREAD_JOURNAL_ALERTS = 10
+
+
+def _collect_unread_journal(home: Path) -> list[Alert]:
+    """Flag ownership gaps without exposing journal content or absolute paths."""
+    found: list[Alert] = []
+    for path in sorted((home / "journal").glob("*.jsonl")):
+        label = json.dumps(path.name, ensure_ascii=True)[1:-1]
+        first_line = 0
+        count = 0
+        damaged = hashlib.sha256()
+        try:
+            if path.is_dir():
+                continue
+            with path.open("rb") as stream:
+                for number, line in enumerate(stream, 1):
+                    try:
+                        line.decode("utf-8")
+                    except UnicodeDecodeError:
+                        first_line = first_line or number
+                        count += 1
+                        damaged.update(f"{number}:".encode("ascii"))
+                        damaged.update(hashlib.sha256(line).digest())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # As in ownership projection, a file that exists but cannot be read
+            # could contain an exit. A missing path or directory holds no record.
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                fingerprint = "unreadable"
+            else:
+                fingerprint = f"{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+            place = f"Journal file {label} cannot be read."
+            count = max(count, 1)
+        else:
+            if not count:
+                continue
+            place = f"Journal file {label}, line {first_line}, cannot be read."
+            if count > 1:
+                place += f" The file has {count} unreadable lines."
+            fingerprint = damaged.hexdigest()
+
+        code = f"{place} New buys are held for every run until the journal is repaired. Resting stops stay in place."
+        found.append(
+            Alert(
+                id=_alert_id(KIND_JOURNAL_UNREADABLE, label, fingerprint, None),
+                kind=KIND_JOURNAL_UNREADABLE,
+                severity=SEVERITY_CRITICAL,
+                code=code,
+                venue=None,
+                pair=None,
+                count=count,
+                first_ts=0,
+                last_ts=0,
+                acknowledged=False,
+            )
+        )
+        if len(found) == _MAX_UNREAD_JOURNAL_ALERTS:
+            break
+    return found
+
+
 KIND_RUN_RECORD_UNREADABLE = "run_record_unreadable"
 KIND_CONFIG_UNREADABLE = "config_unreadable"
 _MAX_UNREAD_RUN_ALERTS = 10
@@ -996,34 +1039,8 @@ def current_arm_ticks(records: Iterable[object], armed: ArmedFeed) -> list[dict]
 
 
 def read_journal_records(home: Path) -> list[dict]:
-    """Return every valid tick record under ``<home>/journal/*.jsonl``.
-
-    Malformed lines and unreadable files are skipped, never fatal: the
-    history view is read-only evidence over an append-only journal, so a
-    torn last line must not take the panel down. Paper health and the
-    Operations status both read through this, so a run never reads two ways.
-    """
-
-    journal_dir = Path(home) / "journal"
-    if not journal_dir.is_dir():
-        return []
-    records: list[dict] = []
-    for path in sorted(journal_dir.glob("*.jsonl")):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except (json.JSONDecodeError, ValueError):
-                continue
-            if isinstance(record, dict):
-                records.append(record)
-    return records
+    """Return readable history records for Paper health and Operations."""
+    return kb_journal.read_records_lenient(home, raise_on_recursion=True)
 
 
 # Tick refusal codes that are a deliberate hold the person chose, not a fault:
@@ -1425,6 +1442,7 @@ def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Al
     alerts.extend(_collect_stop_cancel_held(Path(home), now=now))
     alerts.extend(_collect_skipped_packs(Path(home), now=now))
     alerts.extend(_collect_unread_runs(Path(home)))
+    alerts.extend(_collect_unread_journal(Path(home)))
     alerts.extend(_collect_tick_failure(Path(home), now=now))
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
