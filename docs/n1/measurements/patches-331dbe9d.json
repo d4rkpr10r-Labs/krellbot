@@ -1,0 +1,38 @@
+{
+  "base": "73b140ea065dc737691d07843b65e7de7b97bdf0",
+  "revision": "331dbe9d3a4388fe2022f7a8f3438b1abb8ba1a3",
+  "tree": "07cb87bcce45826bb0d16f7cd82ca1d8183697dd",
+  "patches": [
+    {
+      "pr": 1138,
+      "input": "ac60328cfb6b30a84b5886b7b625e3af6a39bb77",
+      "head": "bb27679ac76b18fdafa9649c74b14dbf69aa1843",
+      "result_tree": "eca08c559572e413889154269ebd33c121c2f440",
+      "paths": [
+        "docs/adr/1169-discovery-clock.md",
+        "docs/discovery.md",
+        "frontend/src/features/markets/Discovery.delay.test.tsx",
+        "frontend/src/features/markets/Discovery.tsx"
+      ]
+    },
+    {
+      "pr": 1075,
+      "input": "ed602f24f9bafd960470c3da08ca065a85d540b0",
+      "head": "dd856027346c925e3bfc0f805b9888ba5a8c4d33",
+      "result_tree": "07cb87bcce45826bb0d16f7cd82ca1d8183697dd",
+      "paths": [
+        "docs/adr/1170-windows-layout-checks.md",
+        "docs/adr/1171-paper-parent-directories.md",
+        "docs/paper.md",
+        "src/krellbot/application/global_loss.py",
+        "src/krellbot/config.py",
+        "src/krellbot/journal.py",
+        "src/krellbot/paths.py",
+        "src/krellbot/run/lock.py",
+        "src/krellbot/venues/paper.py",
+        "tests/test_paper_parent_directories.py",
+        "tests/test_windows_layout_scan.py"
+      ]
+    }
+  ]
+}
