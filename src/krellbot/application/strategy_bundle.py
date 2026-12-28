@@ -91,6 +91,7 @@ from krellbot.application.strategy import RevisionChanged, RevisionNotFound, Str
 from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
 from krellbot.pack import lint as pack_lint
 from krellbot.pack.formats import pack_format
+from krellbot.pack.spot_plan import URL_USERINFO_PATTERN
 from krellbot.storage.home_backup import _detect_secret
 from krellbot.strategy_ir.v1 import strip_editor
 
@@ -231,6 +232,7 @@ _REVISION_REASONS: dict[str, str] = {
         "you want to look at it), then import this file again to save it as a new draft."
     ),
     "holds_a_secret": "It holds what looks like a private key or license token, so it is not saved.",
+    "holds_private_text": "It holds a local path, credential or private note, so it is not saved.",
     "unsupported_format": "Only spot strategies can be imported, and this revision is in another format.",
     "lint_failed": "It does not pass the strategy checks.",
     "parent_not_in_bundle": "Its parent revision is not in the file.",
@@ -559,6 +561,9 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
         # The home export refuses a home whose files hold one: never write it into a draft,
         # and never echo its text back in the report.
         entry.leave_out("holds_a_secret")
+        return
+    if _private_place(pack, _PACK_FIELDS.get(pack_format(pack), frozenset())) is not None:
+        entry.leave_out("holds_private_text")
         return
     entry.pack = pack
     if pack.get("id") != strategy_id:
@@ -958,9 +963,11 @@ _PRIVATE_SHAPE = re.compile(
     r"|\bfile:[\\/]"
     r"|(?<![\w/~])~/|(?:\$HOME|\$\{HOME\}|%USERPROFILE%|%APPDATA%)[\\/]"
     r"|(?<![\w/.\\)\]}%-])/(?![ru]/)[^/\s]{1,256}/"
+    r"|(?<=_)(?:[\\/]{2}|~?/)[^/\\\s]{1,256}[\\/]"
     r"|hooks\.slack\.com/services/|discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot",
     re.IGNORECASE,
 )
+_SOURCE_USERINFO = re.compile(URL_USERINFO_PATTERN, re.IGNORECASE)
 _ADDRESS_USER = re.compile(r"://([^\s/@]{1,256})@")
 _BEARER = re.compile(r"\bbearer(?=(?:\s{1,8}|\s{0,8}[:=]\s{0,8})(\S{1,64}))", re.IGNORECASE)
 # A label: one or two words, then "=", ":=", ":" or "：". A word starts only where a name can, and is taken whole
@@ -1019,6 +1026,7 @@ _PACK_FIELDS = {
     ),
     "legacy": frozenset({("id",), ("public_label",), ("rule",), ("timeframe",)}),
 }
+_FORECAST_SOURCES = frozenset({("forecast", "source"), ("event_contract", "forecast", "source")})
 _LONGEST_FIELD_PATH = max(len(path) for fields in _PACK_FIELDS.values() for path in fields)
 
 
@@ -1097,7 +1105,7 @@ def _private_place(value: Any, named: frozenset = frozenset()) -> str | None:
     while pending:
         item, path = pending.pop()
         if isinstance(item, str):
-            if _private_string(item):
+            if _private_string(item) or (path in named and path in _FORECAST_SOURCES and _SOURCE_USERINFO.search(item)):
                 return path[-1] if path in named else ""
         elif isinstance(item, (dict, _Fields)):
             pairs = list(item.items()) if isinstance(item, dict) else list(item)
