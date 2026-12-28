@@ -4,6 +4,8 @@ import { BasketResults, HEX, checkedForwardBasket, shaped, type Basket } from ".
 import { GridResults, checkedForwardGrid, told, type Grid, type Kind } from "./GridReplay";
 import { MarginResults, checkedForwardMargin, type Margin } from "./MarginResults";
 // The replay panel's rules for labels, fields, targets and lists apply here too (GridReplay.signal.css).
+import { StartingFields } from "./StartingFields";
+import { inputShape } from "./startingInput";
 import { ObservationFields } from "./ObservationFields";
 import { periods as PERIODS, validInput, type NextInput } from "./observationInput";
 
@@ -183,6 +185,7 @@ export function ForwardAccount({ revision, kind, plan }: { revision: string; kin
   const [started, setStarted] = useState(false);
   const [raw, setRaw] = useState("");
   const [technical, setTechnical] = useState(true);
+  const [setup, setSetup] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const [working, setWorking] = useState<Action | null>(null);
   const [note, setNote] = useState("");
@@ -196,6 +199,7 @@ export function ForwardAccount({ revision, kind, plan }: { revision: string; kin
   const controls = useRef<HTMLDivElement>(null);
   const wasWorking = useRef(false);
   const noun = words(kind);
+  const startShape = inputShape(plan, kind);
   const period = typeof plan?.timeframe === "string" ? PERIODS[plan.timeframe] : undefined;
 
   // Each revision and kind has its own panel, so moving to another unmounts this one: its request stops, and an answer
@@ -210,6 +214,12 @@ export function ForwardAccount({ revision, kind, plan }: { revision: string; kin
     if (error) alert.current?.focus();
     else if (account) heading.current?.focus();
   }, [working, error, account]);
+
+  function clearObservation() {
+    fileInput.current++;
+    setRaw("");
+    setError("");
+  }
 
   async function load(file: File) {
     const token = ++fileInput.current;
@@ -313,6 +323,7 @@ export function ForwardAccount({ revision, kind, plan }: { revision: string; kin
       setAccount(verified);
       setKnown("known");
       setStarted(action === "start");
+      if (action === "start" && setup) setTechnical(false);
       setConfirmation("");
       if (action === "start" || action === "advance") setRaw(current => current === sent ? "" : current);
       setNote((action === "start" ? "Account started · " : action === "advance" ? "Bar added · "
@@ -378,16 +389,18 @@ export function ForwardAccount({ revision, kind, plan }: { revision: string; kin
             and the bar open at the start usually can't. No bar can {noun.buy} while entries are frozen, past a paper loss
             limit, when sent late or once the account is closing. A freeze never stops sales, stops or a close.</p>
         </details>
+        {starting && startShape && <button type="button" className={button} disabled={working !== null}
+          onClick={() => { clearObservation(); setSetup(!setup); }}>
+          {setup ? "Enter starting JSON" : "Enter starting data"}
+        </button>}
         {account?.next_input && <button type="button" className={button} disabled={working !== null}
-          onClick={() => {
-            fileInput.current++;
-            setTechnical(!technical);
-            setRaw("");
-            setError("");
-          }}>
+          onClick={() => { clearObservation(); setTechnical(!technical); }}>
           {technical ? "Enter observed fields" : "Enter observation as JSON"}
         </button>}
-        {account?.next_input && !technical ?
+        {starting && setup && startShape ?
+          <StartingFields shape={startShape} busy={working !== null}
+            send={value => void send("start", JSON.stringify(value))} /> :
+          account?.next_input && !technical ?
           <ObservationFields key={account.receipt} input={account.next_input} model={account.result.model.id}
             busy={working !== null} borrow={account.kind === "margin" && account.result.product === "spot_margin_short"}
             send={value => void send("advance", JSON.stringify(value))} /> : <>

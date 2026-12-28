@@ -27,7 +27,7 @@ is validated and has no edits since it was saved, **Run this strategy** shows it
 below it, **Forward paper account**, which reads nothing until you choose **Read
 account**. With no account yet, it offers the start: paste or choose a file holding the
 recording the replay takes, without `frozen_ms`, that ends with the bar that closed most
-recently. Then it shows when the next bar opens and closes. Send that one bar once it has
+recently. **Enter starting data** also accepts cash, fees and warm-up candle rows. Then it shows when the next bar opens and closes. Send that one bar once it has
 closed; **What to send for each bar** lists its fields. Choose **Enter observed fields**
 to see whether a margin account needs a carrying rate for the next bar.
 Nothing advances by itself. To close, type `CLOSE`: the account makes no new entry and, from the first
@@ -418,3 +418,39 @@ a body that is not `application/json`, and 413 `maker_request_too_large` past 4,
 | 409 | `maker_busy` | Another entry change holds the freeze lock, or on Windows a reader holds the file open or the file is read-only; retry after a second |
 | 500 | `maker_account_unreadable` | The account file fails its checks |
 | 500 | `maker_account_unwritable` | The account could not be saved |
+
+## Start with market data fields
+
+Once a grid, basket or margin plan is validated, open **Forward paper account** and
+choose **Enter starting data**. Check the saved interval and instrument. Choose the
+market for a grid with more than one option. Enter starting quote cash and trading
+fees in basis points. Enter zero explicitly for a fee-free scenario.
+
+Paste consecutive candle rows without a heading, one per line, in this order.
+
+```text
+opening_utc_ms,open,high,low,close,volume
+```
+
+Use 2–2048 rows ending at the latest closed bar. Include enough observations for
+the indicators. Keep the full request within 1 MiB. Each basket series must contain
+the same opening times. Enter mark candles independently for a margin account.
+
+For a depth grid use one row per level, sorted best first, with both sides for every
+candle. The book timestamp is the candle's closing time. Here is a synthetic example
+showing a single bid and a known empty ask side.
+
+```text
+3600000,bid,10,2
+3600000,ask,none
+```
+
+For a margin account enter the contract lot, settlement currency, maximum leverage,
+maintenance and liquidation charges, and the number of bars between rates. Enter one
+line per rate with the opening timestamp, a comma and the fraction. The first row
+sets the carrying calendar. Include every due rate and at least one in the warm-up
+window. Confirm that you checked the public terms. Krellbot checks consistency
+but cannot independently verify your data source.
+
+Review the inputs before starting. The account is local and retains its opening
+settings. Switching to JSON clears partially entered values.
