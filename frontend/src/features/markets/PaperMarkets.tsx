@@ -27,7 +27,8 @@ type Run = {
     status: string; reason?: string; decision_book_ms?: number;
     intent?: string; limit_price?: string; quantity?: string; edge_per_contract?: string;
     ask?: string; bid?: string; observations?: number; spend_limit?: string; shared_remaining?: string; limiting_rule?: string;
-    order?: { book_observed_ms?: number };
+    request_id?: string;
+    order?: { book_observed_ms?: number; coid?: string };
   } | null;
   signal?: { created_ms: number; freeze_generation?: number | null };
   account: Account; exited?: boolean;
