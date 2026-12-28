@@ -3614,22 +3614,24 @@ function scoredModels<T>(result: T | null, raw: unknown): T | null {
   return { ...result, fill_models: rows.map((row) => row?.model) };
 }
 
-/**
- * A portfolio's fill models. A separately funded study's rows go on its pools, one each, in order, and
- * only on the pool whose run id the row names; a pool without its row reads as unknown.
- */
+/** Attach model declarations only when the ordered list matches every scored ledger and interval. */
 function portfolioModels(portfolio: ResearchPortfolio | null, raw: unknown): ResearchPortfolio | null {
   if (!portfolio?.pools) {
     return scoredModels(portfolio, raw);
   }
-  const rows = (raw as { fill_models?: unknown } | null)?.fill_models;
-  const bound = Array.isArray(rows) && rows.length === portfolio.pools.length ? rows : [];
+  const rows = isRecord(raw) ? raw.fill_models : null;
+  if (!Array.isArray(rows) || rows.length !== portfolio.pools.length) return portfolio;
+
+  const pools = portfolio.pools;
+  const models = rows.map((row: unknown, index) => {
+    const pool = pools[index];
+    return pool.result && isRecord(row) && row.run_id === pool.run_id
+      && isRecord(row.model) && row.model.timeframe === pool.result.timeframe ? row.model : null;
+  });
+  if (models.includes(null)) return portfolio;
   return {
     ...portfolio,
-    pools: portfolio.pools.map((pool, index) => {
-      const row: unknown = bound[index];
-      return isRecord(row) && row.run_id === pool.run_id ? { ...pool, fill_models: [row.model] } : pool;
-    }),
+    pools: pools.map((pool, index) => ({ ...pool, fill_models: [models[index]] })),
   };
 }
 
