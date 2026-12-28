@@ -2,7 +2,7 @@
 
 [The binding plan](PLAN.md) defines every acceptance test. All parent items stay open until the full gate passes. Foundations supports all rows. A child PR alone never closes a parent. See [status](STATUS.md) and the [deferred ledger](DEFERRED.md).
 
-28 December 2026, 14:39 UTC · [main e7efc539f](https://github.com/d4rkpr10r-Labs/krellbot/commit/e7efc539f61ee8549db111d0187d7be1d2b4e5c4) · 261 PRs opened · 211 landed on main · 40 in review · 2 drafts · 8 closed unmerged. The open n+1 heads had 37 with nine required checks passed, 0 failed or cancelled, and 5 pending or unreported. The snapshot uses the exact heads below. Landings establish delivery, and the Appendix A gates retain their independent evidence requirements.
+28 December 2026, 16:05 UTC · [main 558bde4c9](https://github.com/d4rkpr10r-Labs/krellbot/commit/558bde4c965062bfe74e92d1ce8afaee590dc74e) · 261 PRs opened · 214 landed on main · 37 in review · 2 drafts · 8 closed unmerged. The open n+1 heads had 28 with nine required checks passed, 0 failed or cancelled, and 11 pending or unreported. The snapshot uses the exact heads below. Landings establish delivery, and the Appendix A gates retain their independent evidence requirements.
 
 ## Appendix A · Delta
 
@@ -50,7 +50,7 @@
 | R-04 | Freeze UI | R-03 | Landed · acceptance tracked separately | [Acceptance](PLAN.md#L204) · [#914](https://github.com/d4rkpr10r-Labs/krellbot/pull/914) · [R-04a #1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) |
 | R-05 | No orphaned positions | R-03 | Landed · acceptance tracked separately | [Acceptance](PLAN.md#L205) · [#915](https://github.com/d4rkpr10r-Labs/krellbot/pull/915) · [R-05a #1107](https://github.com/d4rkpr10r-Labs/krellbot/pull/1107) · [R-05b #1110](https://github.com/d4rkpr10r-Labs/krellbot/pull/1110) · [R-05c #1117](https://github.com/d4rkpr10r-Labs/krellbot/pull/1117) |
 | C-01 | Capability registry | F-01 | Landed · acceptance tracked separately | [Acceptance](PLAN.md#L206) · [#904](https://github.com/d4rkpr10r-Labs/krellbot/pull/904) |
-| C-02 | Start explains the contract | C-01 | Landed · acceptance tracked separately | [Acceptance](PLAN.md#L207) · [#911](https://github.com/d4rkpr10r-Labs/krellbot/pull/911) · [#1163](https://github.com/d4rkpr10r-Labs/krellbot/pull/1163) (restart) · [Unresolved Start after reload](STATUS.md#paper-beta4) |
+| C-02 | Start explains the contract | C-01 | Landed · acceptance tracked separately | [Acceptance](PLAN.md#L207) · [#911](https://github.com/d4rkpr10r-Labs/krellbot/pull/911) · [#1163](https://github.com/d4rkpr10r-Labs/krellbot/pull/1163) (restart) · [Unresolved Start after reload](STATUS.md#paper-beta4) · [C-02a #1163](https://github.com/d4rkpr10r-Labs/krellbot/pull/1163) |
 | C-03 | Truthful labels | none | Landed · acceptance tracked separately | [Acceptance](PLAN.md#L208) · [#898](https://github.com/d4rkpr10r-Labs/krellbot/pull/898) |
 | C-04 | PM freshness display | C-01 | Landed · acceptance tracked separately | [Acceptance](PLAN.md#L209) · [#913](https://github.com/d4rkpr10r-Labs/krellbot/pull/913) · [C-04a #1080](https://github.com/d4rkpr10r-Labs/krellbot/pull/1080) |
 | E-05 | Kalshi fee revalidation | none | Landed · acceptance tracked separately | [Acceptance](PLAN.md#L210) · [#901](https://github.com/d4rkpr10r-Labs/krellbot/pull/901) |
