@@ -665,6 +665,8 @@ class PredictionRuns:
                 return "forecast_expired"
             if market.close_ts_ms is None or checked_ms >= market.close_ts_ms:
                 return "market_closed"
+            if isinstance(fees, FeeSchedule) and not fees.current(checked_ms):
+                return "fee_schedule_expired"
             # A later book may require a larger fee reserve, and another run
             # may have used the shared allowance since this decision.
             if reserve > Decimal(choice.get("spend_limit", run["capital"])):
