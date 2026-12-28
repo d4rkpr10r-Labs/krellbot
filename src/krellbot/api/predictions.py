@@ -35,6 +35,7 @@ _IMPORT_ENDED = "The replay stopped because its request ended."
 _IMPORT_CLOSING = "The workstation is stopping. Start it again to replay the recording."
 _IMPORT_INVALID = "Invalid recording or replay strategy."
 _PREVIEW_INVALID = "Invalid recording. Check its JSON, observation times and books."
+_HISTORY_HOLDOUT = "The local forecast holdout blocks this replay."
 
 
 # Only these operator-facing strings may leave the application boundary. JSON,
@@ -51,6 +52,7 @@ _PUBLIC_MESSAGES = (
     "Scenario changed. Replay the recording again.",
     "Choose a decision in the recording.",
     "Paper history unavailable.",
+    _HISTORY_HOLDOUT,
     "Invalid execution scenario.",
     "Supply 2 to 10000 observations.",
     "Supply 1 to 10000 observations.",
@@ -466,7 +468,7 @@ def register(app: FastAPI) -> None:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)
 
-    # One large import or preview at a time per app, from its first byte until its thread ends.
+    # One large import, preview or history replay at a time per app, until its thread ends.
     # Read and set only on the event loop.
     importing = {"busy": False}
 
@@ -484,7 +486,30 @@ def register(app: FastAPI) -> None:
         # The recording file alone, checked as a replay checks it. It holds the import's place, but nothing runs.
         return await recording_upload(request, preview=True)
 
-    async def recording_upload(request: Request, *, preview: bool):
+    history_path = "/api/v1/prediction-replay/history"
+
+    @app.post(history_path)
+    async def remember(request: Request):
+        return await recording_upload(request, preview=False, save=True)
+
+    @app.get(history_path)
+    def list_history(request: Request):
+        from krellbot.predictions.replay_history import history
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(history(state.home), headers=_NO_STORE)
+        except (OSError, ValueError):
+            return _error(PredictionReadError(503, "history_error", "Paper history unavailable."))
+
+    @app.post(history_path + "/{reference}")
+    async def reopen(request: Request, reference: str):
+        return await recording_upload(request, preview=False, reference=reference)
+
+    async def recording_upload(request: Request, *, preview: bool, save: bool = False, reference: str | None = None):
         state = request.app.state.krellbot
         denied = _gate_state_change(request, state)
         if denied is not None:
@@ -508,15 +533,45 @@ def register(app: FastAPI) -> None:
             # From the replay thread: every check of the recording passed and its first observation is next.
             loop.call_soon_threadsafe(lambda: checked.done() or checked.set_result(None))
 
+        def recover_history(reference):
+            from krellbot.application.watch_recording import Refused
+            from krellbot.predictions.replay_history import reopen_replay
+
+            try:
+                return JSONResponse(
+                    reopen_replay(state.home, reference, stop=stop, announce=announce), headers=_NO_STORE
+                )
+            except Refused:
+                return _error(PredictionReadError(409, "holdout_refused", _HISTORY_HOLDOUT))
+            except (OSError, KeyError, TypeError, ValueError, ArithmeticError, RecursionError, AttributeError):
+                return _error(PredictionReadError(409, "unverified_history", "Paper history unavailable."))
+
         def run(upload, size):
             # The thread owns the spool file from here and closes it, whatever happens to the request.
             try:
+                if reference is not None:
+                    return recover_history(reference)
                 if preview:
                     from krellbot.predictions.replay import recording_preview
 
                     with read_import(upload, _unique_keys, stop, preview=True) as body:
                         return JSONResponse({"bytes": size, **recording_preview(body["recording"])}, headers=_NO_STORE)
                 with read_import(upload, _unique_keys, stop, announce) as body:
+                    if save:
+                        from krellbot.application.watch_recording import Refused
+                        from krellbot.predictions.replay_history import save_replay
+
+                        if (
+                            set(body) - {"recording_sha256", "execution"} != {"recording", "strategy"}
+                            or not isinstance(body.get("recording_sha256", ""), str)
+                            or not isinstance(body.get("execution", {}), dict)
+                        ):
+                            return _error(PredictionReadError(400, "invalid_replay", _IMPORT_INVALID))
+                        try:
+                            result = save_replay(state.home, **body)
+                        except Refused:
+                            return _error(PredictionReadError(409, "holdout_refused", _HISTORY_HOLDOUT))
+                        return JSONResponse(result, headers=_NO_STORE)
                     return replay_response(state.home, body)
             except Cancelled:
                 if state.closing.is_set():
@@ -531,14 +586,16 @@ def register(app: FastAPI) -> None:
             except OSError:
                 return _error(PredictionReadError(503, "storage_error", _IMPORT_STORAGE))
             finally:
-                upload.close()
+                if upload is not None:
+                    upload.close()
 
         importing["busy"] = True
         closing = asyncio.ensure_future(_until_set(state.closing))
         upload = chunk = job = None
         try:
             # An unnamed file on POSIX and delete-on-close on Windows, so a crash leaves nothing behind.
-            upload = tempfile.TemporaryFile()  # noqa: SIM115 - the replay thread closes it once it starts
+            if reference is None:
+                upload = tempfile.TemporaryFile()  # noqa: SIM115 - the replay thread closes it once it starts
             chunks = request.stream()
             size = 0
             while True:
@@ -556,7 +613,7 @@ def register(app: FastAPI) -> None:
                 size += len(data)
                 if size > MAX_UPLOAD:
                     return _error(PredictionReadError(413, "payload_too_large", "The submitted data is too large."))
-                if data:
+                if data and upload is not None:
                     await asyncio.to_thread(upload.write, data)
             job = asyncio.ensure_future(asyncio.to_thread(run, upload, size))
         except ClientDisconnect:
