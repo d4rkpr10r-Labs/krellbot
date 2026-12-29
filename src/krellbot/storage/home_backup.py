@@ -454,6 +454,8 @@ def restore(archive: Path, home: Path) -> dict:
                 file_members: list[tarfile.TarInfo] = []
                 for m in members:
                     if m.name == "manifest.json":
+                        if manifest_member is not None:
+                            raise BackupError("archive_corrupt", "duplicate manifest.json")
                         manifest_member = m
                     elif m.name.startswith("files/"):
                         file_members.append(m)
@@ -466,7 +468,7 @@ def restore(archive: Path, home: Path) -> dict:
                 manifest_raw = f.read() if f else b""
                 try:
                     manifest = json.loads(manifest_raw.decode("utf-8"))
-                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                except (ValueError, RecursionError) as exc:
                     raise BackupError("archive_corrupt", f"manifest.json is not valid JSON: {exc}") from exc
                 if not isinstance(manifest, dict):
                     raise BackupError("archive_corrupt", "manifest.json is not an object")
@@ -477,11 +479,21 @@ def restore(archive: Path, home: Path) -> dict:
                 if not isinstance(manifest_files, list):
                     raise BackupError("archive_corrupt", "manifest.files is not a list")
 
-                manifest_paths = {e["path"] for e in manifest_files if isinstance(e, dict) and "path" in e}
-                member_paths = set()
-                for m in file_members:
-                    rel = m.name[len("files/") :]
-                    member_paths.add(rel)
+                # Match each file to exactly one inventory row, independent of archive order.
+                by_path = {}
+                for entry in manifest_files:
+                    if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                        raise BackupError("archive_corrupt", "invalid manifest file entry")
+                    rel = entry["path"]
+                    if rel in by_path:
+                        raise BackupError("archive_corrupt", "duplicate manifest path")
+                    if type(entry.get("size")) is not int or entry["size"] < 0:
+                        raise BackupError("archive_corrupt", "invalid manifest file size")
+                    by_path[rel] = entry
+                manifest_paths = by_path.keys()
+                member_paths = {m.name[len("files/") :] for m in file_members}
+                if len(member_paths) != len(file_members):
+                    raise BackupError("archive_corrupt", "duplicate archive file")
 
                 if manifest_paths != member_paths:
                     raise BackupError(
@@ -500,14 +512,12 @@ def restore(archive: Path, home: Path) -> dict:
                     data = fh.read()
                     if _detect_secret(data):
                         raise BackupError("secret_detected", rel)
-                    entry = next((e for e in manifest_files if e.get("path") == rel), None)
-                    if entry is None:
-                        raise BackupError("archive_corrupt", f"manifest entry missing for {rel}")
+                    entry = by_path[rel]
                     expected_sha = entry.get("sha256")
                     expected_size = entry.get("size")
-                    if expected_sha is None or expected_size is None:
+                    if expected_sha is None:
                         raise BackupError("archive_corrupt", f"manifest entry incomplete for {rel}")
-                    if len(data) != int(expected_size):
+                    if len(data) != expected_size:
                         raise BackupError("archive_corrupt", f"size mismatch for {rel}")
                     actual_sha = _bytes_sha256(data)
                     if actual_sha != expected_sha:
