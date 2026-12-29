@@ -638,7 +638,6 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - `OperationalStore.connect()` reads the whole database file to check its header.
 - The seeded study route reads the trace through `JobManager.result_for`, which deep-copies the whole stored result inside the job manager lock on every request, so a long trace stalls other job reads and job completion.
 - The forecast and paper prediction routes answer 500 when the store is busy.
-- Home backup copies the observation archive without its journal, so a backup taken during a write can be torn.
 - `prediction_ticks` and the observation archive have no retention limit.
 - `replay()` and `capture()` let a RecursionError from a deeply nested provider body reach `/observation` as a 500.
 - A clock set ahead and then corrected suspends watched capture until it catches up.
