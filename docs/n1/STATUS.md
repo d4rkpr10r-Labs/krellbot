@@ -1,8 +1,12 @@
 # n+1 status
 
-29 December 2026, 10:00 UTC · [main 3476261df](https://github.com/d4rkpr10r-Labs/krellbot/commit/3476261df5c7043413610b9fc74577df802e0615) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
+29 December 2026, 15:05 UTC · [main ad2d22b70](https://github.com/d4rkpr10r-Labs/krellbot/commit/ad2d22b70e943e1c185a24e78bcf4a66d4745658) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
 
 ## Paper beta.4
+
+**29 December · 15:05 UTC.** [Native comparison and recovery trials](reviews/beta4/qualification.md) cover the protected squashes through #1274. The tested tree includes the wallet checks in #1271, #1272 and #1274 and restore checks in #1269 and #1273. Both native builds refused live activation and omitted the previous archive. The Windows browser passed 26 checks and recorded a catalogue 502. Preserve the [unsigned comparison archives](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52536278040) before 5 January at 14:02 UTC. Interrupted Start recovery, native upgrades, Mac browser, real scheduler and distribution decisions remain open. Hold publication.
+
+**Earlier comparison through #1265**
 
 **29 December · 10:00 UTC.** [Native comparison and Mac browser steps](reviews/beta4/qualification.md) now cover #1264, #1266, #1267, #1268 and #1265. Both native builds refused live activation. The Windows preview passed 26 checks and logged one catalogue 502. Preserve the [original unsigned archives](https://github.com/d4rkpr10r-Labs/krellbot/issues/918#issuecomment-7741136799) before 5 January at 08:41 UTC. Interrupted Start recovery remains outside the builds. Keep publication on hold pending the decisions and native trials below.
 
