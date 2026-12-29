@@ -44,7 +44,7 @@ def ensure_layout() -> Path:
 def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
     """Write data to path via a sibling .tmp then os.replace.
 
-    If os.replace raises, the original file (if any) is unchanged and the
+    If writing the full payload or replacing the file fails, the original file (if any) is unchanged and the
     .tmp sibling is removed before the exception propagates.
     """
     tmp = path.with_name(path.name + ".tmp")
@@ -53,7 +53,12 @@ def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
     fd = os.open(str(tmp), flags, 0o600)
     try:
-        os.write(fd, data)
+        remaining = memoryview(data)
+        while remaining:
+            written = os.write(fd, remaining)
+            if written == 0:
+                raise OSError("atomic write made no progress")
+            remaining = remaining[written:]
         os.fsync(fd)
     except BaseException:
         os.close(fd)
