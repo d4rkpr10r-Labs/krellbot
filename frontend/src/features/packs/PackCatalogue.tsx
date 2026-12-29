@@ -12,7 +12,7 @@ import type {
   PacksClient,
 } from "./client";
 import { SubscriptionCheckout } from "./SubscriptionCheckout";
-import { PackLibraryHttpError } from "./client";
+import { CatalogueRejectedError, PackLibraryHttpError } from "./client";
 import { plainTime, type PlainTime, type TimeOptions } from "../../components/format/timeFormat";
 import {
   isLaunchPackFamilySku,
@@ -43,10 +43,15 @@ export function installFeedback(bucket: string | undefined, version: string): st
   return `Not installed · ${version} · pack file not downloaded. This build can't download catalogue packs.`;
 }
 
+const REJECTED_UPDATE = "Krellbot couldn’t verify the new pack list, so it wasn’t used.";
+
 /** What went wrong loading the catalogue, for the error's Details. */
-type CatalogueFailure = { detail: string };
+type CatalogueFailure = { detail: string; rejected?: boolean };
 
 function catalogueFailure(err: unknown): CatalogueFailure {
+  if (err instanceof CatalogueRejectedError) {
+    return { detail: "Catalogue signature rejected (HTTP 502)", rejected: true };
+  }
   if (err instanceof PackLibraryHttpError) {
     return { detail: `Catalogue failed (HTTP ${err.status})` };
   }
@@ -234,6 +239,9 @@ export function PackCatalogue({
           {document.updated ? ` · updated ${document.updated}` : ""}
         </p>
       ) : null}
+      {isSavedList && document.updateRejected && error === null ? (
+        <p role="alert">{REJECTED_UPDATE}</p>
+      ) : null}
       {isSavedList ? (
         <p
           className="kbot-pack-catalogue__status"
@@ -372,7 +380,7 @@ export function PackCatalogue({
             data-testid="pack-catalogue-error"
           >
             <p className="kbot-pack-catalogue__error-message">
-              Couldn&apos;t reach the pack catalogue. Packs you&apos;ve installed still work.
+              {error.rejected ? REJECTED_UPDATE : "Couldn't reach the pack catalogue."} Packs you&apos;ve installed still work.
             </p>
             <button
               type="button"

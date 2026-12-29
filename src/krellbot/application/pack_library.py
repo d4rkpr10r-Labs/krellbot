@@ -54,7 +54,7 @@ import logging
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -628,6 +628,7 @@ class BrowsedCatalogue:
     document: dict[str, Any]
     stale: bool
     verified_at: str | None = None
+    update_rejected: bool = False
 
 
 class _StoreAnswer:
@@ -827,7 +828,7 @@ def browse_catalogue(
         kept = _kept_catalogue(home)
         if kept is None:
             raise CatalogueUnavailable("rejected" if refused else "unreachable") from None
-        return kept
+        return replace(kept, update_rejected=refused)
     return BrowsedCatalogue(document=document, stale=False)
 
 

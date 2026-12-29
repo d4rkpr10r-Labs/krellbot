@@ -72,10 +72,11 @@ export type CatalogueDocument = {
   updated: string | null;
   packs: CataloguePack[];
   /**
-   * True only when the engine could not reach the pack store and served the
+   * True when the engine could not use the latest answer and served the
    * list it saved the last time it did (`"stale": true`, nothing else).
    */
   stale?: boolean;
+  updateRejected?: boolean;
   /**
    * When the engine last checked the saved list against the store, if it sent
    * a time that reads as a date. For display only.
@@ -410,6 +411,8 @@ function adaptCataloguePack(raw: Record<string, unknown>): CataloguePack | null 
   };
 }
 
+export class CatalogueRejectedError extends PackLibraryHttpError {}
+
 async function getCatalogue(url: string): Promise<CatalogueDocument> {
   const response = await fetch(url, {
     method: "GET",
@@ -419,6 +422,12 @@ async function getCatalogue(url: string): Promise<CatalogueDocument> {
     },
   });
   if (!response.ok) {
+    if (response.status === 502) {
+      const body: unknown = await response.json().catch(() => null);
+      if (body && typeof body === "object" && "detail" in body && body.detail === "catalogue signature rejected") {
+        throw new CatalogueRejectedError(502, "Catalogue signature rejected");
+      }
+    }
     throw new PackLibraryHttpError(response.status, `catalogue failed: ${response.status}`);
   }
   const raw = (await response.json()) as Record<string, unknown>;
@@ -433,6 +442,9 @@ async function getCatalogue(url: string): Promise<CatalogueDocument> {
     updated: typeof raw.updated === "string" ? raw.updated : null,
     packs,
     stale: raw.stale === true,
+    ...(raw.stale === true && response.headers?.get("X-Krellbot-Catalogue-Update") === "rejected"
+      ? { updateRejected: true }
+      : {}),
     verified_at:
       typeof raw.verified_at === "string" && !Number.isNaN(Date.parse(raw.verified_at))
         ? raw.verified_at
