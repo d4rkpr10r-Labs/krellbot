@@ -230,7 +230,11 @@ def install_catalog(
         os.chmod(root, 0o700)
     written = 0
     for entry in entries:
-        pack = entry.get("pack") if isinstance(entry, dict) else entry
+        # The original licensed download wraps each paid pack without a tier.
+        # A public or unrecognized row must never acquire paid identity by path.
+        if not isinstance(entry, dict) or entry.get("tier", "paid") != "paid":
+            continue
+        pack = entry.get("pack")
         if not isinstance(pack, dict):
             continue
         if pack_lint.is_legacy(pack) or pack.get("schema_version") != 1:
