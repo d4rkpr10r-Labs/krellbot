@@ -99,7 +99,11 @@ def committed(home: Path) -> dict:
     # never waiting on a pipe or a device.
     for venue in sorted(paper_venues(2)):
         path = home / "run" / f"paper-{venue}.json"
-        if not path.exists():
+        # Only an absent directory entry means no wallet. Let the bounded
+        # reader follow links and reject dangling or looping targets.
+        try:
+            path.lstat()
+        except FileNotFoundError:
             continue
         raw = _read_regular_file(path, paper._MAX_PAPER_WALLET_BYTES)
         if raw is None:
