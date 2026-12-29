@@ -33,6 +33,8 @@ are priced together, only from fills that cover all of them at once.
 Live exit deltas use the same whole-order rule. A new delta invalidates the
 cached value for the smaller set of records. Live stop rows keep their exact
 fill IDs, and a fill named by a stop cannot also price an exit.
+Repricing an old live sale cannot reconstruct today's prior opening and
+low. If those marks exist, limited entries stay held until the next UTC day.
 Paper fills always name their orders. Live adapters name a fill's order
 from the venue's own record of it: Kraken follows a trade's ``ordertxid`` to
 the order's ``cl_ord_id``, Coinbase a fill's ``order_id`` to the order's
@@ -100,6 +102,7 @@ class Measure:
     priced: dict[str, str] = field(default_factory=dict)
     # Digests of every attributed record measured; None when measuring stopped early.
     keys: frozenset[str] | None = None
+    legacy_sale: bool = False
 
 
 def state_path(home: Path, venue: str) -> Path:
@@ -213,6 +216,11 @@ def measure(
         exit_prices: dict[int, Decimal | None] = {}
         invalid_keys: set[str] = set()
         ambiguous_stops: set[int] = set()
+        # Detect legacy amounts before grouping split exits or pruning unpriced
+        # records. Neither fresh fills nor a new cache can repair past daily marks.
+        legacy_sale = any(
+            key.removeprefix("whole-sells:") in cached for key, _ in records if key.startswith("whole-sells:")
+        )
         if identity.mode == "live":
             stop_ids, ambiguous_stops = _live_stop_sources(records)
             available = [fill for fill in fills if getattr(fill, "id", None) not in stop_ids]
@@ -285,8 +293,8 @@ def measure(
                 qty = max(qty - stop_fill_qty, Decimal(0))
         keys = frozenset(key for key, _record in records if key not in invalid_keys)
         if unpriced:
-            return Measure(None, min(unpriced), priced, keys)
-        return Measure(starting_cash + cash + qty * last_close, None, priced, keys)
+            return Measure(None, min(unpriced), priced, keys, legacy_sale)
+        return Measure(starting_cash + cash + qty * last_close, None, priced, keys, legacy_sale)
 
 
 def attributed_records(home: Path, identity: OwnershipIdentity) -> list[tuple[str, dict]]:
@@ -332,6 +340,10 @@ def observe(previous: dict | None, measured: Measure, *, now: float) -> dict:
     same_day = previous.get("day") == today
     day_open = _decimal(previous.get("day_open")) if same_day else None
     day_low = _decimal(previous.get("day_low")) if same_day else None
+    unreliable_day = same_day and (
+        previous.get("legacy_sale_basis") is True
+        or (measured.legacy_sale and (day_open is not None or day_low is not None))
+    )
     equity = measured.equity
     if equity is not None:
         if day_open is None:
@@ -348,6 +360,8 @@ def observe(previous: dict | None, measured: Measure, *, now: float) -> dict:
     retained = {key: ids for key, ids in sources.items() if key in flows}
     if retained:
         state["exit_sources"] = retained
+    if unreliable_day:
+        state["legacy_sale_basis"] = True
     if equity is None:
         state["unavailable"] = measured.reason or "unknown"
     return state
@@ -380,6 +394,10 @@ def assess(
     if _decimal(state.get("equity")) is None:
         reason = state.get("unavailable")
         return CODE_LOSS_LIMIT_UNAVAILABLE, reason if isinstance(reason, str) else "unknown"
+    # Keep an already tripped limit above. Otherwise do not grant fresh
+    # headroom by resetting the opening value partway through the UTC day.
+    if state.get("legacy_sale_basis") is True:
+        return CODE_LOSS_LIMIT_UNAVAILABLE, "legacy_sale_basis"
     return None, None
 
 
