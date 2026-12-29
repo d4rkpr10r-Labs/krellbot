@@ -230,7 +230,10 @@ The sizing assumptions above never stand in for a fee you paid.
 In More → Operations:
 - **Home export** (under Advanced): **Download home backup** saves your
   Krellbot home, including its journal, in one archive. It leaves out your
-  live authorization and logs.
+  live authorization and logs. If you have saved market observations,
+  export includes committed observations. If the database is busy and
+  Krellbot cannot read a consistent copy, export stops. Keep your previous
+  backup and try again after capture finishes.
 - **Journal** (under Advanced): browse records, with Mode set to Live. It
   has no download button. The home backup carries the whole journal.
 - **Alerts:** **Export CSV**.

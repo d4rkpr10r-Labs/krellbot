@@ -9,8 +9,8 @@ except secrets and private event replay inputs. The schema is small:
 - ``EXCLUDE_DIRS = ("logs",)`` — log volume is not part of the home.
 - ``EXCLUDE_SUFFIXES = (".lock", ".bak", "-wal", "-shm", "-journal")`` — locks, sqlite siblings, journal markers.
 
-``ops.sqlite`` is captured via the sqlite ``Connection.backup`` API so a
-live WAL writer cannot tear the copy.
+``ops.sqlite`` and the observation archive are captured separately with
+SQLite's online backup API so a concurrent writer cannot tear either copy.
 
 The freeze record (``run/entry-freeze.json``) is archived without its kill
 switch history, the generations of the home's restore and of its releases:
@@ -66,6 +66,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+from contextlib import closing
 from pathlib import Path
 
 from krellbot.storage import backup as _sqlite_backup
@@ -84,6 +85,7 @@ except (ImportError, AttributeError):
     EXCLUDE = ()
 
 _OPS_FILENAME = "ops.sqlite"
+_OBSERVATIONS_FILENAME = "markets/observations-v1.sqlite3"
 _KB_LIVE_RE = re.compile(rb"kb_live_[A-Za-z0-9]{20,}")
 _PRIVATE_KEY_RE = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 
@@ -95,6 +97,7 @@ class BackupError(RuntimeError):
 
     - ``home_missing``
     - ``secret_detected``
+    - ``observation_snapshot_unavailable``
     - ``archive_corrupt``
     - ``home_not_empty``
     - ``archive_schema``
@@ -226,6 +229,23 @@ def _archived_freeze_record(data: bytes) -> bytes:
         return path.read_bytes()
 
 
+def _observation_snapshot(path: Path) -> bytes:
+    """Read committed pages without creating a missing archive or recovering a hot journal."""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            snapshot = Path(td) / path.name
+            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as source:
+                # Pin a read transaction before backup. An exclusive writer must
+                # fail this read, not leave backup retrying SQLITE_BUSY forever.
+                source.execute("BEGIN")
+                source.execute("SELECT 1 FROM observation_v1 LIMIT 1").fetchall()
+                with closing(sqlite3.connect(snapshot)) as dest:
+                    source.backup(dest)
+            return snapshot.read_bytes()
+    except sqlite3.Error as exc:
+        raise BackupError("observation_snapshot_unavailable", _OBSERVATIONS_FILENAME) from exc
+
+
 def create(home: Path, out: Path, *, now: int) -> dict:
     """Capture ``home`` into a tar.gz at ``out``. Returns the manifest.
 
@@ -251,7 +271,10 @@ def create(home: Path, out: Path, *, now: int) -> dict:
             # Inspect the online snapshot, not the raw main file: committed
             # pages (including secrets) may still live only in the WAL.
             continue
-        data = path.read_bytes()
+        if rel.casefold() == _OBSERVATIONS_FILENAME:
+            data = _observation_snapshot(path)
+        else:
+            data = path.read_bytes()
         if rel.casefold() == freeze_rel:
             data = _archived_freeze_record(data)
         if _detect_secret(data):
