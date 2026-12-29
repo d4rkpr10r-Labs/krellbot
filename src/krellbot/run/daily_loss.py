@@ -139,11 +139,33 @@ def write_states(home: Path, venue: str, arms: dict[str, dict]) -> None:
     kb_paths.atomic_write(state_path(home, venue), data.encode("utf-8"))
 
 
-def cached_cash_flows(state: dict | None) -> dict[str, str]:
-    flows = state.get("cash_flows") if isinstance(state, dict) else None
-    if not isinstance(flows, dict):
-        return {}
-    return {key: value for key, value in flows.items() if isinstance(key, str) and isinstance(value, str)}
+class _CashFlows(dict[str, str]):
+    """Amounts keyed by journal digest, with separate evidence for live exit orders."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.exit_sources: dict[str, list[str]] = {}
+
+
+def cached_cash_flows(state: dict | None) -> _CashFlows:
+    cached = _CashFlows()
+    if not isinstance(state, dict) or not isinstance(state.get("cash_flows"), dict):
+        return cached
+    cached.update({k: v for k, v in state["cash_flows"].items() if isinstance(k, str) and isinstance(v, str)})
+    saved = state.get("exit_sources")
+    if isinstance(saved, dict):
+        for key, sources in saved.items():
+            if (
+                key in cached
+                and isinstance(sources, list)
+                and sources
+                and all(
+                    isinstance(token, str) and len(token) == 64 and all(c in "0123456789abcdef" for c in token)
+                    for token in sources
+                )
+            ):
+                cached.exit_sources[key] = sources
+    return cached
 
 
 def measure(
@@ -187,13 +209,14 @@ def measure(
             return exits.get(bar_ts, set()) if isinstance(bar_ts, int) else set()
 
         records = attributed_records(home, identity)
+        priced = _CashFlows()
         exit_prices: dict[int, Decimal | None] = {}
         invalid_keys: set[str] = set()
         ambiguous_stops: set[int] = set()
         if identity.mode == "live":
             stop_ids, ambiguous_stops = _live_stop_sources(records)
             available = [fill for fill in fills if getattr(fill, "id", None) not in stop_ids]
-            exit_prices, invalid_keys = _live_exit_cash(
+            exit_prices, invalid_keys, priced.exit_sources = _live_exit_cash(
                 identity, records, available, fee, hold_coid, exit_coids, cached, stop_ids
             )
             invalid_keys.update(key for key, record in records if id(record) in ambiguous_stops)
@@ -235,7 +258,6 @@ def measure(
             for position, index in enumerate(members):
                 grouped[index] = None if values is None else values[position]
         cash = Decimal(0)
-        priced: dict[str, str] = {}
         for index, (key, record) in enumerate(records):
             value = _decimal(cached.get(key))
             if index in grouped:
@@ -301,6 +323,9 @@ def observe(previous: dict | None, measured: Measure, *, now: float) -> dict:
     previous = previous if isinstance(previous, dict) else {}
     today = utc_day(now)
     flows = cached_cash_flows(previous)
+    sources = flows.exit_sources.copy()
+    if isinstance(measured.priced, _CashFlows):
+        sources.update(measured.priced.exit_sources)
     if measured.keys is not None:
         flows = {key: value for key, value in flows.items() if key in measured.keys}
     flows.update(measured.priced)
@@ -320,6 +345,9 @@ def observe(previous: dict | None, measured: Measure, *, now: float) -> dict:
         "equity": None if equity is None else str(equity),
         "equity_ts": int(now),
     }
+    retained = {key: ids for key, ids in sources.items() if key in flows}
+    if retained:
+        state["exit_sources"] = retained
     if equity is None:
         state["unavailable"] = measured.reason or "unknown"
     return state
@@ -497,7 +525,7 @@ def _live_exit_cash(
     exit_coids: Callable[[object], set[str]],
     cached: dict[str, str],
     stop_ids: set[str],
-) -> tuple[dict[int, Decimal | None], set[str]]:
+) -> tuple[dict[int, Decimal | None], set[str], dict[str, list[str]]]:
     """Price one complete live exit order, regardless of how many deltas were journaled."""
     groups: dict[str, list[int]] = {}
     invalid: set[str] = set()
@@ -517,16 +545,9 @@ def _live_exit_cash(
     # lookback can show the same fill under another order without showing
     # the first order at all. Never accept a pre-provenance exit cache.
     claims = _exit_fill_claims(identity.pair, fills, groups.keys(), hold_coid)
-    saved: dict[str, list[str]] = {}
-    for key, amount in cached.items():
-        base, marker, sources = key.partition("/fills/")
-        if (
-            marker
-            and sources
-            and _decimal(amount) is not None
-            and all(len(token) == 64 and all(c in "0123456789abcdef" for c in token) for token in sources.split(","))
-        ):
-            saved.setdefault(base, []).append(sources)
+    saved = cached.exit_sources if isinstance(cached, _CashFlows) else {}
+    evidence: dict[str, list[str]] = {}
+    reusable: set[str] = set()
     owners: dict[str, set[str]] = {}
 
     reserved = {hashlib.sha256(fill_id.encode("utf-8")).hexdigest() for fill_id in stop_ids}
@@ -540,16 +561,15 @@ def _live_exit_cash(
                 records[index] = (f"{key}:{cohort}", record)
         # Restore only a complete cohort. Its first record carries the
         # source list once, even for an order split across many ticks.
-        first = indexes[0]
-        base, record = records[first]
-        previous = saved.get(base, [])
+        base = records[indexes[0]][0]
         sources = claims.get(coid, set())
-        if len(previous) == 1 and all(_decimal(cached.get(records[i][0])) is not None for i in indexes[1:]):
-            sources = set(previous[0].split(","))
+        if base in saved and all(_decimal(cached.get(records[i][0])) is not None for i in indexes):
+            sources = set(saved[base])
+            reusable.add(coid)
         if not sources:
             invalid.update(records[i][0] for i in indexes)
         else:
-            records[first] = (base + "/fills/" + ",".join(sorted(sources)), record)
+            evidence[base] = sorted(sources)
         for source in sources | claims.get(coid, set()):
             owners.setdefault(source, set()).add(coid)
 
@@ -559,7 +579,7 @@ def _live_exit_cash(
         if coid in ambiguous or any(key in invalid for key, _ in members):
             invalid.update(key for key, _ in members)
             continue
-        if all(_decimal(cached.get(key)) is not None for key, _ in members):
+        if coid in reusable:
             continue
         # Replace the cohort in one calculation whenever any member is missing.
         invalid.update(key for key, _ in members)
@@ -577,7 +597,7 @@ def _live_exit_cash(
             prices[id(record)] = share
             remaining -= share
         prices[id(members[-1][1])] = remaining
-    return prices, invalid
+    return prices, invalid, evidence
 
 
 def _exit_fill_claims(
