@@ -234,6 +234,10 @@ class ValidateTransport(Protocol):
     def post(self, url: str, body: dict, headers: dict) -> dict: ...
 
 
+class PaperWalletUnreadable(OSError):
+    """The existing paper wallet is unavailable. It must not be reseeded."""
+
+
 class PaperVenue:
     """A local-only venue that records fills in a JSON state file."""
 
@@ -960,7 +964,11 @@ class PaperVenue:
 
     def _load_state(self) -> dict[str, Any]:
         path = _state_path(self._home, self.venue)
-        if not path.exists():
+        # Only an absent directory entry permits initial funding. A broken
+        # link may point to a wallet with an open position and resting stops.
+        try:
+            path.lstat()
+        except FileNotFoundError:
             return {
                 "venue": self.venue,
                 "balances": {},
@@ -968,8 +976,18 @@ class PaperVenue:
                 "recent_fills": [],
                 "seeded": False,
             }
+        except OSError as exc:
+            raise PaperWalletUnreadable from exc
+
+        from krellbot.application.strategy import _read_regular_file
+
+        data = _read_regular_file(path, None)
+        if data is None:
+            raise PaperWalletUnreadable
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(data.decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            raise PaperWalletUnreadable from exc
         except json.JSONDecodeError:
             raw = {}
         if not isinstance(raw, dict):

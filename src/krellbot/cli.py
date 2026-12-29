@@ -1864,7 +1864,7 @@ def _tick_one_venue(
     """
     from krellbot.config import tick_records
     from krellbot.service import supervise
-    from krellbot.venues.paper import PaperVenue
+    from krellbot.venues.paper import PaperVenue, PaperWalletUnreadable
 
     if offline is None:
         from krellbot.run import _now_seconds as _run_now_seconds
@@ -1951,6 +1951,13 @@ def _tick_one_venue(
                     failure_code=failure_code,
                 )
             return 1
+    except PaperWalletUnreadable:
+        print(f"tick failed: {venue} paper wallet could not be read", flush=True)
+        for affected in armed_list:
+            _record_fetch_error(
+                venue=venue, armed=affected, exc_type_name="PaperWalletUnreadable", reason="check_incomplete"
+            )
+        return 1
     finally:
         tick_lock.release()
 
