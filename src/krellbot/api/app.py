@@ -4486,6 +4486,19 @@ def create_app(
                     ok=False,
                     status_code=400,
                 )
+            except live_gate.EntryFrozen:
+                return _honesty(
+                    fence_engaged=False,
+                    kill_reason=None,
+                    applied=False,
+                    code="restore_freeze_unavailable",
+                    message=(
+                        "Restore could not verify the entry freeze in the preview. "
+                        "The workstation home is untouched. Check the backup before retrying."
+                    ),
+                    ok=False,
+                    status_code=400,
+                )
             except OSError:
                 return _honesty(
                     fence_engaged=False,
@@ -4537,13 +4550,20 @@ def create_app(
                     ok=False,
                     status_code=400,
                 )
-            except OSError:
+            except (OSError, live_gate.EntryFrozen):
+                # The copy or the fence write may have completed before the
+                # failure. Read the actual target, never the successful preview.
+                kill = live_gate.kill_state(s.home)
                 return _honesty(
-                    fence_engaged=False,
-                    kill_reason=None,
+                    fence_engaged=kill.engaged,
+                    kill_reason="Entries held after an incomplete restore" if kill.engaged else None,
                     applied=False,
                     code="restore_failed",
-                    message="home restore failed; workstation home untouched",
+                    message=(
+                        "Restore did not finish. Files may already be in the workstation home. "
+                        "Stop the workstation and keep that folder for inspection. "
+                        "Retry with a separate empty home."
+                    ),
                     ok=False,
                     status_code=500,
                 )
