@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useLayoutEffect, useState, type FormEvent } from "react";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
 import { marketPath, PROVIDERS, type Book, type Market, type MarketDetail, type MarketPage, type Provider } from "./client";
@@ -59,9 +59,15 @@ function Gap({ a, b }: { a: Contract; b: Contract }) {
   const next = Math.min(...[a.detail.close_time, a.detail.open_time, b.detail.close_time, b.detail.open_time]
     .map(time => Date.parse(time ?? ""))
     .filter(time => time > now));
-  useEffect(() => {
+  // Arm the boundary before paint, even when the books arrived asynchronously.
+  useLayoutEffect(() => {
     if (!Number.isFinite(next)) return;
-    const delay = Math.max(0, Math.min(next - Date.now(), 2_147_483_647));
+    const delay = Math.min(next - Date.now(), 2_147_483_647);
+    if (delay <= 0) {
+      // The contract opened or closed during render. Recompute before showing the gap.
+      tick(n => n + 1);
+      return;
+    }
     const timer = setTimeout(() => tick(n => n + 1), delay);
     return () => clearTimeout(timer);
   }, [next, clock]);
