@@ -89,6 +89,9 @@ _OBSERVATIONS_FILENAME = "markets/observations-v1.sqlite3"
 _KB_LIVE_RE = re.compile(rb"kb_live_[A-Za-z0-9]{20,}")
 _PRIVATE_KEY_RE = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 
+# Consume paired backslashes first. A literal "\\u006b" in JSON is not a k.
+_JSON_ASCII = re.compile(rb"\\\\|\\u00([0-7][a-fA-F0-9])")
+
 _IS_WINDOWS = sys.platform == "win32"
 
 
@@ -205,9 +208,25 @@ def _bytes_sha256(data: bytes) -> str:
 
 
 def _detect_secret(data: bytes) -> bool:
-    if _PRIVATE_KEY_RE.search(data):
+    if _PRIVATE_KEY_RE.search(data) or _KB_LIVE_RE.search(data):
         return True
-    return bool(_KB_LIVE_RE.search(data))
+    if b"\\u00" not in data:
+        return False
+    # Both marker alphabets are ASCII. Scan one layer of escaped bytes too,
+    # including JSONL and duplicate object keys, without parsing the file or
+    # changing the bytes used for hashing, archiving or restore.
+    decoded = bytearray()
+    start = 0
+    for match in _JSON_ASCII.finditer(data):
+        if match[1] is None:
+            continue
+        decoded.extend(data[start : match.start()])
+        decoded.append(int(match[1], 16))
+        start = match.end()
+    if not start:
+        return False
+    decoded.extend(data[start:])
+    return bool(_PRIVATE_KEY_RE.search(decoded) or _KB_LIVE_RE.search(decoded))
 
 
 def _archived_freeze_record(data: bytes) -> bytes:

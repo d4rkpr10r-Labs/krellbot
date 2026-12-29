@@ -108,7 +108,9 @@ Settings → **This computer** names it.
 `live-authorization.json`, anything in a folder named `logs`, and files
 whose names end in `.lock`, `.bak`, `-wal`, `-shm` or `-journal`. The only
 content they look for is a PEM private key or a `kb_live_` token: if one of
-those files holds either, they write no archive at all. A key in any other
+those files holds either, they write no archive at all. Export and restore
+also check for those markers written with JSON Unicode escapes. This check
+does not recognize every way of encoding a secret. A key in any other
 form goes into the archive with the file that holds it: a Kraken key in a
 keyfile kept there, for example, or the key an older install left in
 `state.json` when `krellbot backup create` runs before that key has been
