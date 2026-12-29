@@ -1,15 +1,15 @@
 # Paper beta.4 qualification record · 29 December 2026
 
-**Hold publication.** The latest verified two-host comparison as of 10:00 UTC is [main 3476261df5c7043413610b9fc74577df802e0615](https://github.com/d4rkpr10r-Labs/krellbot/commit/3476261df5c7043413610b9fc74577df802e0615), tree `a234d91ff823b7459cf6b3a63946b8b9afd64fb2`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
+**Hold publication.** The latest verified two-host comparison as of 15:05 UTC is [main ad2d22b70e943e1c185a24e78bcf4a66d4745658](https://github.com/d4rkpr10r-Labs/krellbot/commit/ad2d22b70e943e1c185a24e78bcf4a66d4745658), tree `29eb47b1fb61b9a9c94b17a63a6509f4fbc0abf4`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
 
 ## Select the bytes
 
-[Unsigned merge group 52483611813](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52483611813) matches the squash SHA. Save these original **outer** artifacts before 5 January 2027 at 08:41 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
+[Unsigned merge group 52536278040](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52536278040) matches the squash SHA. Save these original **outer** artifacts before 5 January 2027 at 14:02 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
 
 | Target | Artifact | Outer bytes | Outer SHA-256 |
 | --- | --- | ---: | --- |
-| Windows | [18129087042](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52483611813/artifacts/18129087042) | 34371709 | `ef4bd2437a2b9b55079111219d26c3b33f1506b797c5a2134630319e23a687aa` |
-| Mac | [18129685679](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52483611813/artifacts/18129685679) | 37739866 | `db0cadd605274b57184b27d18e67eae2850ce76897af4f3f8f21773014f45660` |
+| Windows | [18149828873](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52536278040/artifacts/18149828873) | 34371466 | `6e96e8a600e37f0053198a9dbf376ec509e75ca09901cc1b1bad743c5a7e1334` |
+| Mac | [18151431032](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52536278040/artifacts/18151431032) | 37739853 | `a5a45e66cb2ab8a8367cb4c731d5e76f539712f9f0005c39ff2c521797f95f34` |
 
 Both hosted native jobs passed the paper-only hard refusal. Both omitted the previous archive. The Windows installed preview passed 26 checks, closed its listener and showed live disabled. It also recorded HTTP 502 for the catalogue. Verify the warning and continued local use. Store availability and public wording remain unverified. The Mac needs its own browser run. The two smoke logs and Windows preview artifact passed download SHA-256 and CRC checks. The two application archives exceed this workspace's transfer limit. Verify their inner bytes on the hosts.
 
@@ -23,11 +23,19 @@ The selected archives include #1261 and #1262 for escaped secret markers and non
 
 #1267 updated reporting. #1268 keeps scheduler startup and diagnostics working around damaged journal lines. Verify the last readable tick, an incomplete-history warning and no trading readiness until repair. This test does not establish OS registration.
 
-[Final queue CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52483611805) passed all nine required checks. Ubuntu 3.13 passed 21,863 tests with two Windows-only skips. Windows 3.10 and 3.13 each passed 21,758 with 105 skips, including passes for both Windows-only checks. No previous-archive upgrade was exercised.
+[Final queue CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52536278139) passed all nine required checks. Windows 3.10 and 3.13 each passed 21,784 tests with 105 skips. The exact landed tree passed 21,889 tests locally on Linux with two Windows-only skips. The separate 397-test selection covered restore, wallet recovery, Apply, stop handling and Close. Neither suite qualifies an upgrade.
+
+## Wallet and restore checks on disposable copies
+
+Keep scheduling off. Start each trial from a stopped copy with a known paper position. Record the running revision, wallet hash, fill count and protective stop before changing anything. Preserve the original wallet outside the trial home.
+
+- #1271 and #1272. Substitute a directory for the wallet. Size preview must withhold the buy size. Apply must refuse without changing the running revision or Outbox. Where links are supported without extra privileges, repeat with a link to a missing file. Restore the original wallet and confirm Apply works with the same position.
+- #1274. With the wallet unavailable, run one offline tick. Require a failed check and a journal entry with `check_incomplete`. No starting cash may be recreated. **Stops cannot execute while the wallet is unavailable.** Restore the original bytes and repeat the last processed bar. Require the original stop and no second purchase. An absent wallet path can still signal first use. Do not test by deleting the wallet.
+- #1269 and #1273. Preview a synthetic archive with a repeated manifest path. Separately, use two correctly hashed records named `packs/note.txt` and `packs/./note.txt`. Both previews must refuse with `archive_corrupt` before a fence or destination change. Confirm that a clean archive still restores on a separate empty target.
 
 ## Minimum change under evaluation
 
-Applying just the interrupted Start experiment to the selected source produces local tree `975a4c5e544c01406c11977a4fbe0e9e475c6a0f`. Its four changed files are all under frontend. The frontend tree `70b2781d332bce74a84a31b90974c6feee411017` matches the earlier #1260 experiment exactly. The earlier full tree `490b48888b7569e7aeb1b3eb9f6ce02812cea06c` passed 247 onboarding unit tests, type checking and the frontend build. The original patch `fa5469eba8afa85f6a819b5686c060cf489c5bcd`, tree `95d2797a6278f706f7e78712cfb0ef37dadb4e1c`, changes the wizard, local persistence and two new test files. The workstation checks the selected paper revision and rechecks an empty status against the fleet. It saves the pending selection before dispatch. This tree has no hosted build. The final candidate requires a protected squash, fresh checks and both archives from the same resulting source. Do not combine old archives with new UI assets.
+Applying just the interrupted Start experiment to the selected source produces local tree `765486085acb6b8d5a23850fedd4f54f857baebd`. Its four changed files are all under frontend. The frontend tree `70b2781d332bce74a84a31b90974c6feee411017` matches the earlier #1260 experiment exactly. The earlier full tree `490b48888b7569e7aeb1b3eb9f6ce02812cea06c` passed 247 onboarding unit tests, type checking and the frontend build. The original patch `fa5469eba8afa85f6a819b5686c060cf489c5bcd`, tree `95d2797a6278f706f7e78712cfb0ef37dadb4e1c`, changes the wizard, local persistence and two new test files. The workstation checks the selected paper revision and rechecks an empty status against the fleet. It saves the pending selection before dispatch. This tree has no hosted build. The final candidate requires a protected squash, fresh checks and both archives from the same resulting source. Do not combine old archives with new UI assets.
 
 On the earlier comparison, the existing reload test required a second arm command and its refusal. That unmodified base passed all three recovery cases. The experiment timed out waiting for that command. Four new guarded Chromium cases on Kraken and Coinbase found exactly one request and one matching deployment via Check status or Start after reload. The existing test is intact. Retain the server refusal assertions in a separate deliberate duplicate scenario when changing the reload expectation. Keep the legacy client fixture decision in [Waiting on Joe](../../STATUS.md).
 
