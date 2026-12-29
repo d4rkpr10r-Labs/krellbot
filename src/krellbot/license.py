@@ -17,8 +17,10 @@ or an object whose `grace_until` is missing or not a JSON integer
 has that shape. Reading the cache never raises, never waits on a special
 file and changes nothing on disk. Exits are not gated.
 
-The gate applies ONLY to packs whose armed record says `requires_license:
-true`. Fixture and community packs do not require a license.
+The tick uses application.entitlements.EntryGate to decide which runs
+need a license. It checks the saved flag first, then the resolved pack
+location, then verified paid identities and installed content for copies
+outside the catalogue and community folders.
 """
 
 from __future__ import annotations

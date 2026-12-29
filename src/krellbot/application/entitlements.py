@@ -216,8 +216,9 @@ class EntryGate:
 
         In this order: its record says ``requires_license``; its armed file
         resolves into ``packs/catalog/`` (True) or ``packs/community/``
-        (False); otherwise ``pack`` has the canonical JSON of an installed
-        paid file read at tick start. Never raises.
+        (False); otherwise compare the pack against verified paid identities
+        and the canonical content of installed paid files read at tick start.
+        Never raises.
         """
         if armed.requires_license:
             return True
