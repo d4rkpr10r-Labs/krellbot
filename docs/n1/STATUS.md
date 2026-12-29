@@ -1,8 +1,12 @@
 # n+1 status
 
-28 December 2026, 23:06 UTC · [main bce50d26e](https://github.com/d4rkpr10r-Labs/krellbot/commit/bce50d26eee18e0fe69995a7cb48fdf2b299774c) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
+29 December 2026, 07:17 UTC · [main 69bd3c991](https://github.com/d4rkpr10r-Labs/krellbot/commit/69bd3c991f6d8cbbedbb00d9f2ac6c19262b6b96) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
 
 ## Paper beta.4
+
+**29 December · 07:17 UTC.** The [unsigned comparison](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52463679494) matches the audited main through #1263. #1261 refuses escaped secret markers during export and restore. #1262 protects wallet views against named pipes. [Native receipts and archive hashes](https://github.com/d4rkpr10r-Labs/krellbot/issues/918#issuecomment-7741136799) cover both paper-only refusals and the 26 Windows preview checks, including a catalogue 502. Neither host exercised the previous-archive upgrade. Preserve the originals before 5 January at 06:22 UTC. #1264, #1265, #1266 and the interrupted Start experiment are outside these archives. Publication stays on hold.
+
+**Earlier comparison through #1260**
 
 **29 December · hold publication.** [Candidate comparison and native receipts](reviews/beta4/qualification.md) cover the protected squashes through [#1260 at 7324b18ff](https://github.com/d4rkpr10r-Labs/krellbot/commit/7324b18ffce6ba7812fcfc399b01d885d93cab78). The unsigned Windows and Apple silicon archives include the catalogue warning and observation snapshot fixes. They exclude #1261, #1262 and the interrupted Start experiment. Native beta.3 upgrades, Mac browser acceptance, scheduler execution and distribution approval are open. The Start experiment on this base passed 247 onboarding unit tests and the frontend build. Earlier checks on 0690cb174 passed 623 frontend tests and 12 guarded paper journeys. One existing browser case requires a second request on reload. M48 implementation is paused.
 
@@ -111,7 +115,7 @@ The entries below preserve the 18–24 December decision and evidence trail. Use
 - [20 · #1014](https://github.com/d4rkpr10r-Labs/krellbot/pull/1014) · C-11 study run by Joe independently of merging chosen by Joe's delegate, awaiting Joe's confirmation on head `caf4187c70ed07e6fedacb8ce83f8c9b63481725`.
 - [29 · #1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) · B for D-06 and D-10, bounded private public-book access after host designation chosen by Joe's delegate, awaiting Joe's confirmation on head `e757852f8bc1f7c51de332301d2259b1473897c0`.
 - [34 · #1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) · Pack execution first, then agent controls, competitive gaps and remaining work chosen by Joe's delegate. Joe must confirm the full SHA of the [current PR revision](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122). The table records a pre-publication snapshot.
-- The #1122 entry names the generator commit before publication. Confirm the current reporting head directly on [#1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) after the separate review of [a6887e186a](https://github.com/d4rkpr10r-Labs/krellbot/commit/a6887e186aaf241fd314e2eaa7cad583080fbafd).
+- #1122 landed at [6524400a0](https://github.com/d4rkpr10r-Labs/krellbot/commit/6524400a0c036d5873cb02645cc18cbf43a365bb). Keep its historical order while checking current bases in each digest.
 - **M47 proposal.** [#1164](https://github.com/d4rkpr10r-Labs/krellbot/pull/1164) `dfe862775090596fcf83077b889cfe5ce3a3051c` specifies one trusted snapshot for both preview validation and requests. [CI passed](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/50136550302). Decide whether to schedule after M46 and confirm legal text, consent, export, attempt and token limits before implementation. Neither beta nor 1.0 depends on it.
 - **M46.H1 naming.** [#888](https://github.com/d4rkpr10r-Labs/krellbot/pull/888) `5f0c04bf56ad39644bff192e605dd8dc75ff68b5` now includes #870’s unchecked M32.2 correction. [CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/50081610527), frozen and smoke passed. Retain the #870 scope decision and settle XT versus XT.COM separately.
 
@@ -185,7 +189,7 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 
 ## Pull requests
 
-261 PRs opened · 235 landed on main · 16 in review · 2 drafts · 8 closed unmerged. The open n+1 heads had 18 with nine required checks passed, 0 failed or cancelled, and 0 pending or unreported. The snapshot uses the exact heads below. Landings establish delivery, and the Appendix A gates retain their independent evidence requirements.
+261 PRs opened · 237 landed on main · 12 in review · 2 drafts · 10 closed unmerged. All 14 open n+1 heads have passing results for the nine CI jobs. The #1154 rollup retains an [earlier frontend failure](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49300951132/job/151692793302) alongside the [later pass](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49440954516/job/152189950365). That instruction draft remains with Joe. The snapshot uses the exact heads below. Landings establish delivery, and the Appendix A gates retain their independent evidence requirements.
 
 [Wave 0](waves/0.md) · [Wave 1](waves/1.md) · [Wave 2](waves/2.md) · [Wave 3](waves/3.md)
 
@@ -409,7 +413,7 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 | P-06b | [#1111](https://github.com/d4rkpr10r-Labs/krellbot/pull/1111) | [Landed on main at 11cc6ccff](https://github.com/d4rkpr10r-Labs/krellbot/commit/11cc6ccffa0b0397fa3510bbd4a943d23090db74) |
 | P-04b | [#1112](https://github.com/d4rkpr10r-Labs/krellbot/pull/1112) | [Landed on main at fd12d4acd](https://github.com/d4rkpr10r-Labs/krellbot/commit/fd12d4acd0638a140926f863813263451bb23933) |
 | V-10c | [#1113](https://github.com/d4rkpr10r-Labs/krellbot/pull/1113) | [Landed on main at 97c7c7333](https://github.com/d4rkpr10r-Labs/krellbot/commit/97c7c733375e9ae6275d6ca634ce8bb8c52b176e) |
-| C-05d | [#1114](https://github.com/d4rkpr10r-Labs/krellbot/pull/1114) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1114/checks) |
+| C-05d | [#1114](https://github.com/d4rkpr10r-Labs/krellbot/pull/1114) | Closed unmerged · [Superseded](https://github.com/d4rkpr10r-Labs/krellbot/pull/1114#issuecomment-8177794893) |
 | Q-07d | [#1115](https://github.com/d4rkpr10r-Labs/krellbot/pull/1115) | [Landed on main at 3e6b661e5](https://github.com/d4rkpr10r-Labs/krellbot/commit/3e6b661e5fca20ab0643a8ab154ffb6babeec951) |
 | D-06f | [#1116](https://github.com/d4rkpr10r-Labs/krellbot/pull/1116) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1116/checks) |
 | R-05c | [#1117](https://github.com/d4rkpr10r-Labs/krellbot/pull/1117) | [Landed on main at 82c8ca9d4](https://github.com/d4rkpr10r-Labs/krellbot/commit/82c8ca9d4d4087224475763db6433006005853bf) |
@@ -417,14 +421,14 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 | F-02b | [#1119](https://github.com/d4rkpr10r-Labs/krellbot/pull/1119) | [Landed on main at a5769d88a](https://github.com/d4rkpr10r-Labs/krellbot/commit/a5769d88a8fa7f3cc262e516ce6b0a419c22ffb0) |
 | D-10a | [#1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120/checks) |
 | C-11a | [#1121](https://github.com/d4rkpr10r-Labs/krellbot/pull/1121) | [Landed on main at 359b72c51](https://github.com/d4rkpr10r-Labs/krellbot/commit/359b72c5176d27888dc3dc272bea7b3ad5ff9e90) |
-| F-04d | [#1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122/checks) |
+| F-04d | [#1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) | [Landed on main at 6524400a0](https://github.com/d4rkpr10r-Labs/krellbot/commit/6524400a0c036d5873cb02645cc18cbf43a365bb) |
 | X-07e | [#1123](https://github.com/d4rkpr10r-Labs/krellbot/pull/1123) | [Landed on main at 50336e30a](https://github.com/d4rkpr10r-Labs/krellbot/commit/50336e30afcdb7d190252038b4362b4203cc3c1d) |
 | C-11b | [#1124](https://github.com/d4rkpr10r-Labs/krellbot/pull/1124) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1124/checks) |
-| Q-04e | [#1125](https://github.com/d4rkpr10r-Labs/krellbot/pull/1125) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1125/checks) |
+| Q-04e | [#1125](https://github.com/d4rkpr10r-Labs/krellbot/pull/1125) | Closed unmerged · [Superseded](https://github.com/d4rkpr10r-Labs/krellbot/pull/1125#issuecomment-8177793360) |
 | E-02a | [#1126](https://github.com/d4rkpr10r-Labs/krellbot/pull/1126) | [Landed on main at c07215f5a](https://github.com/d4rkpr10r-Labs/krellbot/commit/c07215f5a4d2d728392f7cad09167bdb2acab682) |
 | E-02b | [#1127](https://github.com/d4rkpr10r-Labs/krellbot/pull/1127) | [Landed on main at 42793100c](https://github.com/d4rkpr10r-Labs/krellbot/commit/42793100ca99eb85a2c5b961f88b0044b0c499ad) |
 | V-10d | [#1128](https://github.com/d4rkpr10r-Labs/krellbot/pull/1128) | [Landed on main at 0634c068d](https://github.com/d4rkpr10r-Labs/krellbot/commit/0634c068d47e90410341abee63a12647a83936f2) |
-| C-11c | [#1129](https://github.com/d4rkpr10r-Labs/krellbot/pull/1129) | In review · [9/9 required CI](https://github.com/d4rkpr10r-Labs/krellbot/pull/1129/checks) |
+| C-11c | [#1129](https://github.com/d4rkpr10r-Labs/krellbot/pull/1129) | [Landed on main at 4e43e2963](https://github.com/d4rkpr10r-Labs/krellbot/commit/4e43e2963bedd8235921d3691a0779447fad4d80) |
 | V-10e | [#1130](https://github.com/d4rkpr10r-Labs/krellbot/pull/1130) | [Landed on main at a424406c5](https://github.com/d4rkpr10r-Labs/krellbot/commit/a424406c5bcf46c78e11ed18d8268ad77365804b) |
 | C-11d | [#1131](https://github.com/d4rkpr10r-Labs/krellbot/pull/1131) | [Landed on main at e6950b5b6](https://github.com/d4rkpr10r-Labs/krellbot/commit/e6950b5b6017bb13781d65836bcfb2f0552cda06) |
 | M-01d | [#1132](https://github.com/d4rkpr10r-Labs/krellbot/pull/1132) | [Landed on main at 9d9b3c67c](https://github.com/d4rkpr10r-Labs/krellbot/commit/9d9b3c67cf2a36d76b2c6631a8e21590c64fc561) |
@@ -782,7 +786,7 @@ Recomputed 18 December from [the paired v2 receipt](measurements/local-49225970.
 
 ## Blockers and parallel work
 
-- The 235 tracked merge commits resolve on [current main](https://github.com/d4rkpr10r-Labs/krellbot/commit/bce50d26eee18e0fe69995a7cb48fdf2b299774c). #1163 shipped restart recovery. Native Windows and Apple silicon verification still uses the pinned preview in #918. #1161 landed the DigitalOcean configuration independently of any image publication or boot authorization.
+- The 237 tracked merge commits resolve on [the audited main](https://github.com/d4rkpr10r-Labs/krellbot/commit/69bd3c991f6d8cbbedbb00d9f2ac6c19262b6b96). #1163 shipped restart recovery. Native Windows and Apple silicon verification still uses the pinned preview in #918. #1161 landed the DigitalOcean configuration independently of any image publication or boot authorization.
 - #1137's cancelled Windows 3.10 job remains a cancellation. The replay production paths on main already use fixed arithmetic. The remaining ADR and regression prove the shipped receipts independent of the caller and decimal prototype settings. [Historical job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/50038695474/job/154254919249)
 - #1040 landed through the protected squash queue with its verified tree. #1054 is testing the remaining paper-policy audit on main. #1087, #1118 and #1122 follow in order. [#1040 checks](https://github.com/d4rkpr10r-Labs/krellbot/pull/1040/checks)
 

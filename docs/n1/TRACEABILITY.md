@@ -2,7 +2,7 @@
 
 [The binding plan](PLAN.md) defines every acceptance test. All parent items stay open until the full gate passes. Foundations supports all rows. A child PR alone never closes a parent. See [status](STATUS.md) and the [deferred ledger](DEFERRED.md).
 
-28 December 2026, 23:06 UTC · [main bce50d26e](https://github.com/d4rkpr10r-Labs/krellbot/commit/bce50d26eee18e0fe69995a7cb48fdf2b299774c) · 261 PRs opened · 235 landed on main · 16 in review · 2 drafts · 8 closed unmerged. The open n+1 heads had 18 with nine required checks passed, 0 failed or cancelled, and 0 pending or unreported. The snapshot uses the exact heads below. Landings establish delivery, and the Appendix A gates retain their independent evidence requirements.
+29 December 2026, 07:17 UTC · [main 69bd3c991](https://github.com/d4rkpr10r-Labs/krellbot/commit/69bd3c991f6d8cbbedbb00d9f2ac6c19262b6b96) · 261 PRs opened · 237 landed on main · 12 in review · 2 drafts · 10 closed unmerged. All 14 open n+1 heads have passing results for the nine CI jobs. The #1154 rollup retains an [earlier frontend failure](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49300951132/job/151692793302) alongside the [later pass](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49440954516/job/152189950365). That instruction draft remains with Joe. The snapshot uses the exact heads below. Landings establish delivery, and the Appendix A gates retain their independent evidence requirements.
 
 ## Appendix A · Delta
 
