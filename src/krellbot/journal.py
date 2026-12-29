@@ -79,6 +79,22 @@ def classify_mode(record: dict) -> str:
     return "paper"
 
 
+def paper_entry_skip(detail: dict, mode: str) -> str | None:
+    """Explain an unfilled paper entry after accounting for trades and refusals."""
+    if mode != "paper" or detail.get("reason") != "entry" or detail.get("intent_refused"):
+        return None
+    if detail.get("entries_paused") is True:
+        if detail.get("kill_switch") is True:
+            return "the kill switch was engaged"
+        return "new buys were paused"
+    code = detail.get("entry_skipped")
+    if code == "insufficient_cash":
+        return "not enough cash within the spending limit"
+    if code == "minimum_not_met":
+        return "below the market minimum"
+    return None
+
+
 def summarize_record(record: dict, *, mode: str | None = None) -> str:
     """One human-readable line for Operations journal browse.
 
@@ -166,6 +182,9 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
         if qty("stop_qty") not in ("0", "0.0"):
             return f"{head} stop filled, sold {qty('stop_qty')}"
         owned = qty("owned_qty_after")
+        if why := paper_entry_skip(detail, resolved_mode):
+            rest = f", holding {owned}" if owned not in ("0", "0.0") else ""
+            return f"{head} entry signal, no simulated buy: {why}{rest}"
         if reason == "no_candles":
             return f"{head} no closed candle yet, nothing to do"
         if reason == "warmup":

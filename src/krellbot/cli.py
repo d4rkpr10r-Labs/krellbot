@@ -19,7 +19,7 @@ from krellbot import secrets as kb_secrets
 # The paper tick's rules provider lives in the application layer, where the
 # workstation's size preview reads it too (M30.5); this name stays importable.
 from krellbot.application.paper import build_paper_rules_provider as _build_paper_rules_provider
-from krellbot.journal import _EXPORT_SECRET_FIELDS
+from krellbot.journal import _EXPORT_SECRET_FIELDS, paper_entry_skip
 from krellbot.pack import lint as kb_pack_lint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1976,6 +1976,9 @@ def _tick_summary_line(rec: dict, mode: str) -> str | None:
     if mode == "paper" and reason == "entry" and d.get("metadata_refusal"):
         return f"{head} entry signal, no simulated buy: instrument rules unavailable or invalid"
     owned = qty("owned_qty_after")
+    if why := paper_entry_skip(d, mode):
+        rest = f", holding {owned}" if owned not in ("0", "0.0") else ""
+        return f"{head} entry signal, no simulated buy: {why}{rest}"
     if reason == "no_candles":
         return f"{head} no closed candle yet, nothing to do"
     if reason == "warmup":

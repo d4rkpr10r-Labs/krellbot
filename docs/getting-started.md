@@ -197,7 +197,9 @@ runs use simulated cash. Offline demo fixtures are described in
   shows what it leaves behind.
 
 Past paper fills are listed with side, quantity, price and fee. A stop fill
-also shows its trigger price.
+also shows its trigger price. A buy signal can appear without a fill.
+Check the journal for a pause, a spending limit or a market minimum
+that prevented the simulated buy.
 
 **Portfolio history** (Run, Advanced, in a disclosure) shows the journal and
 paper fills across your runs. **Equity** and **Deployments** stay empty until

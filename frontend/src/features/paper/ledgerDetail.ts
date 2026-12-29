@@ -8,7 +8,7 @@ import { HELD_BY_KILL_SWITCH, HELD_BY_PAUSE, heldEntriesClause, inLine, refusalH
  * - arm: `mode`, `pack_version`;
  * - tick: the tick journal's detail as `run.tick` writes it (`reason`, the
  *   bought, sold and stop quantities, `owned_qty_after`, `intent_refused`,
- *   `metadata_refusal`, `code`, and the flags `entries_paused`,
+ *   `metadata_refusal`, `entry_skipped`, `code`, and the flags `entries_paused`,
  *   `kill_switch`, `entries_blocked`, `ensure_stop_failed`,
  *   `stop_price_unavailable`, `exits_held_by`, `exits_pending`);
  * - fill: `coid`, `side`, `ts_ms`;
@@ -148,6 +148,14 @@ function tickSummary(d: Detail): string {
     main.push(intentRefused(d, refused, held));
   } else if (reason === "entry" && d.entries_paused === true && main.length === 0 && held === null) {
     main.push(`Buy ${inLine(d.kill_switch === true ? HELD_BY_KILL_SWITCH : HELD_BY_PAUSE)}`);
+  } else if (reason === "entry" && main.length === 0 && text(d.entry_skipped) !== "") {
+    if (d.entry_skipped === "insufficient_cash") {
+      main.push("Buy skipped: not enough cash within the spending limit");
+    } else if (d.entry_skipped === "minimum_not_met") {
+      main.push("Buy skipped: below the market minimum");
+    } else {
+      main.push("Buy skipped");
+    }
   }
   if (main.length === 0) {
     main.push(QUIET_REASONS.get(reason) ?? (reason === "" ? "Checked" : `Checked: ${codeWords(reason)}`));
