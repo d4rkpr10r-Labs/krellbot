@@ -1,23 +1,31 @@
 # Paper beta.4 qualification record · 29 December 2026
 
-**Hold publication.** The smallest existing two-host comparison is [main 0690cb17429459e6b8066ae9a7df5682ea0d6266](https://github.com/d4rkpr10r-Labs/krellbot/commit/0690cb17429459e6b8066ae9a7df5682ea0d6266), tree `60228d12dc13fa07f4664f29f784fcc13bec9501`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
+**Hold publication.** The latest verified two-host comparison as of 05:30 UTC is [main 7324b18ffce6ba7812fcfc399b01d885d93cab78](https://github.com/d4rkpr10r-Labs/krellbot/commit/7324b18ffce6ba7812fcfc399b01d885d93cab78), tree `e228f5631ac138ac1939350d3e4c3ab36303c9ec`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
 
 ## Select the bytes
 
-[Unsigned merge group 52418719794](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52418719794) matches the squash SHA. Save these original **outer** artifacts before 5 January 2027 at 00:41 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
+[Unsigned merge group 52451923520](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451923520) matches the squash SHA. Save these original **outer** artifacts before 5 January 2027 at 04:52 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
 
 | Target | Artifact | Outer bytes | Outer SHA-256 |
 | --- | --- | ---: | --- |
-| Windows | [18102680839](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52418719794/artifacts/18102680839) | 34367893 | `768279324e68120f18cadc6c7129a6af6a196b9abf86da9804413ae0382022fb` |
-| Mac | [18100689076](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52418719794/artifacts/18100689076) | 37736030 | `ac2d773576d38a7d683c2423aab5aead670d70f303b85b4234aba048421c5907` |
+| Windows | [18115667847](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451923520/artifacts/18115667847) | 34370637 | `69502fc78541d6cded4ab8c7e464cd00e836e4063336e5251e533f82ced69a86` |
+| Mac | [18114624237](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451923520/artifacts/18114624237) | 37738536 | `c581f7e92c9b6b46d2dab2e9585528000413db0ad7f4d07955a5d473b7b86b54` |
 
 Both hosted native jobs passed the paper-only hard refusal. Both omitted the previous archive. The Windows installed preview passed 26 checks, closed its listener and showed live disabled. It also recorded HTTP 502 for the catalogue. Verify the warning and continued local use. Store availability and public wording remain unverified. The Mac needs its own browser run. The two smoke logs and Windows preview artifact passed download SHA-256 and CRC checks. The two application archives exceed this workspace's transfer limit. Verify their inner bytes on the hosts.
 
+## What changed since the earlier comparison
+
+After [0690cb174](https://github.com/d4rkpr10r-Labs/krellbot/commit/0690cb17429459e6b8066ae9a7df5682ea0d6266), #1257 protected saved files against short writes, #1256 distinguished interrupted restores from refusals, and #1258 explained skipped paper buys. [#1259](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451411542) distinguished rejected catalogue updates from outages. [#1260](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451923537) captured committed observations during home export. Both protected groups landed with the expected parent and tree. See [earlier receipts](https://github.com/d4rkpr10r-Labs/krellbot/issues/918#issuecomment-7741136799).
+
+On disposable homes, check that a paused crossover records a signal without a purchase. With a synthetic rejected catalogue, require a warning and only the previously verified list, if available. A locked observation database must leave the previous backup intact. Restore a separate successful export and confirm committed observations survive. The 502 in the hosted preview cannot establish the rejection case by itself.
+
+#1261 and #1262 are separate follow-ups for JSON-escaped markers and special files in wallet views. Neither is in these archives. Reconcile them against the final source before qualification.
+
 ## Minimum change under evaluation
 
-Use the main comparison plus only the interrupted paper Start repair. Local experiment `fa5469eba8afa85f6a819b5686c060cf489c5bcd`, tree `95d2797a6278f706f7e78712cfb0ef37dadb4e1c`, changes the wizard, local persistence and two new test files. The workstation checks the selected paper revision and rechecks an empty status against the fleet. It saves the pending selection before dispatch. This tree has no hosted build. The final candidate requires a protected squash, fresh checks and both archives from the same resulting source. Do not combine old archives with new UI assets.
+The smallest Start experiment applies only the interrupted paper Start repair to the comparison above. The resulting local tree `490b48888b7569e7aeb1b3eb9f6ce02812cea06c` passed 247 onboarding unit tests, type checking and the frontend build. The original patch `fa5469eba8afa85f6a819b5686c060cf489c5bcd`, tree `95d2797a6278f706f7e78712cfb0ef37dadb4e1c`, changes the wizard, local persistence and two new test files. The workstation checks the selected paper revision and rechecks an empty status against the fleet. It saves the pending selection before dispatch. This tree has no hosted build. The final candidate requires a protected squash, fresh checks and both archives from the same resulting source. Do not combine old archives with new UI assets.
 
-The existing reload test requires a second arm command and its refusal. Main passed all three recovery cases. The experiment timed out waiting for that command. Four new guarded Chromium cases on Kraken and Coinbase found exactly one request and one matching deployment via Check status or Start after reload. The existing test is intact. Retain the server refusal assertions in a separate deliberate duplicate scenario when changing the reload expectation. Keep the legacy client fixture decision in [Waiting on Joe](../../STATUS.md).
+On the earlier comparison, the existing reload test required a second arm command and its refusal. That unmodified base passed all three recovery cases. The experiment timed out waiting for that command. Four new guarded Chromium cases on Kraken and Coinbase found exactly one request and one matching deployment via Check status or Start after reload. The existing test is intact. Retain the server refusal assertions in a separate deliberate duplicate scenario when changing the reload expectation. Keep the legacy client fixture decision in [Waiting on Joe](../../STATUS.md).
 
 ## Run on each host
 
