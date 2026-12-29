@@ -275,7 +275,11 @@ class JournalGaps:
     tick's decision of a bar earlier than the order's (``bar_ts``, 0 when
     the tick decided none): a tick decides the latest closed bar its candles
     give, so it decided that bar before the order was placed, unless those
-    candles went back to an earlier bar. Neither a reconcile nor a Close is
+    candles went back to an earlier bar. For a paper receipt, a decision
+    that already saw a waiting receipt or replayed an installment is not
+    evidence of an earlier decision, regardless of its candle timestamp.
+
+    Neither a reconcile nor a Close is
     a tick's decision of its bar (``run._already_journaled`` skips both),
     and a reconcile is no record of the first kind either: when a run stops
     between placing an order and journaling it, the order's first record is
@@ -296,9 +300,10 @@ class JournalGaps:
     first_named: dict[str, int] = field(default_factory=dict)
     placed: frozenset[str] = frozenset()
     decided_from: int | None = None
+    receipt_decided_from: int | None = None
     credited: frozenset[str] = frozenset()
 
-    def began_after(self, coid: str, bar_ts: int | None = None) -> bool:
+    def began_after(self, coid: str, bar_ts: int | None = None, *, receipt: bool = False) -> bool:
         """Whether ``coid``, placed on ``bar_ts`` when that is given, came after the last unreadable line.
 
         True with no unreadable line. Otherwise True only when a readable
@@ -311,7 +316,8 @@ class JournalGaps:
             return False
         if coid in self.placed:
             return True
-        return bool(bar_ts) and self.decided_from is not None and self.decided_from < bar_ts
+        earlier = self.receipt_decided_from if receipt else self.decided_from
+        return bool(bar_ts) and earlier is not None and earlier < bar_ts
 
 
 _NAMING_KEYS = ("entry_coid", "resolved_coid", "close_coid", "stop_order_coid")
@@ -332,6 +338,7 @@ def journal_gaps(home: Path, identity: OwnershipIdentity) -> JournalGaps:
     first_named: dict[str, int] = {}
     placed: set[str] = set()
     decided: int | None = None
+    receipt_decided: int | None = None
     last_credit: dict[str, int] = {}
     expected = (identity.venue, identity.pair, identity.mode)
     for index, rec in enumerate(_tick_records(home, include_gaps=True)):
@@ -339,7 +346,7 @@ def journal_gaps(home: Path, identity: OwnershipIdentity) -> JournalGaps:
             unreadable += 1
             last = index
             placed.clear()
-            decided = None
+            decided = receipt_decided = None
             continue
         if rec.get("pack") != identity.pack_id:
             continue
@@ -360,6 +367,12 @@ def journal_gaps(home: Path, identity: OwnershipIdentity) -> JournalGaps:
         stamp = rec.get("bar_ts")
         if reason not in (_RECONCILED_REASON, _CLOSE_REASON) and type(stamp) is int and stamp > 0:
             decided = stamp if decided is None else min(decided, stamp)
+            # Older journals lack receipt_pending. An already-processed
+            # installment also proves that this bar was a replay.
+            installment = detail.get("installment")
+            replay = isinstance(installment, dict) and installment.get("reason") == "already_processed"
+            if not detail.get("receipt_pending") and not replay:
+                receipt_decided = stamp if receipt_decided is None else min(receipt_decided, stamp)
         coid = _text(detail.get("entry_coid"))
         increase = _qty(detail, _INCREASE_KEY)
         if coid is not None and increase is not None and increase > 0:
@@ -372,6 +385,7 @@ def journal_gaps(home: Path, identity: OwnershipIdentity) -> JournalGaps:
         first_named=first_named,
         placed=frozenset(placed),
         decided_from=decided,
+        receipt_decided_from=receipt_decided,
         credited=frozenset(coid for coid, index in last_credit.items() if index > last),
     )
 
