@@ -87,6 +87,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -247,13 +248,22 @@ class CommandResultV1:
         return out
 
 
+def _paper_wallet_text(path: Path) -> str:
+    """Only read regular wallets, even if the path changes between stat and open."""
+    if not path.is_file():
+        raise OSError("Not a regular paper wallet")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOCTTY", 0)
+    with os.fdopen(os.open(path, flags), "r", encoding="utf-8") as wallet:
+        if not stat.S_ISREG(os.fstat(wallet.fileno()).st_mode):
+            raise OSError("Not a regular paper wallet")
+        return wallet.read()
+
+
 def read_paper_state(home: Path, venue: str) -> dict:
     """Read the paper venue's state file, or return a blank state."""
     path = Path(home) / "run" / f"paper-{venue}.json"
-    if not path.is_file():
-        return {"venue": venue, "balances": {}, "open_orders": [], "recent_fills": []}
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(_paper_wallet_text(path))
     except (OSError, json.JSONDecodeError):
         return {"venue": venue, "balances": {}, "open_orders": [], "recent_fills": []}
 
@@ -766,7 +776,7 @@ def _read_paper_wallet(home: Path, venue: str) -> dict:
     """
     path = Path(home) / "run" / f"paper-{venue}.json"
     try:
-        state = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
+        state = json.loads(_paper_wallet_text(path), parse_float=Decimal)
     except (OSError, ValueError, InvalidOperation, RecursionError):
         return {}
     return state if isinstance(state, dict) else {}
@@ -2516,13 +2526,7 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
         "quote": quote,
         "fills": [],
     }
-    path = Path(home) / "run" / f"paper-{venue}.json"
-    try:
-        # Decimal, never a binary float, for any fraction the file holds.
-        state = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
-    except (OSError, ValueError, InvalidOperation, RecursionError):
-        return body
-    raw = state.get("recent_fills") if isinstance(state, dict) else None
+    raw = _read_paper_wallet(home, venue).get("recent_fills")
     if not isinstance(raw, list):
         return body
     fills = [item for item in raw if isinstance(item, dict) and item.get("pair") == pair][-limit:]
@@ -6025,7 +6029,7 @@ def _paper_wallet(home: Path, venue: str, seed: Decimal | None) -> dict[str, Dec
     balances: dict = {}
     if path.exists():
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(_paper_wallet_text(path))
         except json.JSONDecodeError:
             raw = {}
         except (OSError, ValueError):
