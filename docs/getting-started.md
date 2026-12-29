@@ -485,6 +485,10 @@ until you add a key and the scheduler runs a tick. See
 
 A pack is a JSON file. The format is open. You can write your own and put it in `~/.krellbot/packs/`. The client reads the file. It does not run code inside it.
 
+If Packs says Krellbot couldn’t verify the new pack list, it discarded that
+update. You may still see a previously verified list with its saved date.
+If no saved list is available, try again later. Installed packs keep working.
+
 The maintained pack catalogue costs **$39 a month**. To activate it, open
 **Settings → Trust & billing → Redeem activation key**, enter the key from
 your subscription, and choose **Redeem**. You can use your own packs,

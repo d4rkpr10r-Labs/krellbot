@@ -6722,7 +6722,11 @@ def create_app(
         }
         if isinstance(document.get("updated"), str):
             body["updated"] = document["updated"]
+        headers = {"Cache-Control": "no-store"}
         if browsed.stale:
+            # Keep the status of this fetch outside the saved catalogue.
+            if browsed.update_rejected:
+                headers["X-Krellbot-Catalogue-Update"] = "rejected"
             body["stale"] = True
             body["verified_at"] = browsed.verified_at
         # Opt-in funnel: catalogue view (no SKU; never strategy source), sent
@@ -6730,7 +6734,7 @@ def create_app(
         return JSONResponse(
             body,
             status_code=200,
-            headers={"Cache-Control": "no-store"},
+            headers=headers,
             background=_funnel_after_response(s, [("view", "")]),
         )
 
