@@ -216,16 +216,18 @@ def measure(
         exit_prices: dict[int, Decimal | None] = {}
         invalid_keys: set[str] = set()
         ambiguous_stops: set[int] = set()
+        disputed: set[str] = set()
         # Detect legacy amounts before grouping split exits or pruning unpriced
         # records. Neither fresh fills nor a new cache can repair past daily marks.
         legacy_sale = any(
             key.removeprefix("whole-sells:") in cached for key, _ in records if key.startswith("whole-sells:")
         )
         if identity.mode == "live":
-            stop_ids, ambiguous_stops = _live_stop_sources(records)
+            disputed = _disputed_sell_ids(identity.pair, fills)
+            stop_ids, ambiguous_stops = _live_stop_sources(records, disputed)
             available = [fill for fill in fills if getattr(fill, "id", None) not in stop_ids]
             exit_prices, invalid_keys, priced.exit_sources = _live_exit_cash(
-                identity, records, available, fee, hold_coid, exit_coids, cached, stop_ids
+                identity, records, available, fee, hold_coid, exit_coids, cached, stop_ids | disputed
             )
             invalid_keys.update(key for key, record in records if id(record) in ambiguous_stops)
             cached = {key: value for key, value in cached.items() if key not in invalid_keys}
@@ -285,7 +287,10 @@ def measure(
             cash += value
         qty = ownership.attributable_qty
         if stop_fill_qty > 0:
-            pending = _cash(identity.pair, "sell", stop_fill_qty, fills, set(), set(stop_fill_ids), hold_coid, fee)
+            pending_ids = set(stop_fill_ids)
+            pending = None
+            if not pending_ids.intersection(disputed):
+                pending = _cash(identity.pair, "sell", stop_fill_qty, fills, set(), pending_ids, hold_coid, fee)
             if pending is None:
                 unpriced.add("fill_price_unknown")
             else:
@@ -516,7 +521,24 @@ def _record_cash(
     return total, None
 
 
-def _live_stop_sources(records: list[tuple[str, dict]]) -> tuple[set[str], set[int]]:
+def _disputed_sell_ids(pair: str, fills: list) -> set[str]:
+    """Repeated reports may overlap, but their economic terms must agree before pricing or cache reuse."""
+    seen: dict[str, tuple[Decimal | None, ...]] = {}
+    disputed: set[str] = set()
+    for fill in fills:
+        if getattr(fill, "pair", None) != pair or getattr(fill, "side", None) != "sell":
+            continue
+        fill_id = getattr(fill, "id", None)
+        if not fill_id:
+            continue
+        fields = ("qty", "price", "managed_qty", "cash_delta") if hasattr(fill, "cash_delta") else ("qty", "price")
+        terms = tuple(_decimal(getattr(fill, field, None)) for field in fields)
+        if seen.setdefault(fill_id, terms) != terms:
+            disputed.add(fill_id)
+    return disputed
+
+
+def _live_stop_sources(records: list[tuple[str, dict]], disputed: set[str]) -> tuple[set[str], set[int]]:
     """Disallow missing or reused stop fill IDs and reserve named fills for the stop rows."""
     owners: dict[str, int] = {}
     ambiguous: set[int] = set()
@@ -525,7 +547,7 @@ def _live_stop_sources(records: list[tuple[str, dict]]) -> tuple[set[str], set[i
         if _qty(detail, "stop_qty") == 0:
             continue
         ids = _fill_ids(detail)
-        if not ids:
+        if not ids or ids.intersection(disputed):
             ambiguous.add(id(record))
         for fill_id in ids:
             owner = owners.setdefault(fill_id, id(record))
