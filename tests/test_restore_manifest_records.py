@@ -8,7 +8,7 @@ import pytest
 
 from krellbot.storage import home_backup
 from tests.test_home_restore_failure_receipt import _restore
-from tests.test_home_restore_fence_honesty import _make_archive
+from tests.test_home_restore_fence_honesty import _seed_source
 
 
 def _rewrite(payload, change):
@@ -40,7 +40,14 @@ def _rewrite(payload, change):
 
 @pytest.mark.parametrize("change", ["extra", "unhashable", "size", "duplicate", "member", "manifest"])
 def test_invalid_inventory_refused_before_restore_and_corrected_copy_still_works(home, tmp_path, change):
-    original = _make_archive(tmp_path)
+    source = tmp_path / "source-home"
+    _seed_source(source)
+    # Verify both byte sequences on every host, independent of native text-mode newlines.
+    (source / "packs/lf.txt").write_bytes(b"restore-me\n")
+    (source / "packs/crlf.txt").write_bytes(b"restore-me\r\n")
+    archive = tmp_path / "original.tar.gz"
+    home_backup.create(source, archive, now=1_700_000_400)
+    original = archive.read_bytes()
     target = tmp_path / "target"
     target.mkdir()
     status, body = _restore(home, target, _rewrite(original, change))
@@ -53,4 +60,6 @@ def test_invalid_inventory_refused_before_restore_and_corrected_copy_still_works
     corrected = tmp_path / "corrected.tar.gz"
     corrected.write_bytes(_rewrite(original, "reverse"))
     home_backup.restore(corrected, target)
-    assert (target / "packs/note.txt").read_bytes() == b"restore-me\n"
+    assert (target / "packs/note.txt").read_bytes() == (source / "packs/note.txt").read_bytes()
+    assert (target / "packs/lf.txt").read_bytes() == b"restore-me\n"
+    assert (target / "packs/crlf.txt").read_bytes() == b"restore-me\r\n"
