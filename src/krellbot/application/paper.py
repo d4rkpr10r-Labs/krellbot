@@ -1772,7 +1772,7 @@ def _equity_by_quote(
         price_decimals = {
             pair: _paper_fee_price_decimals(home, venue, pair, pair_fills) for pair, pair_fills in fills_by_pair.items()
         }
-        if (Path(home) / "run" / f"paper-{venue}.json").is_file():
+        if not _paper_wallet_missing(home, venue):
             _points, net_flow = _account_equity_points(
                 venue=venue, starting_cash=Decimal(0), fills=fills, price_decimals_by_pair=price_decimals
             )
@@ -3763,7 +3763,7 @@ def project_paper_fills_export(home: Path) -> dict:
     keyed: list[tuple[tuple[int, str, str, int], list[str]]] = []
     skipped = 0
     for venue in sorted(paper_venues(2)):
-        if not _names_a_market(venue) or not (home / "run" / f"paper-{venue}.json").is_file():
+        if not _names_a_market(venue) or _paper_wallet_missing(home, venue):
             continue
         seed_row, venue_notices, venue_rows, venue_skipped = _export_venue_rows(home, venue, config, records)
         starting.append(seed_row)
