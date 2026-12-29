@@ -6628,6 +6628,15 @@ def create_app(
             )
         return JSONResponse(record, status_code=200, headers={"Cache-Control": "no-store"})
 
+    # Each browse updates the catalogue and its verified envelope together.
+    # Wait for the previous writer without occupying another worker thread.
+    catalogue_turn = asyncio.Lock()
+
+    def finish_catalogue_read(done: asyncio.Future) -> None:
+        catalogue_turn.release()
+        if not done.cancelled():
+            done.exception()  # The request may have disconnected during the fetch.
+
     @app.get("/api/v1/catalogue")
     async def catalogue_list(request: Request) -> Response:
         """Serve the signed Strategy Pack catalogue (free + paid), or its verified copy.
@@ -6667,11 +6676,17 @@ def create_app(
         if denied is not None:
             return denied
 
+        await catalogue_turn.acquire()
         try:
-            browsed = pack_library_app.browse_catalogue(
-                s.home,
-                transport=s.catalogue_transport,
+            work = asyncio.create_task(
+                asyncio.to_thread(pack_library_app.browse_catalogue, s.home, transport=s.catalogue_transport)
             )
+        except BaseException:
+            catalogue_turn.release()
+            raise
+        work.add_done_callback(finish_catalogue_read)
+        try:
+            browsed = await asyncio.shield(work)
         except pack_library_app.CatalogueUnavailable as unavailable:
             detail = "catalogue signature rejected" if unavailable.code == "rejected" else "catalogue unreachable"
             return JSONResponse(
