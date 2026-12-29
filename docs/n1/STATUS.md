@@ -1,8 +1,12 @@
 # n+1 status
 
-29 December 2026, 07:17 UTC · [main 69bd3c991](https://github.com/d4rkpr10r-Labs/krellbot/commit/69bd3c991f6d8cbbedbb00d9f2ac6c19262b6b96) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
+29 December 2026, 10:00 UTC · [main 3476261df](https://github.com/d4rkpr10r-Labs/krellbot/commit/3476261df5c7043413610b9fc74577df802e0615) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
 
 ## Paper beta.4
+
+**29 December · 10:00 UTC.** [Native comparison and Mac browser steps](reviews/beta4/qualification.md) now cover #1264, #1266, #1267, #1268 and #1265. Both native builds refused live activation. The Windows preview passed 26 checks and logged one catalogue 502. Preserve the [original unsigned archives](https://github.com/d4rkpr10r-Labs/krellbot/issues/918#issuecomment-7741136799) before 5 January at 08:41 UTC. Interrupted Start recovery remains outside the builds. Keep publication on hold pending the decisions and native trials below.
+
+**Earlier comparison through #1263**
 
 **29 December · 07:17 UTC.** The [unsigned comparison](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52463679494) matches the audited main through #1263. #1261 refuses escaped secret markers during export and restore. #1262 protects wallet views against named pipes. [Native receipts and archive hashes](https://github.com/d4rkpr10r-Labs/krellbot/issues/918#issuecomment-7741136799) cover both paper-only refusals and the 26 Windows preview checks, including a catalogue 502. Neither host exercised the previous-archive upgrade. Preserve the originals before 5 January at 06:22 UTC. #1264, #1265, #1266 and the interrupted Start experiment are outside these archives. Publication stays on hold.
 
