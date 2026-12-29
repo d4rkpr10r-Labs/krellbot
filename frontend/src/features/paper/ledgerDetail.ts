@@ -117,7 +117,7 @@ function safetyClauses(d: Detail): string[] {
   return clauses;
 }
 
-function tickSummary(d: Detail): string {
+function tickSummary(d: Detail, separateReason: boolean): string {
   const reason = text(d.reason);
   if (reason === "no_candles") {
     // A paper run with no rules to follow reads no candle and says why (`strategy_rules_unavailable`).
@@ -148,7 +148,7 @@ function tickSummary(d: Detail): string {
     main.push(intentRefused(d, refused, held));
   } else if (reason === "entry" && d.entries_paused === true && main.length === 0 && held === null) {
     main.push(`Buy ${inLine(d.kill_switch === true ? HELD_BY_KILL_SWITCH : HELD_BY_PAUSE)}`);
-  } else if (reason === "entry" && main.length === 0 && text(d.entry_skipped) !== "") {
+  } else if (!separateReason && reason === "entry" && main.length === 0 && text(d.entry_skipped) !== "") {
     if (d.entry_skipped === "insufficient_cash") {
       main.push("Buy skipped: not enough cash within the spending limit");
     } else if (d.entry_skipped === "minimum_not_met") {
@@ -168,7 +168,10 @@ function tickSummary(d: Detail): string {
 }
 
 /** The row's Detail in plain words. */
-export function ledgerDetailSummary(row: ForwardPaperLedgerEvent): string {
+export function ledgerDetailSummary(
+  row: ForwardPaperLedgerEvent,
+  { separateReason = false }: { separateReason?: boolean } = {},
+): string {
   const d = row.detail;
   switch (row.kind) {
     case "arm": {
@@ -176,7 +179,7 @@ export function ledgerDetailSummary(row: ForwardPaperLedgerEvent): string {
       return version !== "" ? `Paper run started, version ${version}` : "Paper run started";
     }
     case "tick":
-      return tickSummary(d);
+      return tickSummary(d, separateReason);
     case "fill":
       return d.side === "buy" ? "Buy filled" : d.side === "sell" ? "Sell filled" : "Filled";
     case "refusal":
