@@ -6036,15 +6036,21 @@ def _paper_wallet(home: Path, venue: str, seed: Decimal | None) -> dict[str, Dec
     path = Path(home) / "run" / f"paper-{venue}.json"
     seeded = False
     balances: dict = {}
-    if path.exists():
+    # Only a missing wallet can be treated as new. A broken link still
+    # identifies an existing wallet whose cash we cannot verify.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    else:
         try:
             raw = json.loads(_paper_wallet_text(path))
-        except json.JSONDecodeError:
-            raw = {}
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         if not isinstance(raw, dict):
-            raw = {}
+            return None
         seeded = bool(raw.get("seeded", True))
         balances = raw.get("balances", {})
         if not isinstance(balances, dict):
@@ -6052,6 +6058,8 @@ def _paper_wallet(home: Path, venue: str, seed: Decimal | None) -> dict[str, Dec
         try:
             balances = {str(asset): Decimal(str(value)) for asset, value in balances.items()}
         except (InvalidOperation, ValueError):
+            return None
+        if not all(amount.is_finite() for amount in balances.values()):
             return None
     if seed is not None and not seeded:
         balances[_seed_quote_asset(venue)] = seed
