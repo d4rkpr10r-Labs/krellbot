@@ -522,7 +522,9 @@ def restore(archive: Path, home: Path) -> dict:
                     actual_sha = _bytes_sha256(data)
                     if actual_sha != expected_sha:
                         raise BackupError("archive_corrupt", f"sha mismatch for {rel}")
-                    with open(target, "wb") as out:
+                    # Distinct manifest names may resolve to one file on this filesystem.
+                    # Refuse the archive instead of replacing an already verified member.
+                    with open(target, "xb") as out:
                         out.write(data)
                         out.flush()
                         try:
