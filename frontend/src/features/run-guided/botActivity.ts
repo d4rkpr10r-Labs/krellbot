@@ -119,7 +119,11 @@ export function botActivity(ledger: ForwardPaperLedger, market: GuidedMarket, pa
   const checks = [...mine]
     .reverse()
     .sort((a, b) => b.ts - a.ts)
-    .map((record) => ({ ts: record.ts, did: ledgerDetailSummary(record), why: checkWhy(record), record }));
+    .map((record) => {
+      const why = checkWhy(record);
+      const did = ledgerDetailSummary(record, { separateReason: why !== null });
+      return { ts: record.ts, did, why, record };
+    });
   return { kind: "run", startedAt: run.ts, checks, unplaced };
 }
 
