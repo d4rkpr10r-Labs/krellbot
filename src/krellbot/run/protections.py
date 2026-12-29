@@ -100,10 +100,15 @@ def _closes(identity, records, *, bar_ms, owned, stop_qty, stop_fill_ids, fills,
     undated = 0
     latest = 0  # No anchored record is dated before one ahead of it in the journal.
 
-    def close(at: int) -> None:
-        nonlocal trade
+    def close(at: int, *, after_gap: bool = False) -> None:
+        nonlocal trade, undated
         if trade.sound and trade.sold == trade.bought:
             closed.append(Close(at, trade.net, trade.stopped))
+        elif after_gap:
+            # The first intact record after a torn line can now survive.
+            # Do not let it shorten the lock for an unverified close. Date
+            # that close at the next position check, as before recovery.
+            undated += 1
         else:
             unverified.append(at)
         trade = None
@@ -114,7 +119,7 @@ def _closes(identity, records, *, bar_ms, owned, stop_qty, stop_fill_ids, fills,
         undated = 0
 
     with localcontext(Context(prec=60)):
-        for (record, flow), at in zip(records, _dates(records, bar_ms), strict=True):
+        for (record, flow, after_gap), at in zip(records, _dates(records, bar_ms), strict=True):
             detail = record["detail"]
             entry, exited, stopped = (_qty(detail, name) for name in _QUANTITIES)
             anchored = "owned_qty_after" in detail
@@ -174,7 +179,7 @@ def _closes(identity, records, *, bar_ms, owned, stop_qty, stop_fill_ids, fills,
                 trade.add(closing)
                 trade.sound &= not doubtful
                 if before <= 0:
-                    close(at)
+                    close(at, after_gap=after_gap)
             if opens:
                 trade = _Trade(sound=not doubtful)
                 trade.bought = entry
@@ -215,7 +220,7 @@ def _dates(records, bar_ms):
     """
     dates = []
     following = bar_ms
-    for record, _flow in reversed(records):
+    for record, _flow, _after_gap in reversed(records):
         stamp = record.get("bar_ts")
         if "owned_qty_after" in record["detail"] and type(stamp) is int and 0 < stamp <= bar_ms:
             following = stamp
@@ -225,7 +230,7 @@ def _dates(records, bar_ms):
 
 
 def _priced_records(home, identity, flows):
-    """``identity``'s tick records in journal order, each with its cash (0 without a quantity, None unpriced).
+    """``identity``'s tick records in journal order, with cash and whether damage preceded the position check.
 
     The journal is read as ``reconcile._tick_records`` reads it, so a line
     that is not JSON (a torn write) is skipped, except that a file that
@@ -237,16 +242,19 @@ def _priced_records(home, identity, flows):
     expected = (identity.venue, identity.pair, identity.mode)
     keyed = iter(daily_loss.attributed_records(home, identity))
     aligned = True
+    gap = False
     out = []
     directory = _journal_dir(home)
     for path in sorted(directory.glob("*.jsonl")) if directory.is_dir() else []:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        # Only LF frames a journal record. Unicode separators are valid JSON string content.
+        for line in path.read_bytes().decode("utf-8").split("\n"):
             line = line.strip()
             if not line:
                 continue
             try:
                 record = json.loads(line)
             except json.JSONDecodeError:
+                gap = True
                 continue
             if not isinstance(record, dict) or record.get("kind") != "tick" or record.get("pack") != identity.pack_id:
                 continue
@@ -255,12 +263,15 @@ def _priced_records(home, identity, flows):
                 continue
             if (_text(record.get("venue")), _text(detail.get("pair")), _record_mode(detail)) != expected:
                 continue
+            after_gap = gap
+            if "owned_qty_after" in detail:
+                gap = False
             if all(_qty(detail, name) == 0 for name in _QUANTITIES):
-                out.append((record, Decimal(0)))
+                out.append((record, Decimal(0), after_gap))
                 continue
             key, twin = next(keyed, (None, None)) if aligned else (None, None)
             aligned = aligned and twin == record
-            out.append((record, daily_loss._decimal(flows.get(key)) if aligned else None))
+            out.append((record, daily_loss._decimal(flows.get(key)) if aligned else None, after_gap))
     return out
 
 

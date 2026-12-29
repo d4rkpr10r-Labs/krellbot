@@ -287,10 +287,27 @@ def append(record: dict) -> Path:
         model = detail.pop("fill_model", None)
     line = json.dumps(safe, separators=(",", ":"), ensure_ascii=False) + "\n"
 
-    fd = os.open(str(file_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    flags = os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
     try:
+        fd = os.open(str(file_path), os.O_RDWR | flags, 0o600)
+    except PermissionError:
+        # A write-only journal must still accept exit and stop records.
+        fd = os.open(str(file_path), os.O_WRONLY | flags, 0o600)
+        separate = True
+    else:
+        separate = False
+    try:
+        # Keep the fragment as evidence. Include the separator in the append,
+        # but not in the model digest of the new record. If we cannot inspect
+        # the tail, a blank line is safer than losing the next record.
+        try:
+            if not separate and os.lseek(fd, 0, os.SEEK_END):
+                os.lseek(fd, -1, os.SEEK_END)
+                separate = os.read(fd, 1) != b"\n"
+        except OSError:
+            separate = True
         with os.fdopen(fd, "a", encoding="utf-8", newline="\n", closefd=False) as fh:
-            fh.write(line)
+            fh.write("\n" + line if separate else line)
             fh.flush()
             os.fsync(fd)
             if isinstance(model, dict):

@@ -181,8 +181,8 @@ def restored_records(home: Path, hold: live_gate.RestoreHold) -> list[dict] | No
     every record here is one the tick reads too. ``None`` when they cannot
     be read that way: the hold did not record the journal, or a restored
     file is gone, unreadable, shorter, no longer the bytes the restore
-    wrote, or was left ending part-way through a line (the next record
-    written is joined to that line, and the tick never reads it).
+    wrote, or was left ending part-way through a line. A later append
+    can separate new records but cannot complete the saved evidence.
     """
     if hold.unreadable or hold.journal is None:
         return None
@@ -249,7 +249,8 @@ class Evidence:
     (:func:`unsettled_intents`), and ``orders_on_pair`` counts every order
     resting on the arm's pair at the venue. ``ticks_run_under_kill`` says
     that the kill switch is on and the venue's live ticks still run under it
-    (:func:`_ticks_run_under_kill`).
+    (:func:`_ticks_run_under_kill`). A recorded journal must verify before
+    the account can agree, even if later records show a flat position.
     """
 
     current: Decimal
@@ -262,6 +263,7 @@ class Evidence:
     orders_on_pair: int = 0
     journal_ambiguous: bool = False
     ticks_run_under_kill: bool = False
+    journal_recorded: bool = False
 
 
 @dataclass(frozen=True)
@@ -437,6 +439,9 @@ def judge(baseline: Decimal | None, evidence: Evidence) -> Judgement:
             "Krellbot cannot determine this run's position from the journal. Check the journal before confirming.",
             kb_run.OWNERSHIP_AMBIGUOUS,
         )
+    if evidence.journal_recorded and baseline is None:
+        # A readable later settlement is not proof of the saved position.
+        return no("Krellbot cannot verify the saved journal. Check the backup before confirming this run.")
     if not evidence.records_settled:
         return no("Krellbot is still checking a sale or a stop of this run against the exchange's records.")
     if evidence.venue_base is None:
@@ -573,6 +578,7 @@ def tick_hold(
             own_stops=_read_own_stops(venue_obj, armed.pair, own) if needs_stops else None,
             stop_on_pair=_stop_on_pair(snap_orders, armed.pair),
             obligations_readable=readable,
+            journal_recorded=hold.journal is not None,
             unsettled=unsettled or (),
             journal_ambiguous=journal_ambiguous,
             records_settled=records_settled,
@@ -721,7 +727,8 @@ def _arm_row(
     ownership = project_ownership(home, identity)
     base_asset = kb_run._base_quote(armed.pair)[0]
     unsettled = unsettled_intents(view, identity)
-    restored_qty = None if ownership.ambiguous else _amount(expected_qty(baseline, ownership.attributable_qty))
+    unknown_qty = ownership.ambiguous or (hold.journal is not None and baseline is None)
+    restored_qty = None if unknown_qty else _amount(expected_qty(baseline, ownership.attributable_qty))
     row: dict = {
         "pack_id": armed.pack_id,
         "pair": armed.pair,
@@ -778,6 +785,7 @@ def _arm_row(
             own_stops=own_stops,
             stop_on_pair=_stop_on_pair(orders, armed.pair),
             obligations_readable=readable,
+            journal_recorded=hold.journal is not None,
             unsettled=unsettled or (),
             records_settled=records_settled,
             journal_ambiguous=ownership.ambiguous,
@@ -791,9 +799,7 @@ def _arm_row(
     own_ids = {getattr(o, "id", None) for o in own_stops or ()}
     row["agrees"] = verdict.agrees
     row["message"] = verdict.message
-    row["restored"]["position"] = row["restored"]["stop_qty"] = (
-        None if ownership.ambiguous else _amount(verdict.expected)
-    )
+    row["restored"]["position"] = row["restored"]["stop_qty"] = None if unknown_qty else _amount(verdict.expected)
     row["venue"] = {
         "position": _amount(venue_base),
         "stops": None
