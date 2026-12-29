@@ -194,7 +194,7 @@ def measure(
             stop_ids, ambiguous_stops = _live_stop_sources(records)
             available = [fill for fill in fills if getattr(fill, "id", None) not in stop_ids]
             exit_prices, invalid_keys = _live_exit_cash(
-                identity, records, available, fee, hold_coid, exit_coids, cached
+                identity, records, available, fee, hold_coid, exit_coids, cached, stop_ids
             )
             invalid_keys.update(key for key, record in records if id(record) in ambiguous_stops)
             cached = {key: value for key, value in cached.items() if key not in invalid_keys}
@@ -496,6 +496,7 @@ def _live_exit_cash(
     hold_coid: Callable[[str], str],
     exit_coids: Callable[[object], set[str]],
     cached: dict[str, str],
+    stop_ids: set[str],
 ) -> tuple[dict[int, Decimal | None], set[str]]:
     """Price one complete live exit order, regardless of how many deltas were journaled."""
     groups: dict[str, list[int]] = {}
@@ -512,7 +513,23 @@ def _live_exit_cash(
         else:
             invalid.add(key)
 
-    ambiguous = _overlapping_exit_orders(identity.pair, fills, groups.keys(), hold_coid)
+    # Bind cached proceeds to the venue fills that funded them. A later
+    # lookback can show the same fill under another order without showing
+    # the first order at all. Never accept a pre-provenance exit cache.
+    claims = _exit_fill_claims(identity.pair, fills, groups.keys(), hold_coid)
+    saved: dict[str, list[str]] = {}
+    for key, amount in cached.items():
+        base, marker, sources = key.partition("/fills/")
+        if (
+            marker
+            and sources
+            and _decimal(amount) is not None
+            and all(len(token) == 64 and all(c in "0123456789abcdef" for c in token) for token in sources.split(","))
+        ):
+            saved.setdefault(base, []).append(sources)
+    owners: dict[str, set[str]] = {}
+
+    reserved = {hashlib.sha256(fill_id.encode("utf-8")).hexdigest() for fill_id in stop_ids}
     for coid, indexes in groups.items():
         # A larger journaled order must be covered again in full. Old cache
         # entries for a smaller cohort cannot keep counting after another delta.
@@ -521,8 +538,25 @@ def _live_exit_cash(
             for index in indexes:
                 key, record = records[index]
                 records[index] = (f"{key}:{cohort}", record)
+        # Restore only a complete cohort. Its first record carries the
+        # source list once, even for an order split across many ticks.
+        first = indexes[0]
+        base, record = records[first]
+        previous = saved.get(base, [])
+        sources = claims.get(coid, set())
+        if len(previous) == 1 and all(_decimal(cached.get(records[i][0])) is not None for i in indexes[1:]):
+            sources = set(previous[0].split(","))
+        if not sources:
+            invalid.update(records[i][0] for i in indexes)
+        else:
+            records[first] = (base + "/fills/" + ",".join(sorted(sources)), record)
+        for source in sources | claims.get(coid, set()):
+            owners.setdefault(source, set()).add(coid)
+
+    ambiguous = {order for source, names in owners.items() if len(names) > 1 or source in reserved for order in names}
+    for coid, indexes in groups.items():
         members = [records[i] for i in indexes]
-        if coid in ambiguous:
+        if coid in ambiguous or any(key in invalid for key, _ in members):
             invalid.update(key for key, _ in members)
             continue
         if all(_decimal(cached.get(key)) is not None for key, _ in members):
@@ -546,14 +580,12 @@ def _live_exit_cash(
     return prices, invalid
 
 
-def _overlapping_exit_orders(
+def _exit_fill_claims(
     pair: str, fills: list, orders: Iterable[str], hold_coid: Callable[[str], str]
-) -> set[str]:
-    """A venue fill can cover at most one exit order, even across repeated response rows."""
+) -> dict[str, set[str]]:
+    """Collect stable source fingerprints even when only one order exists so far."""
     known = set(orders)
-    if len(known) < 2:
-        return set()
-    claims: dict[object, set[str]] = {}
+    claims: dict[str, set[str]] = {}
     for fill in fills:
         if getattr(fill, "pair", None) != pair or getattr(fill, "side", None) != "sell":
             continue
@@ -568,8 +600,10 @@ def _overlapping_exit_orders(
         matching = known.intersection(names)
         if matching:
             key = fill_id or (coid, getattr(fill, "ts_ms", None), qty, price)
-            claims.setdefault(key, set()).update(matching)
-    return set().union(*(matching for matching in claims.values() if len(matching) > 1))
+            source = hashlib.sha256(str(key).encode("utf-8")).hexdigest()
+            for order in matching:
+                claims.setdefault(order, set()).add(source)
+    return claims
 
 
 def _buy_groups(records: list[tuple[str, dict]]) -> dict[str, list[int]]:
