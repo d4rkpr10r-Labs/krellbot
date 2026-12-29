@@ -186,36 +186,36 @@ def _scheduler_check(home: Path, write_root: Path, now: int, warnings: list[str]
 
 
 def _last_tick_age(home: Path, now: int) -> int | None:
-    """Return seconds since the last `kind=tick` journal record, or None.
+    """Scheduler freshness depends on the newest readable tick across all venues."""
+    return _tick_history(home, now)[0]
 
-    None means there is no journal directory or no tick record at all (which
-    the caller reports as stale).
-    """
-    journal_dir = home / "journal"
-    if not journal_dir.is_dir():
-        return None
+
+def _tick_history(home: Path, now: int) -> tuple[int | None, bool]:
+    """Return the age in seconds and whether the journal scan was complete."""
     latest_ts = 0
-    found = False
-    for path in sorted(journal_dir.glob("*.jsonl")):
+    complete = True
+    for path in sorted((home / "journal").glob("*.jsonl")):
         try:
-            text = path.read_text(encoding="utf-8")
+            with path.open("rb") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    try:
+                        rec = json.loads(line.decode("utf-8"))
+                        if not isinstance(rec, dict):
+                            complete = False
+                            continue
+                        if rec.get("kind") == "tick":
+                            ts = int(rec["ts"])
+                            if ts <= 0 or isinstance(rec["ts"], bool):
+                                complete = False
+                                continue
+                            latest_ts = max(latest_ts, ts)
+                    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+                        complete = False
         except OSError:
-            continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if rec.get("kind") == "tick":
-                found = True
-                ts = int(rec.get("ts", 0) or 0)
-                latest_ts = max(latest_ts, ts)
-    if not found or latest_ts <= 0:
-        return None
-    return max(0, now - latest_ts)
+            complete = False
+    return (max(0, now - latest_ts) if latest_ts else None), complete
 
 
 def _clock_check(now: int, time_source: Callable[[], int] | None) -> tuple[int | None, str | None]:
@@ -431,7 +431,7 @@ def run(
 
     service_installed, service_note = _scheduler_check(home, write_root, now, warnings)
 
-    last_tick_age_s = _last_tick_age(home, now)
+    last_tick_age_s, history_complete = _tick_history(home, now)
     last_tick_stale = last_tick_age_s is None or last_tick_age_s >= TICK_STALE_SECONDS
     if last_tick_stale:
         if last_tick_age_s is None:
@@ -451,7 +451,16 @@ def run(
         if entry["warning"]:
             warnings.append(f"{entry['venue']} {entry['pair']}: {entry['warning']}")
 
-    projection_status = import_legacy.compare_legacy_projection(home)
+    # A partial scan can inform scheduler timing but cannot prove ledger agreement.
+    projection_status = import_legacy.PROJECTION_NOT_COMPARED
+    if history_complete:
+        try:
+            projection_status = import_legacy.compare_legacy_projection(home)
+        except (ValueError, RecursionError):
+            # The journal can change between the two reads.
+            history_complete = False
+    if not history_complete:
+        warnings.append("journal history incomplete")
     if projection_status == import_legacy.PROJECTION_MISMATCH:
         warnings.append("legacy journal projection mismatch")
 
@@ -478,7 +487,9 @@ def run(
     has_trade_only_key = any(
         info.get("present") and info.get("trade") is True and info.get("withdraw") is False for info in keys.values()
     )
-    backup_ready = backup_ok is not False and projection_status != import_legacy.PROJECTION_MISMATCH
+    backup_ready = (
+        history_complete and backup_ok is not False and projection_status != import_legacy.PROJECTION_MISMATCH
+    )
     trading_ready = install_ready and not last_tick_stale and has_trade_only_key and backup_ready
 
     report = {
