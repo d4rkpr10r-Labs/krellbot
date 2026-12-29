@@ -2522,6 +2522,10 @@ def tick(
             if order is not None:
                 refusal = pack_intent_refused.get(armed.pack_id) or entry_skipped.get(ENTRY_SKIPPED_KEY)
                 trace_extra["installment"] = order.finish(refusal)
+            if receipts_waiting:
+                # A stale candle can be decided while an existing wallet receipt
+                # waits. Its bar cannot date the receipt relative to the gap.
+                trace_extra["receipt_pending"] = True
             # A profit sale that was refused, held or empty sold nothing.
             scaled_unsold = bool(order and order.ladder and order.ladder.targets) and not exit_qty
             armed.owned_qty = owned
@@ -6563,7 +6567,7 @@ def _journal_unrecorded_installment(
             continue
         if gaps is None:
             gaps = journal_gaps(home, identity)
-        if not gaps.began_after(coid, bar_ms):
+        if not gaps.began_after(coid, bar_ms, receipt=True):
             if waiting is not None:
                 waiting.append(coid)
             continue
