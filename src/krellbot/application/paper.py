@@ -4082,8 +4082,13 @@ def _paper_wallet_truth(home: Path, venue: str) -> Truth | tuple[str, str] | Non
 
     unreadable = (CODE_PAPER_WALLET_UNREADABLE, "the paper wallet cannot be read to check what the run holds")
     path = kb_paper_venue._state_path(home, venue)
-    if not path.exists():
+    # An unresolved link may still name the wallet holding the run's position.
+    try:
+        path.lstat()
+    except FileNotFoundError:
         return None
+    except OSError:
+        return unreadable
     raw = _read_regular_file(path, _MAX_PAPER_WALLET_BYTES)
     if raw is None:
         return unreadable
