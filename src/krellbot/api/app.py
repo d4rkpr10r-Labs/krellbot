@@ -100,6 +100,7 @@ from krellbot.application.paper import (
     project_paper_pnl_position_chart,
     project_paper_run_fills,
     project_portfolio_history,
+    read_paper_state,
     venue_mode_refusal,
 )
 from krellbot.application.research_batch import batch_request_refusal
@@ -1145,13 +1146,7 @@ def _paper_state_fills(home: Path, venue: str) -> list[dict]:
     file's balances (owned cash) are never read here at all.
     """
 
-    path = Path(home) / "run" / f"paper-{venue}.json"
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, ValueError):
-        return []
-    if not isinstance(raw, dict):
-        return []
+    raw = read_paper_state(home, venue)
     fills_raw = raw.get("recent_fills")
     if not isinstance(fills_raw, list):
         return []
@@ -1162,12 +1157,17 @@ def _paper_state_fills(home: Path, venue: str) -> list[dict]:
         pair = item.get("pair")
         if not isinstance(pair, str) or not pair:
             continue
+        try:
+            ts_ms = int(item.get("ts_ms", 0) or 0)
+        except (ValueError, TypeError, OverflowError):
+            # History keeps the fill identity with the same unknown time as Run.
+            ts_ms = 0
         fills.append(
             {
                 "coid": str(item.get("coid", "")),
                 "side": str(item.get("side", "")),
                 "pair": pair,
-                "ts_ms": int(item.get("ts_ms", 0) or 0),
+                "ts_ms": ts_ms,
             }
         )
     return fills

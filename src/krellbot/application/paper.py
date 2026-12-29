@@ -84,6 +84,7 @@ import dataclasses
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -468,6 +469,11 @@ def _recorded_fee(item: dict) -> Decimal | None:
     return Decimal(fee) if fee is not None else None
 
 
+def _finite_fill_time(value: object) -> bool:
+    """Only place numeric fills on a timeline. Keep integers out of float conversion."""
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
+
+
 def _fills_for_pair(state: dict, pair: str) -> list[dict]:
     """Return fill rows for ``pair`` with finite qty/price/ts_ms, sorted."""
     raw = state.get("recent_fills")
@@ -485,7 +491,7 @@ def _fills_for_pair(state: dict, pair: str) -> list[dict]:
         qty = _chart_decimal(item.get("qty"))
         price = _chart_decimal(item.get("price"))
         ts_ms = item.get("ts_ms")
-        if qty is None or price is None or not isinstance(ts_ms, (int, float)):
+        if qty is None or price is None or not _finite_fill_time(ts_ms):
             continue
         fills.append(
             {
@@ -1514,7 +1520,7 @@ def _all_fills(state: dict) -> list[dict]:
         qty = _chart_decimal(item.get("qty"))
         price = _chart_decimal(item.get("price"))
         ts_ms = item.get("ts_ms")
-        if qty is None or price is None or not isinstance(ts_ms, (int, float)):
+        if qty is None or price is None or not _finite_fill_time(ts_ms):
             continue
         fills.append(
             {
@@ -2429,7 +2435,7 @@ def project_forward_paper_ledger(home: Path, *, max_events: int | None = FORWARD
                 if side not in ("buy", "sell"):
                     continue
                 ts_ms = item.get("ts_ms")
-                if not isinstance(ts_ms, (int, float)):
+                if not _finite_fill_time(ts_ms):
                     continue
                 ts_ms_int = int(ts_ms)
                 coid = item.get("coid", item.get("id", ""))
