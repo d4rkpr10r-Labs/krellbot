@@ -263,9 +263,12 @@ def read_paper_state(home: Path, venue: str) -> dict:
     """Read the paper venue's state file, or return a blank state."""
     path = Path(home) / "run" / f"paper-{venue}.json"
     try:
-        return json.loads(_paper_wallet_text(path))
-    except (OSError, json.JSONDecodeError):
-        return {"venue": venue, "balances": {}, "open_orders": [], "recent_fills": []}
+        state = json.loads(_paper_wallet_text(path))
+    except (OSError, ValueError, RecursionError):
+        state = None
+    if isinstance(state, dict):
+        return state
+    return {"venue": venue, "balances": {}, "open_orders": [], "recent_fills": []}
 
 
 def base_quote(pair: str) -> tuple[str, str]:
