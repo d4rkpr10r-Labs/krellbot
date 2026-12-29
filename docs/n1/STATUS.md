@@ -1,10 +1,10 @@
 # n+1 status
 
-29 December 2026, 18:57 UTC · [main 2b652ca4a](https://github.com/d4rkpr10r-Labs/krellbot/commit/2b652ca4a96325eb9b3daa8a66026f61e3612bac) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
+29 December 2026, 22:34 UTC · [main 9685d1597](https://github.com/d4rkpr10r-Labs/krellbot/commit/9685d1597a27fe2d921b69d1a25b68cd89d205b9) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
 
 ## Paper beta.4
 
-**29 December · 18:57 UTC.** [Native evidence through #1278](reviews/beta4/qualification.md) includes the wallet reporting fixes. Both hosted targets refused live activation and omitted the upgrade. Windows recorded a catalogue 502 during 26 passing preview checks. Preserve both archives before 5 January at 17:43 UTC. Native upgrade, Mac browser, interrupted Start and scheduler checks remain open. Hold publication.
+**29 December · 22:34 UTC.** [Native evidence through #1284](reviews/beta4/qualification.md) covers interrupted journal writes and stale paper candles. The replay instructions check that projected ownership matches the wallet after repair. Both hosted targets refused live activation and omitted the upgrade. Windows recorded a catalogue 502 during 26 passing preview checks. Preserve both archives before 5 January at 21:58 UTC. Native upgrade, Mac browser, interrupted Start and scheduler checks remain open. Hold publication.
 
 **Earlier comparison through #1274**
 
