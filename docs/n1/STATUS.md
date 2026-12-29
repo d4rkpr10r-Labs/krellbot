@@ -1,8 +1,12 @@
 # n+1 status
 
-29 December 2026, 15:05 UTC · [main ad2d22b70](https://github.com/d4rkpr10r-Labs/krellbot/commit/ad2d22b70e943e1c185a24e78bcf4a66d4745658) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
+29 December 2026, 18:57 UTC · [main 2b652ca4a](https://github.com/d4rkpr10r-Labs/krellbot/commit/2b652ca4a96325eb9b3daa8a66026f61e3612bac) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
 
 ## Paper beta.4
+
+**29 December · 18:57 UTC.** [Native evidence through #1278](reviews/beta4/qualification.md) includes the wallet reporting fixes. Both hosted targets refused live activation and omitted the upgrade. Windows recorded a catalogue 502 during 26 passing preview checks. Preserve both archives before 5 January at 17:43 UTC. Native upgrade, Mac browser, interrupted Start and scheduler checks remain open. Hold publication.
+
+**Earlier comparison through #1274**
 
 **29 December · 15:05 UTC.** [Native comparison and recovery trials](reviews/beta4/qualification.md) cover the protected squashes through #1274. The tested tree includes the wallet checks in #1271, #1272 and #1274 and restore checks in #1269 and #1273. Both native builds refused live activation and omitted the previous archive. The Windows browser passed 26 checks and recorded a catalogue 502. Preserve the [unsigned comparison archives](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52536278040) before 5 January at 14:02 UTC. Interrupted Start recovery, native upgrades, Mac browser, real scheduler and distribution decisions remain open. Hold publication.
 
