@@ -1,29 +1,33 @@
 # Paper beta.4 qualification record · 29 December 2026
 
-**Hold publication.** The latest verified two-host comparison as of 05:30 UTC is [main 7324b18ffce6ba7812fcfc399b01d885d93cab78](https://github.com/d4rkpr10r-Labs/krellbot/commit/7324b18ffce6ba7812fcfc399b01d885d93cab78), tree `e228f5631ac138ac1939350d3e4c3ab36303c9ec`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
+**Hold publication.** The latest verified two-host comparison as of 10:00 UTC is [main 3476261df5c7043413610b9fc74577df802e0615](https://github.com/d4rkpr10r-Labs/krellbot/commit/3476261df5c7043413610b9fc74577df802e0615), tree `a234d91ff823b7459cf6b3a63946b8b9afd64fb2`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
 
 ## Select the bytes
 
-[Unsigned merge group 52451923520](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451923520) matches the squash SHA. Save these original **outer** artifacts before 5 January 2027 at 04:52 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
+[Unsigned merge group 52483611813](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52483611813) matches the squash SHA. Save these original **outer** artifacts before 5 January 2027 at 08:41 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
 
 | Target | Artifact | Outer bytes | Outer SHA-256 |
 | --- | --- | ---: | --- |
-| Windows | [18115667847](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451923520/artifacts/18115667847) | 34370637 | `69502fc78541d6cded4ab8c7e464cd00e836e4063336e5251e533f82ced69a86` |
-| Mac | [18114624237](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451923520/artifacts/18114624237) | 37738536 | `c581f7e92c9b6b46d2dab2e9585528000413db0ad7f4d07955a5d473b7b86b54` |
+| Windows | [18129087042](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52483611813/artifacts/18129087042) | 34371709 | `ef4bd2437a2b9b55079111219d26c3b33f1506b797c5a2134630319e23a687aa` |
+| Mac | [18129685679](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52483611813/artifacts/18129685679) | 37739866 | `db0cadd605274b57184b27d18e67eae2850ce76897af4f3f8f21773014f45660` |
 
 Both hosted native jobs passed the paper-only hard refusal. Both omitted the previous archive. The Windows installed preview passed 26 checks, closed its listener and showed live disabled. It also recorded HTTP 502 for the catalogue. Verify the warning and continued local use. Store availability and public wording remain unverified. The Mac needs its own browser run. The two smoke logs and Windows preview artifact passed download SHA-256 and CRC checks. The two application archives exceed this workspace's transfer limit. Verify their inner bytes on the hosts.
 
 ## What changed since the earlier comparison
 
-After [0690cb174](https://github.com/d4rkpr10r-Labs/krellbot/commit/0690cb17429459e6b8066ae9a7df5682ea0d6266), #1257 protected saved files against short writes, #1256 distinguished interrupted restores from refusals, and #1258 explained skipped paper buys. [#1259](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451411542) distinguished rejected catalogue updates from outages. [#1260](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451923537) captured committed observations during home export. Both protected groups landed with the expected parent and tree. See [earlier receipts](https://github.com/d4rkpr10r-Labs/krellbot/issues/918#issuecomment-7741136799).
+The [earlier #1260 archives](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451923520) are comparison history. After [0690cb174](https://github.com/d4rkpr10r-Labs/krellbot/commit/0690cb17429459e6b8066ae9a7df5682ea0d6266), #1257 protected saved files against short writes, #1256 distinguished interrupted restores from refusals, and #1258 explained skipped paper buys. [#1259](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451411542) distinguished rejected catalogue updates from outages. [#1260](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52451923537) captured committed observations during home export. Both protected groups landed with the expected parent and tree. See [earlier receipts](https://github.com/d4rkpr10r-Labs/krellbot/issues/918#issuecomment-7741136799).
 
 On disposable homes, check that a paused crossover records a signal without a purchase. With a synthetic rejected catalogue, require a warning and only the previously verified list, if available. A locked observation database must leave the previous backup intact. Restore a separate successful export and confirm committed observations survive. The 502 in the hosted preview cannot establish the rejection case by itself.
 
-#1261 and #1262 are separate follow-ups for JSON-escaped markers and special files in wallet views. Neither is in these archives. Reconcile them against the final source before qualification.
+The selected archives include #1261 and #1262 for escaped secret markers and nonregular wallet files. #1264 isolates corrupt wallet history, #1266 rejects unresolved wallet links in freeze reports and #1265 keeps damaged dates out of timed views. On a disposable copy, verify that the healthy venue retains its curve, an inaccessible wallet never reports zero buys as a success, and dated fills stay in order. Restore the original files and confirm recovery.
+
+#1267 updated reporting. #1268 keeps scheduler startup and diagnostics working around damaged journal lines. Verify the last readable tick, an incomplete-history warning and no trading readiness until repair. This test does not establish OS registration.
+
+[Final queue CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52483611805) passed all nine required checks. Ubuntu 3.13 passed 21,863 tests with two Windows-only skips. Windows 3.10 and 3.13 each passed 21,758 with 105 skips, including passes for both Windows-only checks. No previous-archive upgrade was exercised.
 
 ## Minimum change under evaluation
 
-The smallest Start experiment applies only the interrupted paper Start repair to the comparison above. The resulting local tree `490b48888b7569e7aeb1b3eb9f6ce02812cea06c` passed 247 onboarding unit tests, type checking and the frontend build. The original patch `fa5469eba8afa85f6a819b5686c060cf489c5bcd`, tree `95d2797a6278f706f7e78712cfb0ef37dadb4e1c`, changes the wizard, local persistence and two new test files. The workstation checks the selected paper revision and rechecks an empty status against the fleet. It saves the pending selection before dispatch. This tree has no hosted build. The final candidate requires a protected squash, fresh checks and both archives from the same resulting source. Do not combine old archives with new UI assets.
+Applying just the interrupted Start experiment to the selected source produces local tree `975a4c5e544c01406c11977a4fbe0e9e475c6a0f`. Its four changed files are all under frontend. The frontend tree `70b2781d332bce74a84a31b90974c6feee411017` matches the earlier #1260 experiment exactly. The earlier full tree `490b48888b7569e7aeb1b3eb9f6ce02812cea06c` passed 247 onboarding unit tests, type checking and the frontend build. The original patch `fa5469eba8afa85f6a819b5686c060cf489c5bcd`, tree `95d2797a6278f706f7e78712cfb0ef37dadb4e1c`, changes the wizard, local persistence and two new test files. The workstation checks the selected paper revision and rechecks an empty status against the fleet. It saves the pending selection before dispatch. This tree has no hosted build. The final candidate requires a protected squash, fresh checks and both archives from the same resulting source. Do not combine old archives with new UI assets.
 
 On the earlier comparison, the existing reload test required a second arm command and its refusal. That unmodified base passed all three recovery cases. The experiment timed out waiting for that command. Four new guarded Chromium cases on Kraken and Coinbase found exactly one request and one matching deployment via Check status or Start after reload. The existing test is intact. Retain the server refusal assertions in a separate deliberate duplicate scenario when changing the reload expectation. Keep the legacy client fixture decision in [Waiting on Joe](../../STATUS.md).
 
@@ -41,6 +45,18 @@ Use a disposable standard user with no keys, no external network access during e
 python scripts/ci_verify_frozen_archive.py --platform <platform> --sha <commit> --archive "<inner.zip>" --manifest "<inner.zip.json>" --output "<receipts>/native.json"
 python scripts/ci_smoke_frozen_paper.py --binary "<extracted-executable>" --home "<empty-home>" --workdir "<empty-scratch>" --pack "<checkout>/docs/example-pack.json" --previous-archive "<verified-beta.3.zip>" --log "<receipts>/upgrade.log"
 ```
+
+## Installed browser check on Apple silicon
+
+Use another empty trial home with live disabled and external networking blocked. Confirm arm64 with `uname -m` and inspect the installed executable with `file`. Retain the matching installed hash. Never clear quarantine. If macOS blocks launch, record the exact warning and stop.
+
+The native archive verifier uses a copy and replacement on Mac. Its receipt does not verify the browser. Leave off `--browser-evidence` on Mac. At this revision the automated installed-preview helper expects ELF on every non-Windows host and uses Linux installation paths. Do the following independently on the actual installed Mac copy.
+
+1. Start the workstation on port 0. Confirm the browser receives just the loopback address and the HTML app loads. Record macOS and browser versions. Keep tokens, cookies and full session URLs out of evidence.
+2. On Welcome check focus on the introductory sentence, then Tab and Enter on the main action. Choose the dual moving average crossover starter. Reload before Start. Confirm the selected strategy survives. Use Back to strategies, select the starter again and start once. Confirm “Armed on paper, not checking automatically.” Verify the exact market and revision. Complete onboarding without enabling scheduling.
+3. Check both paper and pack links on Home. Visit Run, Strategies, Packs and Settings and inspect the selected navigation state. In Run choose See every detail in Advanced, then Stop paper run. Verify the empty state and reload to confirm. Keep this trial separate from the position upgrade.
+4. From More visit Research, Strategy studio, Operations and Deploy without provisioning. At narrow width focus Packs and press Enter. Retain screenshots showing selected tabs and readable controls. Record any script errors, HTTP failures and unexpected write routes. A failed catalogue request must be visible and must not remove verified cached content. Check the listener closes when the app exits.
+5. Log the result as manual Mac evidence. Never copy Windows results. The interrupted Start, actual scheduler and previous-version trials remain separate.
 
 ## Decisions and boundaries
 
