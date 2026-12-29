@@ -1554,22 +1554,18 @@ def _fleet_freshness_view(home: Path) -> dict:
 
 # Settings 'Trust & billing' copy for ``GET /api/v1/entitlements`` (M28.14,
 # decision D10). Each key states what the code enforces today and is checked
-# against it in tests/test_entitlement_disclosure_matches_gate.py: the tick
-# gate (``license.entries_allowed`` on armed records whose
-# ``requires_license`` came from ``catalog.requires_license_for``), the
-# paid-install check (the SKU entitlements), and the export and diagnostics
-# routes, which never read the license. Readers go through one service,
-# ``application.entitlements`` (M29.13): the tick gate reads the license cache
-# only, paid install and the Packs view read the SKU entitlements only, and
-# this route reads both. No price or plan is named here until the owner
-# decides one (M28.34).
+# against it in tests/test_entitlement_disclosure_matches_gate.py.
+# EntryGate checks saved paid status, resolved paths and matching content
+# before applying the local license cache. Paid installation checks SKU
+# entitlements separately. Export and diagnostics do not read the license.
 _ENTITLEMENT_RULES: tuple[tuple[str, str, str], ...] = (
     (
         "paid_catalogue_entries_need_license",
         "gated",
         (
-            "In the tick, the license decides one thing: whether packs installed from the paid catalogue "
-            "(packs/catalog/) may open new positions."
+            "Paid catalogue packs need a license to open new positions. This includes runs marked as paid "
+            "and matching copies that Krellbot can identify from installed packs or verified records. "
+            "Saving a paid pack as a draft does not make it free."
         ),
     ),
     (
@@ -1614,7 +1610,7 @@ _ENTITLEMENT_RULES: tuple[tuple[str, str, str], ...] = (
     (
         "own_and_community_packs_never_gated",
         "never_gated",
-        "Packs you write and community packs never need a license. A lapse does not change how they run.",
+        "Your original packs need no license. Community packs need none unless the run is already marked as paid.",
     ),
     (
         "paid_install_needs_sku_entitlement",
