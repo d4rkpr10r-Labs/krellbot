@@ -22,6 +22,7 @@ artifact later ticks read.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -101,9 +102,9 @@ class UrllibJsonTransport:
         except urllib.error.HTTPError as exc:
             try:
                 parsed = json.loads(exc.read().decode("utf-8"))
-            except (OSError, UnicodeError, json.JSONDecodeError):
+            except (OSError, http.client.HTTPException, UnicodeError, json.JSONDecodeError):
                 raise OSError("license check unreachable") from None
-        except (OSError, UnicodeError, json.JSONDecodeError):
+        except (OSError, http.client.HTTPException, UnicodeError, json.JSONDecodeError):
             raise OSError("license check unreachable") from None
         if not isinstance(parsed, dict):
             raise OSError("license check unreachable")
