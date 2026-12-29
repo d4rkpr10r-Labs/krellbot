@@ -776,6 +776,19 @@ def project_paper_assumptions(home: Path, *, venue: str, pair: str | None = None
 _PAPER_WALLET_VENUE = re.compile(r"[a-z0-9_-]+")
 
 
+def _paper_wallet_missing(home: Path, venue: str) -> bool:
+    """Only a missing entry is first use. Treat unresolved links as existing wallets."""
+    path = Path(home) / "run" / f"paper-{venue}.json"
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        # The regular-file reader handles inaccessible paths without guessing balances.
+        return False
+    return False
+
+
 def _read_paper_wallet(home: Path, venue: str) -> dict:
     """The paper wallet ``<home>/run/paper-<venue>.json``, fractions as Decimal; ``{}`` when unreadable.
 
@@ -1077,8 +1090,7 @@ def _capital_reservation_totals(home: Path) -> tuple[Decimal, Decimal] | None:
 def _capital_wallet(home: Path, venue: str, wallets: dict[str, dict | None]) -> dict | None:
     """The venue's paper wallet, read once per call: ``None`` before it exists, ``{}`` when unreadable."""
     if venue not in wallets:
-        path = Path(home) / "run" / f"paper-{venue}.json"
-        wallets[venue] = _read_paper_wallet(home, venue) if path.exists() else None
+        wallets[venue] = None if _paper_wallet_missing(home, venue) else _read_paper_wallet(home, venue)
     return wallets[venue]
 
 
@@ -2262,7 +2274,7 @@ def project_asset_exposure(home: Path, *, venue: str | None = None) -> dict | No
     wallets: list[dict] = []
     for name in venues:
         # One read of the wallet for both the rows and the value they are set against.
-        state = _read_paper_wallet(home, name) if (home / "run" / f"paper-{name}.json").is_file() else {}
+        state = _read_paper_wallet(home, name)
         ledger = project_paper_pnl_ledger(home, venue=name, state=state)
         if ledger is None:
             continue
@@ -3381,7 +3393,7 @@ def project_paper_pnl_ledger(
         config = kb_config.Config()
     records = _read_journal_dicts(home)
     identities = _pnl_identities(config, records, venue)
-    wallet_exists = (home / "run" / f"paper-{venue}.json").is_file()
+    wallet_exists = not _paper_wallet_missing(home, venue)
     if not any(pair is None or run_pair == pair for _pack, run_pair, _armed in identities) and (
         pair is not None or not wallet_exists
     ):
