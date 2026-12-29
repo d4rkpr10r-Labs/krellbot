@@ -1,15 +1,15 @@
 # Paper beta.4 qualification record · 29 December 2026
 
-**Hold publication.** The latest verified two-host comparison as of 15:05 UTC is [main ad2d22b70e943e1c185a24e78bcf4a66d4745658](https://github.com/d4rkpr10r-Labs/krellbot/commit/ad2d22b70e943e1c185a24e78bcf4a66d4745658), tree `29eb47b1fb61b9a9c94b17a63a6509f4fbc0abf4`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
+**Hold publication.** The latest verified two-host comparison as of 18:57 UTC is [main 2b652ca4a96325eb9b3daa8a66026f61e3612bac](https://github.com/d4rkpr10r-Labs/krellbot/commit/2b652ca4a96325eb9b3daa8a66026f61e3612bac), tree `bb01d38543ff436615673b0cedd9d704a9ec1847`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
 
 ## Select the bytes
 
-[Unsigned merge group 52536278040](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52536278040) matches the squash SHA. Save these original **outer** artifacts before 5 January 2027 at 14:02 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
+[Unsigned merge group 52577432411](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52577432411) matches the squash SHA. Save these original **outer** artifacts before 5 January 2027 at 17:43 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
 
 | Target | Artifact | Outer bytes | Outer SHA-256 |
 | --- | --- | ---: | --- |
-| Windows | [18149828873](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52536278040/artifacts/18149828873) | 34371466 | `6e96e8a600e37f0053198a9dbf376ec509e75ca09901cc1b1bad743c5a7e1334` |
-| Mac | [18151431032](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52536278040/artifacts/18151431032) | 37739853 | `a5a45e66cb2ab8a8367cb4c731d5e76f539712f9f0005c39ff2c521797f95f34` |
+| Windows | [18168666634](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52577432411/artifacts/18168666634) | 34371503 | `a3e84e00ab2ef091dff750f504ad371999d39e349ea23ecf44b1cc7c3b269cbc` |
+| Mac | [18167962256](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52577432411/artifacts/18167962256) | 37740070 | `b6ca68ff7adf8191f770b8f55d9d66ebf4739625b89565ee3786135f8d1717fc` |
 
 Both hosted native jobs passed the paper-only hard refusal. Both omitted the previous archive. The Windows installed preview passed 26 checks, closed its listener and showed live disabled. It also recorded HTTP 502 for the catalogue. Verify the warning and continued local use. Store availability and public wording remain unverified. The Mac needs its own browser run. The two smoke logs and Windows preview artifact passed download SHA-256 and CRC checks. The two application archives exceed this workspace's transfer limit. Verify their inner bytes on the hosts.
 
@@ -23,7 +23,11 @@ The selected archives include #1261 and #1262 for escaped secret markers and non
 
 #1267 updated reporting. #1268 keeps scheduler startup and diagnostics working around damaged journal lines. Verify the last readable tick, an incomplete-history warning and no trading readiness until repair. This test does not establish OS registration.
 
-[Final queue CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52536278139) passed all nine required checks. Windows 3.10 and 3.13 each passed 21,784 tests with 105 skips. The exact landed tree passed 21,889 tests locally on Linux with two Windows-only skips. The separate 397-test selection covered restore, wallet recovery, Apply, stop handling and Close. Neither suite qualifies an upgrade.
+[Queue CI for #1278](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52577432440) passed all nine required checks. Windows 3.10 and 3.13 each passed 21,793 tests with 105 skips. The [#1277 parent](https://github.com/d4rkpr10r-Labs/krellbot/commit/31164ade1ebf8375d01c482eabc882c9adfd9bce) passed 21,898 tests locally on Linux with two Windows-only skips. #1278 changed only STATUS.md. Use the exact #1278 archives above even though the application source matches.
+
+#1276 and #1277 protect wallet reporting. On a disposable home with USD and USDT fills, stop the app and replace one wallet with a directory. Check that Capital reports the unreadable wallet, exposure withholds its equity and the export contains `wallet_unreadable`. History must omit the unknown curve and keep the healthy currency. Repeat with a broken link where permitted. Restore the saved wallet and confirm the original fills and curves return.
+
+[Earlier #1274 queue CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52536278139) passed all nine required checks. Windows 3.10 and 3.13 each passed 21,784 tests with 105 skips. The exact landed tree passed 21,889 tests locally on Linux with two Windows-only skips. The separate 397-test selection covered restore, wallet recovery, Apply, stop handling and Close. Neither suite qualifies an upgrade.
 
 ## Wallet and restore checks on disposable copies
 
@@ -35,7 +39,7 @@ Keep scheduling off. Start each trial from a stopped copy with a known paper pos
 
 ## Minimum change under evaluation
 
-Applying just the interrupted Start experiment to the selected source produces local tree `765486085acb6b8d5a23850fedd4f54f857baebd`. Its four changed files are all under frontend. The frontend tree `70b2781d332bce74a84a31b90974c6feee411017` matches the earlier #1260 experiment exactly. The earlier full tree `490b48888b7569e7aeb1b3eb9f6ce02812cea06c` passed 247 onboarding unit tests, type checking and the frontend build. The original patch `fa5469eba8afa85f6a819b5686c060cf489c5bcd`, tree `95d2797a6278f706f7e78712cfb0ef37dadb4e1c`, changes the wizard, local persistence and two new test files. The workstation checks the selected paper revision and rechecks an empty status against the fleet. It saves the pending selection before dispatch. This tree has no hosted build. The final candidate requires a protected squash, fresh checks and both archives from the same resulting source. Do not combine old archives with new UI assets.
+Applying just the interrupted Start experiment to the selected source produces local tree `f1998a2185de5c779861e31d92c2097454797dba` (previously `765486085acb6b8d5a23850fedd4f54f857baebd` on #1274). Its four changed files are all under frontend. The frontend tree `70b2781d332bce74a84a31b90974c6feee411017` matches the earlier #1260 experiment exactly. The earlier full tree `490b48888b7569e7aeb1b3eb9f6ce02812cea06c` passed 247 onboarding unit tests, type checking and the frontend build. The original patch `fa5469eba8afa85f6a819b5686c060cf489c5bcd`, tree `95d2797a6278f706f7e78712cfb0ef37dadb4e1c`, changes the wizard, local persistence and two new test files. The workstation checks the selected paper revision and rechecks an empty status against the fleet. It saves the pending selection before dispatch. This tree has no hosted build. The final candidate requires a protected squash, fresh checks and both archives from the same resulting source. Do not combine old archives with new UI assets.
 
 On the earlier comparison, the existing reload test required a second arm command and its refusal. That unmodified base passed all three recovery cases. The experiment timed out waiting for that command. Four new guarded Chromium cases on Kraken and Coinbase found exactly one request and one matching deployment via Check status or Start after reload. The existing test is intact. Retain the server refusal assertions in a separate deliberate duplicate scenario when changing the reload expectation. Keep the legacy client fixture decision in [Waiting on Joe](../../STATUS.md).
 
@@ -51,8 +55,10 @@ Use a disposable standard user with no keys, no external network access during e
 
 ```text
 python scripts/ci_verify_frozen_archive.py --platform <platform> --sha <commit> --archive "<inner.zip>" --manifest "<inner.zip.json>" --output "<receipts>/native.json"
-python scripts/ci_smoke_frozen_paper.py --binary "<extracted-executable>" --home "<empty-home>" --workdir "<empty-scratch>" --pack "<checkout>/docs/example-pack.json" --previous-archive "<verified-beta.3.zip>" --log "<receipts>/upgrade.log"
+python -X utf8 scripts/ci_smoke_frozen_paper.py --binary "<extracted-executable>" --home "<empty-home>" --workdir "<empty-scratch>" --pack "<checkout>/docs/example-pack.json" --previous-archive "<verified-beta.3.zip>" --log "<receipts>/upgrade.log" > "<receipts>/upgrade.stdout.txt"
 ```
+
+Use cmd.exe on Windows or a standard shell on macOS. Require exit zero for each command. Keep the UTF-8 console transcript, stderr and child log separately. The child log alone omits the rollback baseline, upgrade result and final pass. Require the paper-only refusal, beta.3 baseline, successful rollback and roll-forward, MCP handshake and final pass. Reject skipped upgrades. Redact local paths before sharing.
 
 ## Installed browser check on Apple silicon
 
