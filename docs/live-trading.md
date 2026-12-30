@@ -141,6 +141,10 @@ switch**.
 
 **Restoring a home backup** fences every restored live run, which is
 stricter than the kill switch:
+- Before copying the runs, this build clears the saved account's
+  agreements from the staged restore holds. An interrupted restore cannot
+  use an earlier comparison to sell or change stops. If restore stops,
+  keep the original backup and restore again into an empty home.
 - The restore turns the kill switch on, with the reason "home restored",
   and pauses each live run's new buys.
 - While the fence holds, Krellbot sends nothing on that exchange: no buys,

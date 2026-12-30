@@ -401,6 +401,35 @@ def _safe_member_name(name: str) -> str:
     return name
 
 
+def _install_restored_file(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("wb") as out:
+        data = source.read_bytes()
+        if out.write(data) != len(data):
+            raise OSError("incomplete restore write")
+    if not _IS_WINDOWS:
+        os.chmod(target, 0o600)
+
+
+def _discard_saved_agreement(path: Path) -> None:
+    """The source account's comparison cannot authorize the destination.
+
+    Work only on verified staging files. A damaged hold stays unreadable.
+    A completed restore will record the destination's own journal extent.
+    """
+    from krellbot.application.live_gate import _parse_restore_hold
+
+    raw = path.read_bytes()
+    hold = _parse_restore_hold(raw)
+    if hold is None or (not hold.agreed and hold.journal is None):
+        return
+    record = json.loads(raw.decode("utf-8"))
+    record.update(agreed=[], journal=None)
+    data = json.dumps(record, sort_keys=True).encode("utf-8")
+    if path.write_bytes(data) != len(data):
+        raise OSError("incomplete staged restore hold")
+
+
 def _fence_restored_home(home: Path, *, now: int) -> None:
     """Pause every live arm and engage the kill switch on a restored home.
 
@@ -561,6 +590,14 @@ def restore(archive: Path, home: Path) -> dict:
         from krellbot.application.live_gate import drop_saved_freeze_history
 
         drop_saved_freeze_history(staged)
+        # Inspect actual names after extraction, including Windows normalization.
+        for folder in staged.iterdir():
+            if folder.name.casefold() != "run" or not folder.is_dir():
+                continue
+            for path in folder.iterdir():
+                name = path.name.casefold()
+                if name.startswith("restore-hold-") and name.endswith(".json") and path.is_file():
+                    _discard_saved_agreement(path)
 
         if home.exists() and not list(home.iterdir()) and (staged.exists()):
             home.rmdir()
@@ -569,7 +606,12 @@ def restore(archive: Path, home: Path) -> dict:
             raise BackupError("home_not_empty", f"target home already exists: {home}")
         home.mkdir(parents=True, exist_ok=False)
 
-        for root, dirs, files in os.walk(staged):
+        # Install the config only after the holds, even if copying stops.
+        def fail_copy(error: OSError) -> None:
+            raise error
+
+        config_files = []
+        for root, dirs, files in os.walk(staged, onerror=fail_copy):
             rel = Path(root).relative_to(staged)
             for d in dirs:
                 d_target = home / rel / d
@@ -577,12 +619,12 @@ def restore(archive: Path, home: Path) -> dict:
                 if not _IS_WINDOWS:
                     os.chmod(d_target, 0o700)
             for f in files:
-                f_target = home / rel / f
-                f_target.parent.mkdir(parents=True, exist_ok=True)
-                with open(f_target, "wb") as out:
-                    out.write((staged / rel / f).read_bytes())
-                if not _IS_WINDOWS:
-                    os.chmod(f_target, 0o600)
+                if not rel.parts and f.casefold() == "config.json":
+                    config_files.append(f)
+                else:
+                    _install_restored_file(staged / rel / f, home / rel / f)
+        for name in config_files:
+            _install_restored_file(staged / name, home / name)
 
         fence_now = manifest.get("created_at")
         if type(fence_now) is not int:
