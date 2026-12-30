@@ -1,8 +1,9 @@
 import { getCsrf } from "../../session";
 
-export type LiveAuthorizationGrant = { venue: string; pair: string };
+export type LiveAuthorizationGrant = { venue: string; pair: string; expires_at?: number };
 
 export type LiveAuthorizationState = {
+  unreadable?: boolean;
   active: boolean;
   expires_at: number | null;
   grants: ReadonlyArray<LiveAuthorizationGrant>;
@@ -242,7 +243,7 @@ export type OperationsClient = {
     expiresAt: number,
     confirmation: string,
   ): Promise<LiveAuthorizationCommandResult>;
-  revokeLiveAuthorization?(): Promise<LiveAuthorizationCommandResult>;
+  revokeLiveAuthorization?(venue: string, pair: string): Promise<LiveAuthorizationCommandResult>;
   armLive?(
     revisionId: string,
     venue: string,
@@ -317,13 +318,23 @@ function adaptAuthorization(raw: unknown): LiveAuthorizationState {
   if (!raw || typeof raw !== "object") {
     return { active: false, expires_at: null, grants: [] };
   }
-  const obj = raw as { active?: unknown; expires_at?: unknown; grants?: unknown };
+  const obj = raw as Record<string, unknown>;
   const grantsRaw = Array.isArray(obj.grants) ? obj.grants : [];
   const grants = grantsRaw
     .map(adaptGrant)
     .filter((entry): entry is LiveAuthorizationGrant => entry !== null);
+  const expiries = Array.isArray(obj.expiries) ? obj.expiries : [];
+  for (const grant of grants) {
+    const row = expiries.find((entry) =>
+      entry?.venue === grant.venue && entry?.pair === grant.pair
+    );
+    if (typeof row?.expires_at === "number" && Number.isSafeInteger(row.expires_at)) {
+      grant.expires_at = row.expires_at;
+    }
+  }
   return {
     active: obj.active === true,
+    ...(obj.unreadable === true ? { unreadable: true } : {}),
     expires_at: typeof obj.expires_at === "number" ? obj.expires_at : null,
     grants,
   };
@@ -807,11 +818,13 @@ export function createHttpClient(): OperationsClient {
         authorization: adaptAuthorization(raw.authorization),
       };
     },
-    async revokeLiveAuthorization(): Promise<LiveAuthorizationCommandResult> {
+    async revokeLiveAuthorization(venue: string, pair: string): Promise<LiveAuthorizationCommandResult> {
       const response = await fetch("/api/v1/operations/live-authorization", {
         method: "DELETE",
         credentials: "include",
+        body: JSON.stringify({ venue, pair }),
         headers: {
+          "Content-Type": "application/json",
           "X-Krellbot-CSRF": getCsrf(),
         },
       });

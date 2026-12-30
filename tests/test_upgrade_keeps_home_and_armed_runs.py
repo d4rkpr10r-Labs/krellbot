@@ -857,3 +857,181 @@ def test_the_upgrade_step_runs_after_the_live_refusal_and_before_the_mcp_phase(t
     assert helper._run(args) == 0
 
     assert calls[-3:] == ["_phase_live_refusal", "_phase_upgrade", "_phase_mcp"]
+
+
+# ---- rolling back a home with per-market operator grants ---------------------
+
+
+SECOND_GRANT = "XRPUSD"
+
+
+def _grant_market(home: Path, pair: str, now: int, seconds: int) -> None:
+    result = live_gate.grant_authorization(
+        home, venue=VENUE, pair=pair, expires_at=now + seconds, confirmation="LIVE", now=now
+    )
+    assert result.ok, result.message
+
+
+def _check_two_expiries(home: Path, now: int) -> None:
+    assert set(live_gate.read_authorization(home, now=now + 3599)) == {(VENUE, LIVE_PAIR), (VENUE, SECOND_GRANT)}
+    assert live_gate.read_authorization(home, now=now + 3600) == [(VENUE, SECOND_GRANT)]
+    assert live_gate.read_authorization(home, now=now + 7199) == [(VENUE, SECOND_GRANT)]
+    assert live_gate.read_authorization(home, now=now + 7200) == []
+
+
+def _windows_previous_installer(tmp_path: Path, user: Path, data: Path) -> subprocess.CompletedProcess:
+    """Run the PowerShell guard with a real version probe and sandbox both special folders."""
+    from tests.test_downgrade_never_strands_a_live_position import WINDOWS_PS1
+
+    source = tmp_path / "previous"
+    (source / "_internal").mkdir(parents=True)
+    # Unlike the Linux installer, PowerShell resolves these through the OS
+    # profile, ignoring HOME. Keep even a regressed installer inside tmp_path.
+    script = WINDOWS_PS1.read_text(encoding="utf-8")
+    for folder, env_name in (("LocalApplicationData", "LOCALAPPDATA"), ("Programs", "APPDATA")):
+        lookup = f"[Environment]::GetFolderPath('{folder}')"
+        assert script.count(lookup) == 1
+        script = script.replace(lookup, f"$env:TEST_{env_name}")
+    (source / WINDOWS_PS1.name).write_text(script, encoding="utf-8")
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP", "WINDIR", "PSMODULEPATH", "PATHEXT", "COMSPEC"}
+    }
+    env.update(KRELLBOT_HOME=str(data), TEST_LOCALAPPDATA=str(user / "Local"), TEST_APPDATA=str(user))
+    stub = """
+    public class Payload {
+        public static void Main(string[] args) {
+            System.Console.WriteLine(args[0] == "--version" ? "VERSION" : "live");
+        }
+    }
+    """.replace("VERSION", PREVIOUS)
+    (source / "Payload.cs").write_text(stub, encoding="ascii")
+    ps = ["powershell.exe", "-NoProfile", "-NonInteractive"]
+    subprocess.run(
+        [
+            *ps,
+            "-Command",
+            (
+                "$ErrorActionPreference = 'Stop'; "
+                r"Add-Type -Path .\Payload.cs -OutputType ConsoleApplication -OutputAssembly .\krellbot.exe"
+            ),
+        ],
+        cwd=source,
+        env=env,
+        check=True,
+        timeout=60,
+    )
+    assert _version(source / "krellbot.exe") == PREVIOUS
+    return subprocess.run(
+        [*ps, "-File", WINDOWS_PS1.name],
+        check=False,
+        cwd=source,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize("marker_build", [PREVIOUS, NEWER])
+def test_market_grants_protect_a_position_and_its_stop_from_the_previous_installer(
+    tmp_path, monkeypatch, fresh_keyring, marker_build
+):
+    import time
+
+    from tests import test_downgrade_never_strands_a_live_position as position
+
+    if sys.platform != "win32":
+        _linux_host()
+    user, data, _ = _homes(tmp_path, "default")
+    _point_at(monkeypatch, user, data)
+    if sys.platform == "win32":
+        launcher = user / "Local" / "Krellbot" / "krellbot.exe"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_bytes(b"current build")
+    else:
+        assert _install(_payload(tmp_path / "current", version=NEWER), user).returncode == 0
+        launcher = _install_folder(user) / "krellbot"
+        assert _version(launcher) == NEWER
+    assert kb_service.install(data, executable=str(launcher), write_root=user) == 0
+    _build(monkeypatch, version=marker_build, paper_only=False)
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    now = int(time.time())
+    if marker_build == PREVIOUS:
+        write_grant(data, venue=VENUE, pair=LIVE_PAIR, expires_at=now + 3600)
+    else:
+        _grant_market(data, LIVE_PAIR, now, 3600)
+    save_config(data, Config(armed=[position._armed(data, mode="live")]))
+    position._seed_owned(data)
+    venue = position._Venue(base=position.OWNED, resting_stop=position.ENTRY_STOP)
+    venue.mode = "live"
+    assert position._tick(data, venue, position.HOLD) == 0
+    assert venue.placed() == []
+    assert position._marker(data)["oldest_build"] == marker_build
+    assert position._marker(data)["venues"] == {VENUE: ["arm", "position", "stop"]}
+
+    _build(monkeypatch, version=NEWER, paper_only=False)
+    _grant_market(data, SECOND_GRANT, now, 7200)
+    assert position._marker(data)["oldest_build"] == NEWER
+    assert position._marker(data)["venues"] == {VENUE: ["arm", "position", "stop"]}
+    _check_two_expiries(data, now)
+    before = _settled(user)
+    if sys.platform == "win32":
+        proc = _windows_previous_installer(tmp_path, user, data)
+    else:
+        proc = _install(_payload(tmp_path / "previous", version=PREVIOUS, capability="live"), user)
+    words = proc.stdout + proc.stderr
+    assert proc.returncode == 1, words
+    assert f"this archive is Krellbot {PREVIOUS}" in words
+    assert f"reinstall Krellbot {NEWER} or later" in words
+    assert f"Any stop resting at {VENUE} stays there" in words
+    assert _settled(user) == before, "refusal must preserve the install, launcher, scheduler and entire data home"
+
+
+def test_paper_only_rollback_and_reinstall_preserve_both_market_grants(tmp_path, monkeypatch, fresh_keyring):
+    from krellbot import run
+    from tests import test_downgrade_never_strands_a_live_position as position
+    from tests.fixtures.one_grant_per_home import live_gate as old_gate
+    from tests.fixtures.one_grant_per_home import live_guardrails as old_rails
+
+    _linux_host()
+    user, data, _ = _homes(tmp_path, "default")
+    _point_at(monkeypatch, user, data)
+    current = _payload(tmp_path / "current", version=NEWER)
+    assert _install(current, user).returncode == 0
+    _build(monkeypatch, version=NEWER, paper_only=False)
+    _paper_and_prediction_home(data, user, _install_folder(user))
+    _grant_market(data, LIVE_PAIR, NOW, 3600)
+    _grant_market(data, SECOND_GRANT, NOW, 7200)
+    _check_two_expiries(data, NOW)
+    assert not live_marker.marker_path(data).exists()
+    saved = live_gate.auth_path(data).read_bytes()
+    older = _payload(tmp_path / "older", version=PREVIOUS, capability="paper")
+    assert _install(older, user).returncode == 0
+    assert _version(_ticks_with(user)) == PREVIOUS
+
+    # The installer payload is a stub. Exercise the actual previous readers
+    # in-process alongside the unchanged paper arm and disarm paths.
+    with monkeypatch.context() as previous:
+        _build(previous, version=PREVIOUS, paper_only=True)
+        previous.setattr(old_rails, "live_gate", old_gate)
+        previous.setattr(run, "live_gate", old_gate)
+        assert old_gate.live_status(data, now=NOW)["authorized"] == []
+        rails = old_rails.snapshot(data, venue=VENUE, now=NOW).rails
+        [grant] = [rail for rail in rails if rail.id == "grant_expiry"]
+        assert grant.blocking and grant.code == "live_not_authorized"
+        assert (
+            old_gate.check_live_send(data, venue=VENUE, pair=LIVE_PAIR, now=NOW).code
+            == old_gate.CODE_PAPER_ONLY_RELEASE
+        )
+        assert position._arm_paper(data) == 0
+        assert run.status(home=data) == 0
+        assert (position.PACK, LIVE_PAIR, "paper") in _arms(data)
+        assert run.disarm_pack(venue=VENUE, pair=LIVE_PAIR, home=data) == 0
+        assert _arms(data) == [(PACK, PAPER_PAIR, "paper")]
+    assert live_gate.auth_path(data).read_bytes() == saved
+    assert _install(current, user).returncode == 0
+    assert _version(_ticks_with(user)) == NEWER
+    _check_two_expiries(data, NOW)
+    assert live_gate.auth_path(data).read_bytes() == saved

@@ -68,10 +68,11 @@ import os
 import re
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 from krellbot import release_policy
 from krellbot.application.distribution_venues import QUALIFIED_LIVE_VENUES
@@ -174,12 +175,20 @@ class AuthorizationState:
     expires_at: int | None
     grants: tuple[tuple[str, str], ...]
 
+    expiries: tuple[tuple[str, str, int], ...] = ()
+    unreadable: bool = False
+
     def to_dict(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "active": self.active,
             "expires_at": self.expires_at,
             "grants": [{"venue": v, "pair": p} for v, p in self.grants],
         }
+        if self.expiries:
+            result["expiries"] = [{"venue": v, "pair": p, "expires_at": expiry} for v, p, expiry in self.expiries]
+        if self.unreadable:
+            result["unreadable"] = True
+        return result
 
 
 @dataclass(frozen=True)
@@ -298,67 +307,104 @@ def _resolve_env(env: Mapping[str, str] | None, key: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _parse_authorization_payload(data: object, *, now: int) -> AuthorizationState | None:
-    """Return an active authorization state, or ``None`` when inactive/invalid."""
-    if type(data) is not dict:
-        return None
-    if data.get("schema_version") != "1":
-        return None
-    if data.get("granted_by") != "operator":
-        return None
-    expires_at = data.get("expires_at")
-    if type(expires_at) is not int or expires_at <= now:
-        return None
-    grants_raw = data.get("grants")
-    if type(grants_raw) is not list:
-        return None
-    result: list[tuple[str, str]] = []
-    for entry in grants_raw:
-        if type(entry) is not dict:
+def _unique_fields(items: list[tuple[str, object]]) -> dict | None:
+    data = dict(items)
+    if len(data) != len(items):
+        return None  # Reject this object alone, not valid sibling markets.
+    return data
+
+
+_T = TypeVar("_T")
+
+
+def _grant_io(operation: Callable[[], _T]) -> _T:
+    """Windows can deny an open during replace, or a replace during an open.
+
+    The CRT can report just EACCES without a winerror. Bound the wait to
+    75 ms of backoff. Writers keep the marker lock and the same payload.
+    Never substitute a cached grant for an unreadable file.
+    """
+    for delay in (0.005, 0.010, 0.020, 0.040):
+        try:
+            return operation()
+        except PermissionError as exc:
+            code = getattr(exc, "winerror", None)
+            if code not in (5, 32, 33) and not (code is None and os.name == "nt"):
+                raise
+            time.sleep(delay)
+    return operation()
+
+
+def _saved_grants(home: Path) -> tuple[dict[tuple[str, str], int], bool]:
+    """Read one complete generation. Retain expiry evidence for Guardrails."""
+    path = auth_path(home)
+    try:
+        raw = _grant_io(path.read_bytes)
+    except FileNotFoundError:
+        return {}, False
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
+    except (ValueError, RecursionError):
+        return {}, True
+    if not isinstance(data, dict) or data.get("granted_by") != "operator":
+        return {}, True
+    version = data.get("schema_version")
+    rows = data.get("grants")
+    if version not in ("1", "2") or not isinstance(rows, list) or not rows:
+        return {}, True
+    result: dict[tuple[str, str], int] = {}
+    invalid = set()
+    damaged = False
+    for row in rows:
+        if not isinstance(row, dict):
+            damaged = True
             continue
-        venue = entry.get("venue")
-        pair = entry.get("pair")
-        if type(venue) is not str or not venue:
+        v, p = row.get("venue"), row.get("pair")
+        if not isinstance(v, str) or not v or not isinstance(p, str) or not p:
+            damaged = True
             continue
-        if type(pair) is not str or not pair:
-            continue
-        result.append((venue, pair))
-    if not result:
+        key = (v, p)
+        expiry = (data if version == "1" else row).get("expires_at")
+        if type(expiry) is not int or (version == "2" and key in result):
+            invalid.add(key)
+            damaged = True
+        else:
+            result[key] = expiry
+    for key in invalid:
+        result.pop(key, None)
+    return result, damaged
+
+
+def grant_expiry(home: Path, venue: str, pair: str | None, *, now: int) -> int | None:
+    """A missing market can explain a sole expired grant but never clear a rail."""
+    try:
+        saved, _ = _saved_grants(home)
+    except OSError:
         return None
-    return AuthorizationState(True, expires_at, tuple(result))
+    if pair is None:
+        matches = [expiry for (v, _), expiry in saved.items() if v == venue]
+        return matches[0] if len(matches) == 1 and matches[0] <= now else None
+    return saved.get((venue, pair))
 
 
 def read_authorization(home: Path, *, now: int) -> list[tuple[str, str]]:
-    """Return the operator grants that are currently in force.
-
-    Returns ``[]`` (never raises) when the file is missing, unreadable, not
-    UTF-8, not JSON, or fails any of the schema checks below. The result
-    list contains only entries whose ``venue`` and ``pair`` are both
-    non-empty ``str`` instances (exact ``type(x) is str``).
-    """
-    state = authorization_state(home, now=now)
-    return list(state.grants)
+    return list(authorization_state(home, now=now).grants)
 
 
 def authorization_state(home: Path, *, now: int) -> AuthorizationState:
-    """Return the closed-shape authorization snapshot (never raises)."""
-    path = auth_path(home)
+    """Return active markets without rewriting expired grants on a read."""
     try:
-        raw = path.read_bytes()
+        saved, damaged = _saved_grants(home)
     except OSError:
-        return AuthorizationState(False, None, ())
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return AuthorizationState(False, None, ())
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return AuthorizationState(False, None, ())
-    parsed = _parse_authorization_payload(data, now=now)
-    if parsed is None:
-        return AuthorizationState(False, None, ())
-    return parsed
+        return AuthorizationState(False, None, (), unreadable=True)
+    active = tuple((v, p, t) for (v, p), t in saved.items() if t > now)
+    return AuthorizationState(
+        bool(active),
+        active[0][2] if len(active) == 1 else None,
+        tuple((v, p) for v, p, _ in active),
+        active,
+        damaged or (bool(saved) and not active),
+    )
 
 
 def _validate_confirmation(confirmation: object) -> LiveGateResult | None:
@@ -410,7 +456,7 @@ def _validate_venue_pair(venue: object, pair: object) -> tuple[str, str] | LiveG
         return _refusal(CODE_BAD_INPUT, "venue must be a non-empty string")
     if type(pair) is not str or not pair.strip():
         return _refusal(CODE_BAD_INPUT, "pair must be a non-empty string")
-    return venue.strip(), pair.strip()
+    return venue, pair
 
 
 def _validate_expires_at(expires_at: object, *, now: int) -> int | LiveGateResult:
@@ -435,11 +481,7 @@ def grant_authorization(
     confirmation: str,
     now: int,
 ) -> LiveGateResult:
-    """Write a single-venue/pair operator authorization behind typed confirmation.
-
-    While ``PAPER_ONLY_RELEASE`` is active the grant is refused and the file
-    is left untouched. A successful grant replaces any previous record.
-    """
+    """Grant one exact market without changing any other expiry."""
     if release_policy.paper_only_release_active():
         return _refusal(CODE_PAPER_ONLY_RELEASE, release_policy.paper_only_message())
     confirm_refusal = _validate_confirmation(confirmation)
@@ -453,42 +495,62 @@ def grant_authorization(
     if isinstance(clean_expires, LiveGateResult):
         return clean_expires
 
-    payload = {
-        "schema_version": "1",
-        "granted_by": "operator",
-        "expires_at": clean_expires,
-        "grants": [{"venue": clean_venue, "pair": clean_pair}],
-    }
-    path = auth_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(
-        path,
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8"),
-        mode=0o600,
-    )
-    return LiveGateResult(
-        CODE_AUTHORIZED,
-        True,
-        f"live authorization granted for {clean_venue} {clean_pair}",
-    )
+    return _change_grant(home, (clean_venue, clean_pair), clean_expires)
 
 
-def revoke_authorization(home: Path, *, now: int | None = None) -> LiveGateResult:
-    """Remove the operator authorization record if present.
-
-    While ``PAPER_ONLY_RELEASE`` is active revocation is refused so the
-    Operations panel stays read-only for the paper-only release. ``now`` is
-    accepted for call-site symmetry and unused.
-    """
-    del now
+def revoke_authorization(
+    home: Path, *, venue: object = None, pair: object = None, now: int | None = None
+) -> LiveGateResult:
+    """Never infer a market, even if there is only one grant."""
     if release_policy.paper_only_release_active():
         return _refusal(CODE_PAPER_ONLY_RELEASE, release_policy.paper_only_message())
+    key = _validate_venue_pair(venue, pair)
+    if isinstance(key, LiveGateResult):
+        return _refusal(CODE_BAD_INPUT, "Choose both a venue and a pair to revoke one grant.")
+    return _change_grant(home, key, None)
+
+
+def _change_grant(home: Path, key: tuple[str, str], expiry: int | None) -> LiveGateResult:
+    # The marker lock already serializes threads and processes. Holding it
+    # throughout also excludes a new arm between marker inspection and replace.
+    from krellbot.storage import live_marker
+
     path = auth_path(home)
     try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-    return LiveGateResult(CODE_REVOKED, True, "live authorization revoked")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with live_marker.locked(home):
+            saved, _ = _saved_grants(home)
+            if expiry is None:
+                if key not in saved:
+                    return _refusal(CODE_LIVE_NOT_AUTHORIZED, "No saved grant for that venue and pair.")
+                del saved[key]
+            else:
+                saved[key] = expiry
+            payload = {
+                "schema_version": "2",
+                "granted_by": "operator",
+                "grants": [{"venue": v, "pair": p, "expires_at": t} for (v, p), t in saved.items()],
+            }
+            raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            marker = live_marker.read_marker(home)
+            if marker is not None:
+                if not isinstance(marker, live_marker.Marker):
+                    return _refusal(CODE_LIVE_READ_ONLY, "The live state marker could not be read.")
+                for venue, reasons in marker.venues.items():
+                    live_marker.raise_marker(home, venue, reasons)
+            if saved:
+                _grant_io(lambda: atomic_write(path, raw, mode=0o600))
+            else:
+                _grant_io(path.unlink)
+    except live_marker.LiveMarkerRefused:
+        return _refusal(CODE_LIVE_READ_ONLY, "The saved live state requires a compatible build.")
+    except live_marker.LiveMarkerError:
+        return _refusal(CODE_BAD_INPUT, "Could not lock or update live state. No grant changed.")
+    except OSError:
+        return _refusal(CODE_BAD_INPUT, "Could not read or save live authorization.")
+    if expiry is None:
+        return LiveGateResult(CODE_REVOKED, True, "live authorization revoked")
+    return LiveGateResult(CODE_AUTHORIZED, True, f"live authorization granted for {key[0]} {key[1]}")
 
 
 # ---------------------------------------------------------------------------
@@ -901,10 +963,15 @@ def _restore_fence_details(raw: bytes | None) -> tuple[int | None, bool]:
 
 def _drop_saved_grant(home: Path) -> None:
     """Remove the live grant: the one in a restored home came from the saved home. ``OSError`` propagates."""
+    from krellbot.storage import live_marker
+
     try:
-        auth_path(home).unlink()
+        with live_marker.locked(home):
+            auth_path(home).unlink()
     except FileNotFoundError:
         pass
+    except live_marker.LiveMarkerError as exc:
+        raise OSError("Could not lock live authorization for restore") from exc
 
 
 def _config_arms(home: Path, *, must_exist: bool = False) -> list | None:

@@ -987,7 +987,7 @@ def _upgrade_fail(message: str) -> SmokeFailure:
     return SmokeFailure(message, returncode=_RC_UPGRADE)
 
 
-def _extract_previous(archive: Path, workdir: Path) -> tuple[Path, str]:
+def _extract_previous(archive: Path, workdir: Path, *, candidate: str | None = None) -> tuple[Path, str]:
     """Unpack the previous published zip under ``workdir`` and return its launcher and release.
 
     Every member must stay inside the destination. The signed macOS archive
@@ -1014,6 +1014,10 @@ def _extract_previous(archive: Path, workdir: Path) -> tuple[Path, str]:
             if not any(name in zf.namelist() for name in _PREVIOUS_LAUNCHERS):
                 raise _upgrade_fail(f"the previous archive {archive} has no Krellbot launcher")
             baseline = _ROLLBACK_BASELINES.get(digest.hexdigest())
+            if candidate is not None:
+                if candidate != digest.hexdigest():
+                    raise _upgrade_fail("previous candidate SHA-256 mismatch")
+                baseline = "before-market-grants"
             if baseline is None:
                 raise _upgrade_fail(f"unknown rollback baseline: SHA-256 {digest.hexdigest()}")
             dest.mkdir()
@@ -1222,6 +1226,211 @@ def _phase_upgrade(ctx: _Context, previous: Path, *, baseline: str) -> None:
     )
 
 
+# The exact main build immediately before per-market grants. Never add a
+# development archive to the published rollback baselines.
+_PRE_GRANTS_SOURCE = "fbd5a865e1977a5331c0b457549352e1c2720d63"
+
+
+def _candidate_pin(archive: Path, expected: str) -> None:
+    try:
+        data = json.loads(Path(str(archive) + ".json").read_bytes())
+    except (ValueError, OSError) as exc:
+        raise _upgrade_fail("missing or invalid previous candidate manifest") from exc
+    if (
+        not isinstance(data, dict)
+        or not re.fullmatch("[a-f0-9]{64}", expected)
+        or data.get("filename") != archive.name
+        or data.get("sha256") != expected
+        or data.get("source_commit") != _PRE_GRANTS_SOURCE
+        or data.get("os") != "linux"
+        or data.get("arch") != "x86_64"
+        or data.get("size") != archive.stat().st_size
+    ):
+        raise _upgrade_fail("previous candidate manifest does not match the pinned Linux build")
+
+
+def _check_connections(trace: str) -> None:
+    """The namespace blocks egress. Independently reject even failed attempts."""
+    import ipaddress
+
+    if not trace.strip():
+        raise _upgrade_fail("no network trace")
+    for line in trace.splitlines():
+        for part in line.split("sa_family=AF_INET")[1:]:
+            address = re.search(r'(?:inet_addr\(|inet_pton\(AF_INET6, )"([^"]+)"', part)
+            if not address or not ipaddress.ip_address(address[1]).is_loopback:
+                raise _upgrade_fail("non-loopback network attempt during downgrade: " + part[:100])
+
+
+def _snapshot_files(root: Path) -> dict[str, str]:
+    return {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+def _prior_status(old: _Context, *, live: bool) -> None:
+    status = old.run(["status", "--venue", _VENUE])
+    _require_upgrade_ok(status, "previous launcher status", needs="mode=live" if live else "no armed packs")
+    with _settings(old) as session:
+        endpoint = "/api/v1/operations/"
+        code, response = session.call("GET", endpoint + "live-authorization")
+        if code != 200 or response.get("authorization") != {"active": False, "expires_at": None, "grants": []}:
+            raise _upgrade_fail("the previous build did not report an empty grant list")
+        code, response = session.call("GET", endpoint + "live-guardrails?venue=kraken")
+        rails = [rail for rail in response.get("rails", []) if rail["id"] == "grant_expiry"]
+        if (
+            code != 200
+            or len(rails) != 1
+            or rails[0]["blocking"] is not True
+            or rails[0]["code"] != "live_not_authorized"
+        ):
+            raise _upgrade_fail("the previous grant_expiry rail did not refuse live_not_authorized")
+    print("ok: prior status shows no grant and grant_expiry blocks live_not_authorized")
+
+
+def _grant_probe(current: Path, previous: Path, pack: Path, work: Path, log: Path) -> None:
+    """Run inside a fresh network namespace with only loopback, on synthetic state."""
+    import socket
+    import tempfile
+
+    from tests.test_ci_smoke_frozen_paper import _grant_home
+
+    def install(binary: Path, user: Path, *, refusal: str | None = None) -> None:
+        proc = subprocess.run(
+            ["bash", str(binary.with_name("install-krellbot.sh")), str(user / "installed")],
+            cwd=user,
+            env=_child_env(os.environ, user),
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        _append_log(log, proc.args, proc)
+        if refusal is None:
+            _require_upgrade_ok(proc, "scratch install failed")
+            if (user / "installed" / "krellbot").read_bytes() != binary.read_bytes():
+                raise _upgrade_fail("installed launcher differs from its source")
+        elif proc.returncode != 1 or not all(
+            word in proc.stderr
+            for word in (
+                f"reinstall Krellbot {refusal} or later",
+                "Any stop resting at kraken stays there",
+                "cannot trade live",
+            )
+        ):
+            raise _upgrade_fail("installer did not refuse on paper-only capability: " + proc.stderr)
+        else:
+            print("ok: installer exit 1, paper-only capability (not version):", proc.stderr.strip())
+
+    if sys.flags.optimize or {name for _, name in socket.if_nameindex()} != {"lo"}:
+        raise _upgrade_fail("expected assertions enabled and an isolated loopback network")
+    seed = work / "operator"
+    seed.mkdir()
+    install(current, seed)
+    other_pack = _grant_home(seed, seed, seed / "installed")
+    oldest = json.loads((seed / "live-state-marker.json").read_bytes())["oldest_build"]
+    old = _Context(previous, seed, work, pack, log, dict(os.environ))
+    version = old.run(["--version"])
+    _require_upgrade_ok(version, "previous version", needs="0.9.7")
+    print("previous version:", version.stdout.strip())
+    before = _snapshot_files(seed)
+    with tempfile.TemporaryDirectory(dir=work) as scratch:
+        copy = Path(scratch) / "operator"
+        shutil.copytree(seed, copy)
+        install(previous, copy, refusal=oldest)
+        if before != _snapshot_files(copy):
+            raise _upgrade_fail("previous installer changed the protected home or installation")
+    print("ok: installer preserved the installation, scheduler and entire home")
+
+    # The launcher runs on the original, untouched seed, whose saved paths
+    # still name its own installation and pack files.
+    _prior_status(old, live=True)
+    for args, words in [
+        (["tick", "--venue", _VENUE], ["live_state_needs_newer_build"]),
+        (
+            ["arm", str(other_pack), "--venue", _VENUE, "--mode", "live"],
+            ["Live trading on kraken is read-only in this build", f"Reinstall Krellbot {oldest} or later"],
+        ),
+    ]:
+        proc = old.run(args)
+        if proc.returncode != 1 or not all(word in _combined(proc) for word in words):
+            raise _upgrade_fail(f"previous {args[0]} did not refuse at the marker: {_combined(proc)}")
+        print(f"ok: {args[0]} exit 1, marker refusal:", _combined(proc).strip())
+    after = _snapshot_files(seed)
+    changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+    print("previous launcher file changes:", changed)
+    if any(name in before or not name.endswith(".lock") for name in changed):
+        raise _upgrade_fail("the previous launcher changed protected state")
+
+    with tempfile.TemporaryDirectory(dir=work) as scratch:
+        user = Path(scratch)
+        install(current, user)
+        _grant_home(user, user, user / "installed", live=False)
+        grants = user / "live-authorization.json"
+        original = grants.read_bytes()
+        install(previous, user)
+        rolled = replace(old, home=user, binary=user / "installed" / "krellbot")
+        _prior_status(rolled, live=False)
+        _require_upgrade_ok(_paper_arm(rolled), "previous paper arm")
+        _require_paper_arm(rolled, who="previous build")
+        _require_upgrade_ok(rolled.run(["disarm", "--venue", _VENUE, "--pair", _PAIR]), "previous paper disarm")
+        install(current, user)
+        with _settings(rolled) as session:
+            code, body = session.call("GET", "/api/v1/operations/live-authorization")
+            if (
+                code != 200
+                or grants.read_bytes() != original
+                or body["authorization"]["expiries"] != json.loads(original)["grants"]
+            ):
+                raise _upgrade_fail("the reinstall lost or changed a market grant")
+    print("ok: paper rollback, paper arm, disarm and reinstall preserved both expiries")
+
+
+def _isolated_grant_probe(ctx: _Context, previous: Path) -> None:
+    trace = ctx.workdir / "downgrade-network.trace"
+    # These imports are for the fixture process alone. Frozen children inherit
+    # neither PYTHONPATH nor keys. No target process starts unless isolation succeeds.
+    runner = """import sys, pathlib
+root = pathlib.Path(sys.argv[1])
+sys.path[:0] = [str(root), str(root / 'src'), str(root / 'tests')]
+from scripts.ci_smoke_frozen_paper import _grant_probe
+_grant_probe(*map(pathlib.Path, sys.argv[2:]))
+"""
+    cmd = [
+        "unshare",
+        "-Urn",
+        "sh",
+        "-ec",
+        'ip link set lo up; exec "$@"',
+        "sh",
+        "strace",
+        "-f",
+        "-s",
+        "256",
+        "-o",
+        str(trace),
+        "-e",
+        "trace=connect,sendto,sendmsg,sendmmsg",
+        sys.executable,
+        "-IBc",
+        runner,
+        str(Path(__file__).resolve().parents[1]),
+        str(ctx.binary),
+        str(previous),
+        str(ctx.pack),
+        str(ctx.workdir),
+        str(ctx.log_path),
+    ]
+    proc = subprocess.run(cmd, cwd=ctx.workdir, env=_child_env(os.environ, ctx.home), timeout=600, check=False)
+    if trace.exists():
+        _check_connections(trace.read_text(errors="replace"))
+    if proc.returncode or not trace.exists():
+        raise _upgrade_fail("isolated grant downgrade failed (requires Linux user namespaces, ip and strace)")
+    print("ok: loopback-only network namespace, no other network attempt")
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="v0.9.6 frozen paper first-use release gate")
     parser.add_argument("--binary", required=True, help="path to the PyInstaller-frozen krellbot executable")
@@ -1243,6 +1452,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--previous-archive",
         default=None,
         help="published v0.9.9 or v1.0.0-beta.3 ZIP for this platform (verified by SHA-256)",
+    )
+    parser.add_argument(
+        "--previous-candidate-sha256",
+        help="For the separate Linux grant downgrade, pin the pre-grants main archive and adjacent .zip.json.",
     )
     return parser.parse_args(argv)
 
@@ -1271,7 +1484,15 @@ def _run(args: argparse.Namespace) -> int:
     if log_path.exists():
         log_path.unlink()
 
-    rollback = _extract_previous(previous_archive, workdir) if previous_archive is not None else None
+    candidate = getattr(args, "previous_candidate_sha256", None)
+    if candidate is not None:
+        if previous_archive is None or sys.platform != "linux":
+            raise _upgrade_fail("the native grant downgrade needs --previous-archive on Linux")
+        _candidate_pin(previous_archive, candidate)
+        print("Linux x86_64 previous:", previous_archive.name, _PRE_GRANTS_SOURCE, candidate)
+        rollback = _extract_previous(previous_archive, workdir, candidate=candidate)
+    else:
+        rollback = _extract_previous(previous_archive, workdir) if previous_archive is not None else None
     staged_binary = _stage_runtime(binary, workdir)
     staged_pack = workdir / "pack.json"
     shutil.copyfile(pack, staged_pack)
@@ -1290,6 +1511,14 @@ def _run(args: argparse.Namespace) -> int:
             f"home: {home}\nworkdir: {workdir}\npack: {pack}\n"
         )
 
+    if candidate is not None and rollback:
+        launcher, _ = rollback
+        embedded = json.loads((launcher.parent / "_internal" / "krellbot-build.json").read_bytes())
+        if embedded.get("source_commit") != _PRE_GRANTS_SOURCE:
+            raise _upgrade_fail("previous candidate embedded source does not match its manifest")
+        _isolated_grant_probe(ctx, launcher)
+        return 0
+
     _phase_validate(ctx)
     _phase_arm(ctx)
     _phase_status(ctx, expect_armed=True)
@@ -1299,6 +1528,7 @@ def _run(args: argparse.Namespace) -> int:
     if rollback is not None:
         launcher, baseline = rollback
         _phase_upgrade(ctx, launcher, baseline=baseline)
+        print("skip: grant downgrade (published baseline predates the live-state marker)")
     else:
         print("skip: upgrade (no --previous-archive given)")
     if args.mcp or not _is_test_shim(staged_binary):

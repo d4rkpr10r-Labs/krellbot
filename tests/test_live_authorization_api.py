@@ -310,10 +310,12 @@ def test_revoke_clears_authorization(home: Path, live_capable_release, monkeypat
     assert grant_status == 200, grant_body
     assert json.loads(grant_body.decode("utf-8"))["ok"] is True
 
-    rev_status, _h, rev_body, _c = _delete(
+    rev_status, _h, rev_body, _c = asgi_call(
         app,
-        "/api/v1/operations/live-authorization",
-        headers=session,
+        method="DELETE",
+        path="/api/v1/operations/live-authorization",
+        headers=[("Host", f"127.0.0.1:{TEST_PORT}"), ("Content-Type", "application/json"), *session],
+        body=json.dumps({"venue": VENUE, "pair": PAIR}).encode("utf-8"),
     )
     assert rev_status == 200, rev_body
     payload = json.loads(rev_body.decode("utf-8"))

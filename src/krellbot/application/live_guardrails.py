@@ -22,7 +22,6 @@ This module never places an order and does not mutate gate files.
 
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -201,34 +200,6 @@ def pair_from_pack(pack_data: object, venue: str) -> str | None:
     return None
 
 
-def _read_grant_expiry(home: Path, *, now: int) -> tuple[bool, bool, int | None]:
-    """Return ``(present, expired, expires_at)`` for the auth file.
-
-    Distinguishes a missing grant from an expired one without mutating
-    :mod:`krellbot.application.live_gate` parse rules.
-    """
-    path = live_gate.auth_path(home)
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        return False, False, None
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-        return False, False, None
-    if type(data) is not dict:
-        return False, False, None
-    expires_at = data.get("expires_at")
-    if type(expires_at) is not int:
-        return False, False, None
-    if expires_at <= now:
-        return True, True, expires_at
-    state = live_gate.authorization_state(home, now=now)
-    if not state.active:
-        return True, True, expires_at
-    return True, False, expires_at
-
-
 def snapshot(
     home: Path,
     *,
@@ -274,8 +245,9 @@ def snapshot(
         )
     )
 
-    present, expired, expires_at = _read_grant_expiry(home, now=stamp)
-    auth = live_gate.authorization_state(home, now=stamp)
+    expires_at = live_gate.grant_expiry(home, clean_venue, pair, now=stamp)
+    present = expires_at is not None
+    expired = expires_at is not None and expires_at <= stamp
     if not present:
         grant_blocking = True
         grant_code = CODE_LIVE_NOT_AUTHORIZED
@@ -299,8 +271,8 @@ def snapshot(
                 "present": present,
                 "expired": expired,
                 "expires_at": expires_at,
-                "active": auth.active,
-                "grants": [{"venue": v, "pair": p} for v, p in auth.grants],
+                "active": not grant_blocking,
+                "grants": [] if grant_blocking else [{"venue": clean_venue, "pair": pair}],
             },
         )
     )
