@@ -45,3 +45,22 @@ def test_redeem_respects_the_inclusive_grace_deadline(home, monkeypatch, status,
     outcome = activation.redeem("fixture-key", home=home, now=now)
     assert outcome.status == expected
     assert install.calls == ([] if expected == "dead" else ["fixture-key"])
+
+
+@pytest.mark.parametrize("now,allowed", [(300, True), (301, False)])
+def test_redeem_and_settings_agree_on_the_verified_cache_across_expiry(home, monkeypatch, now, allowed):
+    from krellbot.application import entitlements
+    from tests.test_license_net import _PINNED_PAYLOAD_BYTES, _PINNED_SIG, _RecordingTransport
+
+    transport = _RecordingTransport({"payload": _PINNED_PAYLOAD_BYTES.decode(), "sig": _PINNED_SIG})
+    install = _FakeInstall()
+    monkeypatch.setattr(activation, "UrllibJsonTransport", lambda: transport)
+    monkeypatch.setattr(activation, "install_catalog", install)
+
+    result = activation.redeem("fixture-key", home=home, now=now)
+    snapshot = entitlements.snapshot(home, now=now)
+    assert len(transport.calls) == 1
+    assert entitlements.license_status(home) == snapshot.license.status == "active"
+    assert snapshot.license.paid_catalogue_entries_allowed is allowed
+    assert result.status == ("paid" if allowed else "dead")
+    assert install.calls == (["fixture-key"] if allowed else [])
