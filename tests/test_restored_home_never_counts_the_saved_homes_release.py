@@ -385,12 +385,31 @@ def _restored_by_an_older_build(archive: Path, home: Path) -> None:
     live_gate.kill_path(home).write_text(json.dumps(kill, sort_keys=True, separators=(",", ":")))
 
 
+def _legacy_archive_with_agreement(saved: Path, tmp_path_factory) -> tuple[Path, Path]:
+    """Simulate a backup that removed freeze history but still copied the account agreement."""
+    archive, restored = restore._archive(saved, tmp_path_factory)
+    members = _members(archive)
+    manifest = json.loads(members.pop("manifest.json"))
+    hold = live_gate.restore_hold_path(saved, KRAKEN)
+    rel = hold.relative_to(saved).as_posix()
+    raw = hold.read_bytes()
+    members["files/" + rel] = raw
+    (entry,) = [entry for entry in manifest["files"] if entry["path"] == rel]
+    entry.update(sha256=hashlib.sha256(raw).hexdigest(), size=len(raw))
+    with tarfile.open(archive, "w:gz") as archived:
+        for name, data in {"manifest.json": json.dumps(manifest).encode("utf-8"), **members}.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archived.addfile(member, io.BytesIO(data))
+    return archive, restored
+
+
 @pytest.mark.parametrize("released_here", [False, True], ids=["over its kill switch", "once this build released it"])
 def test_an_older_builds_restore_of_a_backup_keeps_a_later_kill_switch_a_fence(
     released_here, tmp_path_factory, monkeypatch
 ):
     saved = _agreed_and_released(tmp_path_factory, monkeypatch)
-    archive, restored = restore._archive(saved, tmp_path_factory)
+    archive, restored = _legacy_archive_with_agreement(saved, tmp_path_factory)
 
     _restored_by_an_older_build(archive, restored)
 
