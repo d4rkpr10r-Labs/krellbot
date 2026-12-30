@@ -4786,7 +4786,8 @@ def create_app(
             return JSONResponse({"detail": "invalid body"}, status_code=400)
 
         now = _now_seconds()
-        result = live_gate.grant_authorization(
+        result = await asyncio.to_thread(
+            live_gate.grant_authorization,
             s.home,
             venue=venue,
             pair=pair,
@@ -4810,7 +4811,7 @@ def create_app(
 
     @app.delete("/api/v1/operations/live-authorization")
     async def operations_live_authorization_revoke(request: Request) -> Response:
-        """Revoke the current live authorization record.
+        """Revoke only the named venue and pair.
 
         Same state-change gate as ``POST /api/v1/commands``. While
         ``PAPER_ONLY_RELEASE`` is active revocation is refused so the
@@ -4823,7 +4824,15 @@ def create_app(
             return denied
 
         now = _now_seconds()
-        result = live_gate.revoke_authorization(s.home, now=now)
+        try:
+            payload = await request.json()
+        except (ValueError, RecursionError):
+            payload = None
+        if not isinstance(payload, dict):
+            payload = {}
+        result = await asyncio.to_thread(
+            live_gate.revoke_authorization, s.home, venue=payload.get("venue"), pair=payload.get("pair"), now=now
+        )
         auth = live_gate.authorization_state(s.home, now=now).to_dict()
         return JSONResponse(
             {

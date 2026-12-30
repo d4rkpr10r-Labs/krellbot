@@ -1131,6 +1131,7 @@ def tick(
         # run. A kill-switch refusal here is the restore fence: nothing
         # sends, tick succeeds (rc=0).
         fenced_live = False
+        ungranted: set[str] = set()
         for live_armed in armed_for_venue:
             if live_armed.mode != "live":
                 continue
@@ -1169,9 +1170,19 @@ def tick(
                     "pair": live_armed.pair,
                 },
             )
-            return 1
+            if gate_result.code != live_gate.CODE_LIVE_NOT_AUTHORIZED:
+                return 1
+            ungranted.add(live_armed.pair)
         if fenced_live:
             return 0
+        if ungranted:
+            # A missing market grant is local. Never turn mixed-mode arms
+            # into a valid adapter selection by filtering out a live arm.
+            if _settling_mode(armed_for_venue) != "live":
+                return 1
+            armed_for_venue = [arm for arm in armed_for_venue if arm.pair not in ungranted]
+            if not armed_for_venue:
+                return 1
 
         # C3: store open BEFORE any venue call.
         try:
@@ -1238,7 +1249,7 @@ def tick(
         warned = False
         # C4: per-pack refusal on StoreError during a venue send.
         pack_intent_refused: dict[str, str] = {}
-        any_refused = skipped_live
+        any_refused = skipped_live or bool(ungranted)
         # Daily-loss gate: this venue's per-arm equity states (None when the
         # file cannot be read: an arm with a limit then holds entries and the
         # file is left as it is), and this tick's updates to them.
@@ -2615,7 +2626,7 @@ def tick(
 
         config = kb_config.load_config(home)
         for armed in config.armed:
-            if armed.venue != venue:
+            if armed.venue != venue or armed.pair in ungranted:
                 continue
             if guard.blocked and armed.mode == "live":
                 continue  # read-only: its record is saved back as it was loaded

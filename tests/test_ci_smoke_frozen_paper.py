@@ -493,3 +493,103 @@ def test_pyproject_version_is_096():
     match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
     assert match is not None
     assert match.group(1) == "0.9.7"
+
+
+def _grant_home(home: Path, user: Path, installed: Path, *, live=True):
+    """Seed only a scratch home using the in-process fake venue from the downgrade tests."""
+    import time
+
+    import pytest
+
+    from krellbot.application import live_gate
+    from tests import test_downgrade_never_strands_a_live_position as fixture
+    from tests.test_upgrade_keeps_home_and_armed_runs import _schedule
+
+    home.mkdir(parents=True, exist_ok=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("KRELLBOT_HOME", str(home))
+        patch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+        fixture._build(patch, version=None, paper_only=False)
+        now = int(time.time())
+        expiries = {fixture.PAIR: now + 3600, "XRPUSD": now + 7200}
+        for pair, expiry in expiries.items():
+            result = live_gate.grant_authorization(
+                home, venue=fixture.VENUE, pair=pair, expires_at=expiry, confirmation="LIVE", now=now
+            )
+            assert result.ok, result
+        payload = json.loads(live_gate.auth_path(home).read_bytes())
+        assert payload["schema_version"] == "2" and "expires_at" not in payload
+        assert {row["pair"]: row["expires_at"] for row in payload["grants"]} == expiries
+        if live:
+            fixture.save_config(home, fixture.Config(armed=[fixture._armed(home, mode="live")]))
+            fixture._seed_owned(home)
+            venue = fixture._Venue(base=fixture.OWNED, resting_stop=fixture.ENTRY_STOP)
+            venue.mode = "live"
+            assert fixture._tick(home, venue, fixture.HOLD) == 0
+            assert venue.placed() == []
+            assert fixture._marker(home)["venues"] == {fixture.VENUE: ["arm", "position", "stop"]}
+            _schedule(home, user, installed)
+    return fixture._write_pack(home, pack_id="next-market", pair="XRPUSD")
+
+
+def test_only_loopback_is_accepted_in_downgrade_trace():
+    import pytest
+
+    smoke = _load_helper()
+    smoke._check_connections('123 connect(5, {sa_family=AF_INET, sin_addr=inet_addr("127.0.0.1")}, 16) = 0')
+    for trace in [
+        '123 connect(5, {sa_family=AF_INET, sin_addr=inet_addr("192.0.2.4")}, 16) = -1 ENETUNREACH',
+        '123 sendto(3, "", 0, 0, {sa_family=AF_INET6, inet_pton(AF_INET6, "2001:db8::1", ...)}, 28)',
+        "123 sendmsg(3, {msg_name={sa_family=AF_INET, ...}})",
+        "",
+    ]:
+        with pytest.raises(smoke.SmokeFailure):
+            smoke._check_connections(trace)
+
+
+def test_live_downgrade_fixture_has_two_grants_and_protected_state(tmp_path):
+    import sys
+
+    from krellbot import release_policy
+
+    user = tmp_path / "user"
+    home = user / "data"
+    assert release_policy.paper_only_release_active()
+    _grant_home(home, user, user / "installed", live=sys.platform == "linux")
+    assert release_policy.paper_only_release_active()
+    if sys.platform == "linux":
+        for unit in ("krellbot-tick.service", "krellbot-tick.timer"):
+            assert (user / ".config" / "systemd" / "user" / unit).is_file()
+
+
+def test_internal_grant_candidate_requires_the_exact_pre_grants_build(tmp_path):
+    import hashlib
+    import zipfile
+
+    import pytest
+
+    smoke = _load_helper()
+    archive = tmp_path / "previous.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("krellbot", "isolated test launcher")
+    sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+    manifest = {
+        "filename": archive.name,
+        "source_commit": smoke._PRE_GRANTS_SOURCE,
+        "sha256": sha,
+        "size": archive.stat().st_size,
+        "os": "linux",
+        "arch": "x86_64",
+    }
+    path = Path(str(archive) + ".json")
+    for change in ({"source_commit": "0" * 40}, {"sha256": "1" * 64}, {"size": 0}, {"arch": "arm64"}):
+        path.write_text(json.dumps({**manifest, **change}), encoding="utf-8")
+        with pytest.raises(smoke.SmokeFailure):
+            smoke._candidate_pin(archive, sha)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    smoke._candidate_pin(archive, sha)
+    archive.write_bytes(archive.read_bytes() + b"tamper")
+    with pytest.raises(smoke.SmokeFailure, match="SHA-256 mismatch"):
+        smoke._extract_previous(archive, tmp_path, candidate=sha)
+    assert not (tmp_path / "previous").exists()
+    assert sha not in smoke._ROLLBACK_BASELINES

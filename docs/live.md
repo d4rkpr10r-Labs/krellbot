@@ -13,6 +13,19 @@ not save proof that the pack is paid. The message does not imply a buy
 was attempted or that the hold still applies. Exits and protective stops
 remain available. An order refusal can appear alongside the hold.
 
+## Independent market grants
+
+Each grant names an exact venue and pair. The workstation stores a separate
+Unix expiry for each market in version 2 of `live-authorization.json`. Reading
+the file never extends a grant. The first successful change preserves the
+market names and original expiry of readable version 1 grants. If a saved
+grant cannot be read, check the exact market and grant it again. Expiry and
+revocation do not cancel a venue order or remove another market's protection.
+
+The Operations DELETE request must include both `venue` and `pair` in its JSON
+body. Missing identifiers leave the file untouched. A busy writer can refuse
+a change. Read the saved grants again before proceeding.
+
 ## Which builds allow live
 
 * **Builds before `1.0.0-rc.1`**, including every `0.10.x` public beta, are
