@@ -18,7 +18,9 @@ they are the home's own, and an older build's restore, which copies the
 archive's files as they are, can leave them in the new home. They are
 dropped from a staged copy (``live_gate.drop_saved_freeze_history``), so the
 home's own record is never written, and the manifest describes the bytes
-archived.
+archived. Restore holds also travel without the source account's agreements
+or journal extent. Even a build that copies files unchanged must leave the
+destination on hold until its own account has been compared.
 
 The archive is deterministic: same home + same ``now`` → byte-identical
 archive. Members are written with ``mtime=0``, ``uid=gid=0``,
@@ -298,6 +300,11 @@ def create(home: Path, out: Path, *, now: int) -> dict:
             data = _archived_freeze_record(data)
         if _detect_secret(data):
             raise BackupError("secret_detected", rel)
+        # Check the original bytes for secrets before removing account evidence.
+        if _is_restore_hold(Path(rel)):
+            data = _without_saved_agreement(data)
+            if _detect_secret(data):
+                raise BackupError("secret_detected", rel)
         sha = _bytes_sha256(data)
         manifest_files.append({"path": rel, "sha256": sha, "size": len(data)})
         captures.append((rel, data))
@@ -411,22 +418,30 @@ def _install_restored_file(source: Path, target: Path) -> None:
         os.chmod(target, 0o600)
 
 
-def _discard_saved_agreement(path: Path) -> None:
-    """The source account's comparison cannot authorize the destination.
+def _is_restore_hold(relative: Path) -> bool:
+    name = relative.name.casefold()
+    return (
+        relative.parent.as_posix().casefold() == "run" and name.startswith("restore-hold-") and name.endswith(".json")
+    )
 
-    Work only on verified staging files. A damaged hold stays unreadable.
-    A completed restore will record the destination's own journal extent.
-    """
+
+def _without_saved_agreement(raw: bytes) -> bytes:
+    """Keep the hold, never the source account's comparison. Damaged holds stay unreadable."""
     from krellbot.application.live_gate import _parse_restore_hold
 
-    raw = path.read_bytes()
     hold = _parse_restore_hold(raw)
     if hold is None or (not hold.agreed and hold.journal is None):
-        return
+        return raw
     record = json.loads(raw.decode("utf-8"))
     record.update(agreed=[], journal=None)
-    data = json.dumps(record, sort_keys=True).encode("utf-8")
-    if path.write_bytes(data) != len(data):
+    return json.dumps(record, sort_keys=True).encode("utf-8")
+
+
+def _discard_saved_agreement(path: Path) -> None:
+    """Sanitize a verified staging file from an older backup before installing it."""
+    raw = path.read_bytes()
+    data = _without_saved_agreement(raw)
+    if data != raw and path.write_bytes(data) != len(data):
         raise OSError("incomplete staged restore hold")
 
 
@@ -595,8 +610,7 @@ def restore(archive: Path, home: Path) -> dict:
             if folder.name.casefold() != "run" or not folder.is_dir():
                 continue
             for path in folder.iterdir():
-                name = path.name.casefold()
-                if name.startswith("restore-hold-") and name.endswith(".json") and path.is_file():
+                if _is_restore_hold(path.relative_to(staged)) and path.is_file():
                     _discard_saved_agreement(path)
 
         if home.exists() and not list(home.iterdir()) and (staged.exists()):
@@ -644,7 +658,8 @@ def verify_home(home: Path, manifest: dict) -> list[str]:
     it does not surface extra files (e.g. the operator authorization
     record) since those are explicitly excluded. A home whose freeze record
     keeps kill switch history differs there from its own backup, which
-    leaves the history out.
+    leaves the history out. The same applies to restore holds with saved
+    account agreements or journal extents.
     """
     diffs: list[str] = []
     manifest_files = manifest.get("files")
