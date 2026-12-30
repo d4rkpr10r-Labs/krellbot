@@ -59,6 +59,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from krellbot import journal
 from krellbot import license as kb_license
 from krellbot import paths as kb_paths
 from krellbot.application import packs as app_packs
@@ -811,9 +812,9 @@ def browse_catalogue(
     the store's envelope was refused, and ``CatalogueUnavailable("unreachable")``
     for anything else.
 
-    Nothing is written on that path, neither the cache nor the kept envelope,
-    and a refused answer is never returned. An error raised before the store
-    is asked is not the store's and propagates.
+    Neither catalogue file is changed on that path. Only the refusal and
+    fallback outcome go to the journal. A refused answer is never returned.
+    An error raised before the store is asked propagates.
     """
     home = Path(home)
     seen = _StoreAnswer()
@@ -826,6 +827,22 @@ def browse_catalogue(
         # OSError comes from the cache write, once the envelope has verified.
         refused = seen.envelope is not None and not isinstance(exc, OSError)
         kept = _kept_catalogue(home)
+        if refused:
+            # No store-controlled text or exception details belong in the journal.
+            try:
+                journal.append(
+                    {
+                        "ts": int(time.time()) if now is None else now,
+                        "kind": "catalogue",
+                        "venue": "-",
+                        "pack": "-",
+                        "bar_ts": 0,
+                        "detail": {"code": "catalogue_update_rejected", "kept_copy": kept is not None},
+                    },
+                    home=home,
+                )
+            except OSError:
+                _LOG.warning("Could not record catalogue rejection")
         if kept is None:
             raise CatalogueUnavailable("rejected" if refused else "unreachable") from None
         return replace(kept, update_rejected=refused)

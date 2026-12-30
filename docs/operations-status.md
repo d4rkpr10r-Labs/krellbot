@@ -94,3 +94,11 @@ Closing still requires manual checks until every position has been reduced.
 Completed accounts appear in a count. A clock warning or unavailable account
 needs verification. Healthy accounts remain visible when another ledger cannot
 be read. Opening a tool changes the view without submitting data or orders.
+
+## Rejected catalogue updates
+
+When Packs rejects a store update during verification, the Operations journal
+records whether the last verified list was available. It leaves the saved
+catalogue unchanged and keeps the rejected reply out of the journal. A store
+outage alone does not produce a rejection entry. If the journal cannot be
+written, Packs still shows the rejection.
