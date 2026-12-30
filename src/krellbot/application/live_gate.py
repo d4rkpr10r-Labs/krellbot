@@ -1054,11 +1054,10 @@ def _journal_extent(home: Path) -> tuple[JournalFile, ...] | None:
 
 
 def _quarantined_restore_venues(config: Config) -> set[str]:
-    """Venues a rejected numeric record or unreadable config could hide."""
+    """Venues any unread run or unreadable config could hide."""
     if config.unread_file:
         return set(QUALIFIED_LIVE_VENUES)
-    if not config.unread_numbers:
-        return set()
+    # A malformed timestamp can reject a run without setting unread_numbers.
     venues: set[str] = set()
     for entry in config.unread:
         if isinstance(entry, dict) and entry.get("mode") == "paper":
