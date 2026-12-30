@@ -241,8 +241,18 @@ def test_duplicate_field_does_not_erase_an_unrelated_grant(home):
 def test_restore_cannot_race_a_grant_writer_and_resurrect_archived_permission(home, monkeypatch):
     write_grant(home, **market(A), expires_at=NOW + 10)
     monkeypatch.setattr(live_marker, "LOCK_TIMEOUT_S", 0.05)
-    with live_marker.locked(home), ThreadPoolExecutor(1) as pool:
-        with pytest.raises(OSError):
-            pool.submit(gate._drop_saved_grant, home).result(timeout=5)
+    with live_marker.locked(home), ThreadPoolExecutor(1) as pool, pytest.raises(OSError):
+        pool.submit(gate._drop_saved_grant, home).result(timeout=5)
     gate._drop_saved_grant(home)
     assert not gate.read_authorization(home, now=NOW)
+
+
+def test_bodyless_delete_refuses_even_with_only_one_grant(home):
+    grant(home, A, NOW + 20)
+    before = gate.auth_path(home).read_bytes()
+    app = api._build_app(home)
+    status, _, body, _ = api._delete(app, URL, api._bootstrap(app))
+    assert status == 200
+    result = json.loads(body)
+    assert not result["ok"] and result["message"]
+    assert gate.auth_path(home).read_bytes() == before
