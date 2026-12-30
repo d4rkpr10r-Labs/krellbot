@@ -28,7 +28,7 @@ An `ArmedPack` record has:
         stored value that is not an integer loads as 0, which still holds
         entries.)
     daily_loss_limit_pct: Decimal | None (optional daily loss limit, a
-        percent of starting_cash; off when None, and then not written, so an
+        percent of the daily loss basis; off when None, and then not written, so an
         arm without it keeps its config bytes. A stored value that is not a
         number loads as NaN, which the tick treats as unusable.)
     arm_id: str | None (the arm's number in this home, so the same pack armed
@@ -169,6 +169,19 @@ def home_file_lock(home: Path, filename: str, *, timeout: float = 5.0) -> Iterat
             os.close(fd)
 
 
+def live_quote_basis(raw: object) -> Decimal | None:
+    """Reject unrepresentable balances before fixed-point display or loss arithmetic."""
+    try:
+        value = _finite_number(raw)
+    except (ArithmeticError, ValueError, TypeError):
+        return None
+    # Daily loss arithmetic uses 28 significant digits. Never expand an
+    # arbitrary exponent from an account reply or a damaged config.
+    if value > 0 and -28 <= value.adjusted() < 28 and len(value.as_tuple().digits) <= 28:
+        return value
+    return None
+
+
 @dataclass
 class ArmedPack:
     """One armed pack record."""
@@ -194,6 +207,15 @@ class ArmedPack:
     hold_generation: int = 0
     # The record as stored, and as this build serialized it when it loaded it.
     stored: StoredRecord | None = field(default=None, compare=False, repr=False)
+    # A decimal string or "unavailable" on new live arms. Absence preserves
+    # legacy reservations and paper config bytes. Never a sizing input.
+    live_loss_basis: str | None = None
+
+    @property
+    def daily_loss_basis(self) -> Decimal | None:
+        if self.mode != "live" or self.live_loss_basis is None:
+            return self.starting_cash
+        return live_quote_basis(self.live_loss_basis)
 
 
 @dataclass(frozen=True)
@@ -405,6 +427,13 @@ def _read_record(entry: dict) -> ArmedPack:
         hold_generation=0 if corrupt else generation,
         closed_by_operator_at=_stored_closed_at(entry),
         daily_loss_limit_pct=_stored_loss_limit(entry),
+        live_loss_basis=(
+            entry["live_loss_basis"]
+            if isinstance(entry.get("live_loss_basis"), str)
+            else "unavailable"
+            if "live_loss_basis" in entry
+            else None
+        ),
         arm_id=_stored_arm_id(entry),
     )
 
@@ -998,6 +1027,8 @@ def _serialize_fields(a: ArmedPack) -> dict:
     # Absent when unset, so an arm that was never closed keeps its exact bytes.
     if a.closed_by_operator_at is None:
         del out["closed_by_operator_at"]
+    if a.live_loss_basis is None:
+        del out["live_loss_basis"]
     # Off is absent, so an arm that never had a limit keeps its exact bytes.
     if a.daily_loss_limit_pct is None:
         del out["daily_loss_limit_pct"]
@@ -1069,7 +1100,7 @@ def set_daily_loss_limit_locked(home: Path, *, venue: str, pair: str, pct: Decim
     armed = find_armed(config, venue, pair)
     if armed is None:
         return "not_armed"
-    cash = armed.starting_cash
+    cash = armed.daily_loss_basis
     if pct is not None and (cash is None or not cash.is_finite() or cash <= 0):
         return "starting_cash_unknown"
     current = armed.daily_loss_limit_pct

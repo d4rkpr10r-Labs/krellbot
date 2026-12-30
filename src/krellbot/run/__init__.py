@@ -444,6 +444,7 @@ def arm_pack(
     key_check: Callable[[str], Any] | None = None,
     home: Path | None = None,
     skip_confirm: bool = False,
+    read_loss_basis: Callable[[str, str], Decimal | None] | None = None,
     freeze_generation: int | None = None,
 ) -> int:
     """Arm a pack on a venue. Returns 0 on success, 1 on refusal, 2 on bad input.
@@ -560,6 +561,7 @@ def arm_pack(
                 flush=True,
             )
             return 1
+        basis = read_loss_basis(venue, pair) if read_loss_basis is not None else None
         if not config.live_first_armed:
             config.live_first_armed = True
 
@@ -596,6 +598,13 @@ def arm_pack(
         home=home,
     )
     if mode == "live":
+        # The balance request can outlast the grant or an operator stop.
+        if read_loss_basis is not None:
+            gate_result = live_gate.check_live_send(home, venue=venue, pair=pair)
+            if not gate_result.ok:
+                print(f"live refused: {gate_result.code}", flush=True)
+                return 1
+        armed.live_loss_basis = str(basis) if basis is not None else "unavailable"
         # The marker names the build that may manage this arm before the arm
         # exists, and its lock is held until the arm is saved, so a disarm
         # listing this venue again sees either both or neither.
@@ -4955,7 +4964,7 @@ def _daily_loss_refusal(
             home,
             identity,
             ownership=ownership,
-            starting_cash=armed.starting_cash,
+            starting_cash=armed.daily_loss_basis,
             fills=fills,
             candles=candles,
             cached=kb_daily_loss.cached_cash_flows(previous),
@@ -4968,9 +4977,13 @@ def _daily_loss_refusal(
         measured = kb_daily_loss.Measure(None, "equity_unreadable")
     state = kb_daily_loss.observe(previous, measured, now=now)
     updates[key] = state
+    # An arm without a verified initial quote balance cannot safely open
+    # exposure. This gate is never used for reductions or stop management.
+    if armed.mode == "live" and armed.live_loss_basis is not None and armed.daily_loss_basis is None:
+        return kb_daily_loss.CODE_LOSS_LIMIT_UNAVAILABLE
     if states is None:
         return kb_daily_loss.CODE_LOSS_LIMIT_UNAVAILABLE if armed.daily_loss_limit_pct is not None else None
-    code, _reason = kb_daily_loss.assess(armed.daily_loss_limit_pct, armed.starting_cash, state, now=now)
+    code, _reason = kb_daily_loss.assess(armed.daily_loss_limit_pct, armed.daily_loss_basis, state, now=now)
     return code
 
 

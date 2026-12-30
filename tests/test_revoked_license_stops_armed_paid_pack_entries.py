@@ -453,7 +453,10 @@ def _live_ready(home: Path, monkeypatch: pytest.MonkeyPatch, keyring, *pairs: st
 
 def _live_arm_api(home: Path, **address: str) -> None:
     app, headers = _api(home)
-    app.state.krellbot.keys_transport = _trade_only_transport()
+    transport = _trade_only_transport()
+    # GetApiKeyInfo has its own reply. BalanceEx consumes the first queued response.
+    transport._responses.insert(0, {"error": [], "result": {"ZUSD": {"balance": "1000", "hold_trade": "0"}}})
+    app.state.krellbot.keys_transport = transport
     app.state.krellbot.keys_allow_fake_backend = True
     command = {
         "schema_version": "1",
@@ -485,7 +488,13 @@ def _live_copy_by_name(home: Path) -> None:
 def _live_engine_catalogue_file(home: Path) -> None:
     # The engine call live.arm makes, given the installed file.
     rc = run.arm_pack(
-        _catalogue_file(home), venue=VENUE, mode="live", home=home, skip_confirm=True, key_check=_trade_only
+        _catalogue_file(home),
+        venue=VENUE,
+        mode="live",
+        home=home,
+        skip_confirm=True,
+        read_loss_basis=lambda _venue, _pair: Decimal(1000),
+        key_check=_trade_only,
     )
     assert rc == 0
 

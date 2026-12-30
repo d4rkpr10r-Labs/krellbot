@@ -2606,15 +2606,25 @@ def create_app(
             if key_refusal is not None:
                 return key_refusal
 
-            from krellbot.run import arm_pack
+            from krellbot.run import arm_pack, daily_loss
 
-            rc = arm_pack(
+            basis = None
+
+            def read_loss_basis(confirmed_venue: str, confirmed_pair: str) -> Decimal | None:
+                nonlocal basis
+                if (confirmed_venue, confirmed_pair) == (venue, pair):
+                    basis = daily_loss.live_basis(_live_transport(s, venue=venue), venue, pair)
+                return basis
+
+            rc = await asyncio.to_thread(
+                arm_pack,
                 trusted_pack,
                 venue=venue,
                 mode="live",
                 home=s.home,
                 skip_confirm=True,
                 key_check=_live_arm_key_check(s),
+                read_loss_basis=read_loss_basis,
             )
             if rc == 0:
                 _emit_funnel(s, "arm", sku=trusted_pack.stem)
@@ -2630,7 +2640,11 @@ def create_app(
                         "code": "armed",
                         "ok": True,
                         "effect": "changed",
-                        "message": f"armed on {venue} {pair}",
+                        "message": (
+                            f"armed on {venue} {pair}"
+                            if basis is not None
+                            else f"armed on {venue} {pair}. New entries are held because the free quote balance could not be verified. Check the balance and re-arm."
+                        ),
                         "venue": venue,
                         "pair": pair,
                     },

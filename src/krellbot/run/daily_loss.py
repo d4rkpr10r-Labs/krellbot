@@ -1,7 +1,8 @@
 """Daily-loss entry gate: per-arm equity and each UTC day's opening value.
 
 An arm may carry ``daily_loss_limit_pct`` (``config.ArmedPack``): a percent of
-its starting cash. Off by default. Every tick that acts on a bar measures the
+its starting cash on paper or the free quote balance captured at live arm.
+Legacy reserved live arms retain their original basis. Off by default. Every tick that acts on a bar measures the
 arm's equity just before its entry decision, with or without a limit, and
 persists it with the UTC day's opening value in
 ``<home>/run/daily-loss-<venue>.json`` (written under the venue's tick lock).
@@ -30,6 +31,11 @@ quantity spans every record journaled under its coid: an entry
 ``run._account_intent`` sees ``partial``, then ``filled``, is two records,
 and fills that cover each on its own need not cover both. So the records
 are priced together, only from fills that cover all of them at once.
+Live exit deltas use the same whole-order rule. A new delta invalidates the
+cached value for the smaller set of records. Live stop rows keep their exact
+fill IDs, and a fill named by a stop cannot also price an exit.
+Repricing an old live sale cannot reconstruct today's prior opening and
+low. If those marks exist, limited entries stay held until the next UTC day.
 Paper fills always name their orders. Live adapters name a fill's order
 from the venue's own record of it: Kraken follows a trade's ``ordertxid`` to
 the order's ``cl_ord_id``, Coinbase a fill's ``order_id`` to the order's
@@ -70,7 +76,7 @@ import hashlib
 import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from decimal import Context, Decimal, InvalidOperation, localcontext
+from decimal import Context, Decimal, Inexact, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +103,7 @@ class Measure:
     priced: dict[str, str] = field(default_factory=dict)
     # Digests of every attributed record measured; None when measuring stopped early.
     keys: frozenset[str] | None = None
+    legacy_sale: bool = False
 
 
 def state_path(home: Path, venue: str) -> Path:
@@ -136,11 +143,33 @@ def write_states(home: Path, venue: str, arms: dict[str, dict]) -> None:
     kb_paths.atomic_write(state_path(home, venue), data.encode("utf-8"))
 
 
-def cached_cash_flows(state: dict | None) -> dict[str, str]:
-    flows = state.get("cash_flows") if isinstance(state, dict) else None
-    if not isinstance(flows, dict):
-        return {}
-    return {key: value for key, value in flows.items() if isinstance(key, str) and isinstance(value, str)}
+class _CashFlows(dict[str, str]):
+    """Amounts keyed by journal digest, with separate evidence for live exit orders."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.exit_sources: dict[str, list[str]] = {}
+
+
+def cached_cash_flows(state: dict | None) -> _CashFlows:
+    cached = _CashFlows()
+    if not isinstance(state, dict) or not isinstance(state.get("cash_flows"), dict):
+        return cached
+    cached.update({k: v for k, v in state["cash_flows"].items() if isinstance(k, str) and isinstance(v, str)})
+    saved = state.get("exit_sources")
+    if isinstance(saved, dict):
+        for key, sources in saved.items():
+            if (
+                key in cached
+                and isinstance(sources, list)
+                and sources
+                and all(
+                    isinstance(token, str) and len(token) == 64 and all(c in "0123456789abcdef" for c in token)
+                    for token in sources
+                )
+            ):
+                cached.exit_sources[key] = sources
+    return cached
 
 
 def measure(
@@ -183,12 +212,41 @@ def measure(
                 exits = _exit_coids(home, identity)
             return exits.get(bar_ts, set()) if isinstance(bar_ts, int) else set()
 
+        records = attributed_records(home, identity)
+        priced = _CashFlows()
+        exit_prices: dict[int, Decimal | None] = {}
+        invalid_keys: set[str] = set()
+        ambiguous_stops: set[int] = set()
+        disputed: set[str] = set()
+        # Detect legacy amounts before grouping split exits or pruning unpriced
+        # records. Neither fresh fills nor a new cache can repair past daily marks.
+        legacy_sale = any(
+            key.removeprefix("whole-sells:") in cached for key, _ in records if key.startswith("whole-sells:")
+        )
+        if identity.mode == "live":
+            disputed = _disputed_sell_ids(identity.pair, fills)
+            stop_ids, ambiguous_stops = _live_stop_sources(records, disputed)
+            available = [fill for fill in fills if getattr(fill, "id", None) not in stop_ids]
+            exit_prices, invalid_keys, priced.exit_sources = _live_exit_cash(
+                identity, records, available, fee, hold_coid, exit_coids, cached, stop_ids | disputed
+            )
+            invalid_keys.update(key for key, record in records if id(record) in ambiguous_stops)
+            cached = {key: value for key, value in cached.items() if key not in invalid_keys}
+
         def record_cash(record: dict, buy: Decimal | None = None) -> tuple[Decimal | None, str | None]:
+            if id(record) in ambiguous_stops:
+                return None, "fill_price_unknown"
             return _record_cash(
-                identity, record, fills=fills, fee=fee, hold_coid=hold_coid, exit_coids=exit_coids, buy=buy
+                identity,
+                record,
+                fills=fills,
+                fee=fee,
+                hold_coid=hold_coid,
+                exit_coids=exit_coids,
+                buy=buy,
+                live_exit=exit_prices.get(id(record)),
             )
 
-        records = attributed_records(home, identity)
         # Why a quantity had no price; kept as a set so the reason does not
         # depend on record order.
         unpriced: set[str] = set()
@@ -211,7 +269,6 @@ def measure(
             for position, index in enumerate(members):
                 grouped[index] = None if values is None else values[position]
         cash = Decimal(0)
-        priced: dict[str, str] = {}
         for index, (key, record) in enumerate(records):
             value = _decimal(cached.get(key))
             if index in grouped:
@@ -231,16 +288,19 @@ def measure(
             cash += value
         qty = ownership.attributable_qty
         if stop_fill_qty > 0:
-            pending = _cash(identity.pair, "sell", stop_fill_qty, fills, set(), set(stop_fill_ids), hold_coid, fee)
+            pending_ids = set(stop_fill_ids)
+            pending = None
+            if not pending_ids.intersection(disputed):
+                pending = _cash(identity.pair, "sell", stop_fill_qty, fills, set(), pending_ids, hold_coid, fee)
             if pending is None:
                 unpriced.add("fill_price_unknown")
             else:
                 cash += pending
                 qty = max(qty - stop_fill_qty, Decimal(0))
-        keys = frozenset(key for key, _record in records)
+        keys = frozenset(key for key, _record in records if key not in invalid_keys)
         if unpriced:
-            return Measure(None, min(unpriced), priced, keys)
-        return Measure(starting_cash + cash + qty * last_close, None, priced, keys)
+            return Measure(None, min(unpriced), priced, keys, legacy_sale)
+        return Measure(starting_cash + cash + qty * last_close, None, priced, keys, legacy_sale)
 
 
 def attributed_records(home: Path, identity: OwnershipIdentity) -> list[tuple[str, dict]]:
@@ -264,6 +324,8 @@ def attributed_records(home: Path, identity: OwnershipIdentity) -> list[tuple[st
             continue
         canonical = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+        if identity.mode == "live" and any(_qty(detail, name) != 0 for name in ("exit_qty", "stop_qty")):
+            digest = "whole-sells:" + digest
         occurrence = seen.get(digest, 0)
         seen[digest] = occurrence + 1
         out.append((digest if occurrence == 0 else f"{digest}:{occurrence}", record))
@@ -275,12 +337,19 @@ def observe(previous: dict | None, measured: Measure, *, now: float) -> dict:
     previous = previous if isinstance(previous, dict) else {}
     today = utc_day(now)
     flows = cached_cash_flows(previous)
+    sources = flows.exit_sources.copy()
+    if isinstance(measured.priced, _CashFlows):
+        sources.update(measured.priced.exit_sources)
     if measured.keys is not None:
         flows = {key: value for key, value in flows.items() if key in measured.keys}
     flows.update(measured.priced)
     same_day = previous.get("day") == today
     day_open = _decimal(previous.get("day_open")) if same_day else None
     day_low = _decimal(previous.get("day_low")) if same_day else None
+    unreliable_day = same_day and (
+        previous.get("legacy_sale_basis") is True
+        or (measured.legacy_sale and (day_open is not None or day_low is not None))
+    )
     equity = measured.equity
     if equity is not None:
         if day_open is None:
@@ -294,6 +363,11 @@ def observe(previous: dict | None, measured: Measure, *, now: float) -> dict:
         "equity": None if equity is None else str(equity),
         "equity_ts": int(now),
     }
+    retained = {key: ids for key, ids in sources.items() if key in flows}
+    if retained:
+        state["exit_sources"] = retained
+    if unreliable_day:
+        state["legacy_sale_basis"] = True
     if equity is None:
         state["unavailable"] = measured.reason or "unknown"
     return state
@@ -326,6 +400,10 @@ def assess(
     if _decimal(state.get("equity")) is None:
         reason = state.get("unavailable")
         return CODE_LOSS_LIMIT_UNAVAILABLE, reason if isinstance(reason, str) else "unknown"
+    # Keep an already tripped limit above. Otherwise do not grant fresh
+    # headroom by resetting the opening value partway through the UTC day.
+    if state.get("legacy_sale_basis") is True:
+        return CODE_LOSS_LIMIT_UNAVAILABLE, "legacy_sale_basis"
     return None, None
 
 
@@ -339,8 +417,10 @@ def project(home: Path, armed: Any, *, now: float) -> dict:
     identity = OwnershipIdentity(pack_id=armed.pack_id, venue=armed.venue, pair=armed.pair, mode=armed.mode)
     states = read_states(home, armed.venue)
     state = (states or {}).get(arm_key(identity)) or {}
-    limit, cash = armed.daily_loss_limit_pct, armed.starting_cash
-    if limit is not None and states is None:
+    limit, cash = armed.daily_loss_limit_pct, armed.daily_loss_basis
+    if armed.mode == "live" and armed.live_loss_basis is not None and cash is None:
+        code, reason = CODE_LOSS_LIMIT_UNAVAILABLE, "starting_cash_unknown"
+    elif limit is not None and states is None:
         code, reason = CODE_LOSS_LIMIT_UNAVAILABLE, "state_unreadable"
     else:
         code, reason = assess(limit, cash, state, now=now)
@@ -385,6 +465,7 @@ def _record_cash(
     hold_coid: Callable[[str], str],
     exit_coids: Callable[[object], set[str]],
     buy: Decimal | None = None,
+    live_exit: Decimal | None = None,
 ) -> tuple[Decimal | None, str | None]:
     """The net cash of one attributed record, or ``(None, reason)`` when a quantity in it has no price.
 
@@ -408,7 +489,14 @@ def _record_cash(
         if side == "buy" and buy is not None:
             total += buy
             continue
-        if resolved is not None:
+        if name == "exit_qty" and identity.mode == "live":
+            if live_exit is None:
+                return None, "fill_price_unknown"
+            total += live_exit
+            continue
+        if name == "stop_qty" and identity.mode == "live":
+            coids, fill_ids = set(), ids
+        elif resolved is not None:
             # A reconciled record: the intent's own coid names its fills (an
             # exit hold's coid names the sell it holds), plus any stop fill ids.
             coids, fill_ids = {resolved}, ids
@@ -419,11 +507,166 @@ def _record_cash(
             coids, fill_ids = exit_coids(bar_ts), set()
         else:
             coids, fill_ids = set(), ids
-        value = _cash(identity.pair, side, qty, fills, coids, fill_ids, hold_coid, fee, whole=side == "buy")
+        value = _cash(
+            identity.pair,
+            side,
+            qty,
+            fills,
+            coids,
+            fill_ids,
+            hold_coid,
+            fee,
+            whole=side == "buy" or identity.mode == "live",
+        )
         if value is None:
             return None, "entry_fill_unlinked" if side == "buy" else "fill_price_unknown"
         total += value
     return total, None
+
+
+def _disputed_sell_ids(pair: str, fills: list) -> set[str]:
+    """Repeated reports may overlap, but their economic terms must agree before pricing or cache reuse."""
+    seen: dict[str, tuple[Decimal | None, ...]] = {}
+    disputed: set[str] = set()
+    for fill in fills:
+        if getattr(fill, "pair", None) != pair or getattr(fill, "side", None) != "sell":
+            continue
+        fill_id = getattr(fill, "id", None)
+        if not fill_id:
+            continue
+        fields = ("qty", "price", "managed_qty", "cash_delta") if hasattr(fill, "cash_delta") else ("qty", "price")
+        terms = tuple(_decimal(getattr(fill, field, None)) for field in fields)
+        if seen.setdefault(fill_id, terms) != terms:
+            disputed.add(fill_id)
+    return disputed
+
+
+def _live_stop_sources(records: list[tuple[str, dict]], disputed: set[str]) -> tuple[set[str], set[int]]:
+    """Disallow missing or reused stop fill IDs and reserve named fills for the stop rows."""
+    owners: dict[str, int] = {}
+    ambiguous: set[int] = set()
+    for _, record in records:
+        detail = record["detail"]
+        if _qty(detail, "stop_qty") == 0:
+            continue
+        ids = _fill_ids(detail)
+        if not ids or ids.intersection(disputed):
+            ambiguous.add(id(record))
+        for fill_id in ids:
+            owner = owners.setdefault(fill_id, id(record))
+            if owner != id(record):
+                ambiguous.update((owner, id(record)))
+    return set(owners), ambiguous
+
+
+def _live_exit_cash(
+    identity: OwnershipIdentity,
+    records: list[tuple[str, dict]],
+    fills: list,
+    fee: Decimal,
+    hold_coid: Callable[[str], str],
+    exit_coids: Callable[[object], set[str]],
+    cached: dict[str, str],
+    stop_ids: set[str],
+) -> tuple[dict[int, Decimal | None], set[str], dict[str, list[str]]]:
+    """Price one complete live exit order, regardless of how many deltas were journaled."""
+    groups: dict[str, list[int]] = {}
+    invalid: set[str] = set()
+    prices: dict[int, Decimal | None] = {}
+    for index, (key, record) in enumerate(records):
+        detail = record["detail"]
+        if _qty(detail, "exit_qty") == 0:
+            continue
+        declared = _text(detail.get("resolved_coid"))
+        candidates = {declared} if declared else exit_coids(record.get("bar_ts"))
+        if len(candidates) == 1:
+            groups.setdefault(next(iter(candidates)), []).append(index)
+        else:
+            invalid.add(key)
+
+    # Bind cached proceeds to the venue fills that funded them. A later
+    # lookback can show the same fill under another order without showing
+    # the first order at all. Never accept a pre-provenance exit cache.
+    claims = _exit_fill_claims(identity.pair, fills, groups.keys(), hold_coid)
+    saved = cached.exit_sources if isinstance(cached, _CashFlows) else {}
+    evidence: dict[str, list[str]] = {}
+    reusable: set[str] = set()
+    owners: dict[str, set[str]] = {}
+
+    reserved = {hashlib.sha256(fill_id.encode("utf-8")).hexdigest() for fill_id in stop_ids}
+    for coid, indexes in groups.items():
+        # A larger journaled order must be covered again in full. Old cache
+        # entries for a smaller cohort cannot keep counting after another delta.
+        if len(indexes) > 1:
+            cohort = hashlib.sha256("|".join(records[i][0] for i in indexes).encode("ascii")).hexdigest()[:32]
+            for index in indexes:
+                key, record = records[index]
+                records[index] = (f"{key}:{cohort}", record)
+        # Restore only a complete cohort. Its first record carries the
+        # source list once, even for an order split across many ticks.
+        base = records[indexes[0]][0]
+        sources = claims.get(coid, set())
+        if base in saved and all(_decimal(cached.get(records[i][0])) is not None for i in indexes):
+            sources = set(saved[base])
+            reusable.add(coid)
+        if not sources:
+            invalid.update(records[i][0] for i in indexes)
+        else:
+            evidence[base] = sorted(sources)
+        for source in sources | claims.get(coid, set()):
+            owners.setdefault(source, set()).add(coid)
+
+    ambiguous = {order for source, names in owners.items() if len(names) > 1 or source in reserved for order in names}
+    for coid, indexes in groups.items():
+        members = [records[i] for i in indexes]
+        if coid in ambiguous or any(key in invalid for key, _ in members):
+            invalid.update(key for key, _ in members)
+            continue
+        if coid in reusable:
+            continue
+        # Replace the cohort in one calculation whenever any member is missing.
+        invalid.update(key for key, _ in members)
+        quantities = [_qty(record["detail"], "exit_qty") for _, record in members]
+        if any(qty is None or qty <= 0 for qty in quantities):
+            continue
+        sizes = [qty for qty in quantities if qty is not None]
+        quantity = sum(sizes, Decimal(0))
+        value = _cash(identity.pair, "sell", quantity, fills, {coid}, set(), hold_coid, fee, whole=True)
+        if value is None:
+            continue
+        remaining = value
+        for qty, (_, record) in zip(sizes[:-1], members[:-1], strict=True):
+            share = value * qty / quantity
+            prices[id(record)] = share
+            remaining -= share
+        prices[id(members[-1][1])] = remaining
+    return prices, invalid, evidence
+
+
+def _exit_fill_claims(
+    pair: str, fills: list, orders: Iterable[str], hold_coid: Callable[[str], str]
+) -> dict[str, set[str]]:
+    """Collect stable source fingerprints even when only one order exists so far."""
+    known = set(orders)
+    claims: dict[str, set[str]] = {}
+    for fill in fills:
+        if getattr(fill, "pair", None) != pair or getattr(fill, "side", None) != "sell":
+            continue
+        qty, price = _decimal(getattr(fill, "qty", None)), _decimal(getattr(fill, "price", None))
+        if qty is None or qty <= 0 or price is None or price <= 0:
+            continue
+        coid = getattr(fill, "coid", None)
+        fill_id = getattr(fill, "id", "") or ""
+        names = {coid, getattr(fill, "order_coid", None)}
+        if fill_id:
+            names.add(hold_coid(fill_id))
+        matching = known.intersection(names)
+        if matching:
+            key = fill_id or (coid, getattr(fill, "ts_ms", None), qty, price)
+            source = hashlib.sha256(str(key).encode("utf-8")).hexdigest()
+            for order in matching:
+                claims.setdefault(order, set()).add(source)
+    return claims
 
 
 def _buy_groups(records: list[tuple[str, dict]]) -> dict[str, list[int]]:
@@ -636,6 +879,71 @@ def _decimal(raw: object) -> Decimal | None:
 
 def _usable_pct(pct: Decimal | None) -> bool:
     return isinstance(pct, Decimal) and pct.is_finite() and Decimal(0) < pct <= Decimal(100)
+
+
+def live_basis(transport: Any, venue: str, pair: str) -> Decimal | None:
+    """Read available quote only, after permission and exact-market checks."""
+    from http.client import HTTPException
+
+    from krellbot.application.live_preflight import PreflightTransportError, VenueBackedPreflightTransport
+    from krellbot.config import live_quote_basis
+    from krellbot.run import _base_quote
+    from krellbot.venues.kraken import balance_assets
+
+    if getattr(transport, "account", None) != venue or venue not in ("kraken", "coinbase"):
+        return None
+    split = _base_quote(pair)
+    quote = split[1]
+    if not quote:
+        return None
+    try:
+        if not isinstance(transport, VenueBackedPreflightTransport):
+            funds = transport.balances()
+            if venue == "kraken":
+                _, quote = balance_assets(pair, split, funds)
+            free = _decimal(funds.get(quote))
+        elif venue == "kraken":
+            # Balance includes funds held for orders. BalanceEx identifies
+            # those holds. Do not include borrowing capacity in the basis.
+            reply = transport._venue._send_once("BalanceEx", {})
+            if reply.get("error") != []:
+                return None
+            rows = reply["result"]
+            _, quote = balance_assets(pair, split, rows)
+            row = rows[quote]
+            total, held = _decimal(row["balance"]), _decimal(row["hold_trade"])
+            if total is None or held is None or held < 0 or _decimal(row.get("credit_used", "0")) != 0:
+                return None
+            with localcontext(_CONTEXT) as ctx:
+                ctx.traps[Inexact] = True
+                free = total - held
+        else:
+            reply = transport._venue._get("/api/v3/brokerage/accounts")
+            if reply.get("has_next", False) is not False or reply.get("cursor") or reply.get("error"):
+                return None
+            # Reject duplicate matches instead of selecting an arbitrary wallet.
+            [row] = [r for r in reply["accounts"] if r["currency"] == quote]
+            available = row["available_balance"]
+            if (
+                available.get("currency", quote) != quote
+                or row.get("active", True) is not True
+                or row.get("ready", True) is not True
+            ):
+                return None
+            free = _decimal(available["value"])
+        return live_quote_basis(free)
+    except (
+        PreflightTransportError,
+        HTTPException,
+        OSError,
+        RuntimeError,
+        ArithmeticError,
+        KeyError,
+        ValueError,
+        TypeError,
+        AttributeError,
+    ):
+        return None
 
 
 def _usable_cash(cash: Decimal | None) -> bool:
