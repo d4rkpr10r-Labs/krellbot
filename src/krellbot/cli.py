@@ -1223,7 +1223,6 @@ def feed_failure_code(exc: BaseException) -> str:
     return "venue_error"
 
 
-LIVE_TICK_REFUSED = "live is off; set KRELLBOT_ENABLE_LIVE=1 to tick a live pack"
 PAPER_ONLY_TICK_REFUSED = "This is a paper-only release. The live tick was refused."
 
 
@@ -1588,7 +1587,7 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
         if gate_result.code == kb_live_gate.CODE_PAPER_ONLY_RELEASE:
             return PAPER_ONLY_TICK_REFUSED
         if gate_result.code == kb_live_gate.CODE_LIVE_DISABLED:
-            return LIVE_TICK_REFUSED
+            return f"live refused: {gate_result.message}"
         return f"live refused: {gate_result.code}"
     try:
         api_key, api_secret = kb_secrets.get(armed.venue)
@@ -1627,7 +1626,7 @@ def _build_live_venue_for_offline(home, armed_list, *, transport):
         if gate_result.code == kb_live_gate.CODE_PAPER_ONLY_RELEASE:
             return PAPER_ONLY_TICK_REFUSED
         if gate_result.code == kb_live_gate.CODE_LIVE_DISABLED:
-            return LIVE_TICK_REFUSED
+            return f"live refused: {gate_result.message}"
         return f"live refused: {gate_result.code}"
     try:
         api_key, api_secret = kb_secrets.get(armed.venue)

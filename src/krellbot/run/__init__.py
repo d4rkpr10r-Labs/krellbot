@@ -503,12 +503,11 @@ def arm_pack(
         if not gate_result.ok:
             if gate_result.code in (
                 live_gate.CODE_PAPER_ONLY_RELEASE,
+                live_gate.CODE_LIVE_DISABLED,
                 live_gate.CODE_LIVE_READ_ONLY,
                 live_gate.CODE_RESTORE_UNCONFIRMED,
             ):
                 print(f"live refused: {gate_result.message}", flush=True)
-            elif gate_result.code == live_gate.CODE_LIVE_DISABLED:
-                print("live is off; set KRELLBOT_ENABLE_LIVE=1 to arm a live pack", flush=True)
             else:
                 print(f"live refused: {gate_result.code}", flush=True)
             return 1
