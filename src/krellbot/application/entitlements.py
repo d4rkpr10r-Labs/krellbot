@@ -24,8 +24,8 @@ These readers go through this module, each for the record it needs:
   file is broken (``license_cache_fault``). The diagnostic Operations
   section collects alerts without that source, so it reads neither record.
 
-The one reader outside it is the CLI diagnostics line,
-``doctor._license_status``, which still calls ``license.read_cache``.
+The CLI diagnostics line reads only the cache and uses the same status
+labels as Settings. It never lists installed packs or SKU entitlements.
 
 This module only reads. It writes nothing, refreshes nothing and opens no
 socket. ``license.py`` keeps the signature check and the cache writer;
@@ -572,6 +572,21 @@ def _shown_date(value: object) -> int | None:
     return value if _FIRST_SHOWN_DATE <= value <= _LAST_SHOWN_DATE else None
 
 
+def _reported_status(cache: dict | None) -> str:
+    """Only recognized labels from a cache the entry gate can read are displayable."""
+    if cache is None:
+        return "missing"
+    if not kb_license.well_formed(cache):
+        return "other"
+    status = cache.get("status")
+    return status if isinstance(status, str) and status in LICENSE_STATUSES else "other"
+
+
+def license_status(home: Path) -> str:
+    """Read the diagnostic label without inspecting packs or SKU entitlements."""
+    return _reported_status(kb_license.read_cache(home))
+
+
 def snapshot(home: Path, *, now: float) -> EntitlementSnapshot:
     """Read both records once: the license cache and the SKU entitlements.
 
@@ -587,13 +602,8 @@ def snapshot(home: Path, *, now: float) -> EntitlementSnapshot:
     cache = kb_license.read_cache(home)
     period_end: int | None = None
     grace_until: int | None = None
-    if cache is None:
-        status = "missing"
-    elif not kb_license.well_formed(cache):
-        status = "other"
-    else:
-        raw_status = cache.get("status")
-        status = raw_status if isinstance(raw_status, str) and raw_status in LICENSE_STATUSES else "other"
+    status = _reported_status(cache)
+    if kb_license.well_formed(cache):
         period_end, grace_until = _shown_date(cache.get("period_end")), _shown_date(cache["grace_until"])
     gated = license_gated_packs(home)
     license_state = LicenseState(
@@ -619,6 +629,7 @@ __all__ = [
     "has_sku_entitlement",
     "license_cache_fault",
     "license_gated_packs",
+    "license_status",
     "read_sku_entitlements",
     "sku_entitlements_path",
     "snapshot",
