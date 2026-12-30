@@ -55,10 +55,10 @@ from pathlib import Path
 from typing import Any
 
 from krellbot import config as kb_config
-from krellbot import license as kb_license
 from krellbot import paths as kb_paths
 from krellbot import sanitize as kb_sanitize
 from krellbot import secrets as kb_secrets
+from krellbot.application import entitlements
 from krellbot.storage import backup as kb_backup
 from krellbot.storage import import_legacy
 
@@ -236,13 +236,7 @@ def _clock_check(now: int, time_source: Callable[[], int] | None) -> tuple[int |
 
 
 def _license_status(home: Path) -> str:
-    cache = kb_license.read_cache(home)
-    if cache is None:
-        return "missing"
-    status = cache.get("status")
-    if isinstance(status, str) and status:
-        return status
-    return "missing"
+    return entitlements.license_status(home)
 
 
 def _armed_check(armed: list) -> list[dict[str, Any]]:
