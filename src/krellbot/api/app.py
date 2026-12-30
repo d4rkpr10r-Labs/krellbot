@@ -1349,7 +1349,10 @@ def _fleet_tick_index(home: Path) -> dict[tuple[str, str, str], dict]:
         if not isinstance(pair, str) or not pair:
             continue
         ts = record.get("ts")
-        ts_ms = int(ts) * 1000 if isinstance(ts, (int, float)) else 0
+        # Keep the historical count but never let a broken clock outrank
+        # a real tick. The arm window uses Unix seconds, not milliseconds.
+        valid_ts = isinstance(ts, (int, float)) and not isinstance(ts, bool) and 0 < ts < 1_000_000_000_000
+        ts_ms = int(ts) * 1000 if valid_ts else 0
         key = (venue, pack_id, pair)
         entry = ticks.setdefault(
             key,
@@ -1359,7 +1362,12 @@ def _fleet_tick_index(home: Path) -> dict[tuple[str, str, str], dict]:
                 "_refusals": [],
             },
         )
-        entry["last_tick_ts_ms"] = max(entry["last_tick_ts_ms"], ts_ms)
+        if ts_ms >= entry["last_tick_ts_ms"]:
+            # In the same second, the later journal line wins. This is
+            # evidence of a hold, not an attempted order or a current verdict.
+            entry["last_tick_ts_ms"] = ts_ms
+            held = detail.get("mode") == "live" and detail.get("entries_blocked") is True
+            entry["license_hold"] = record if held else None
         entry["ticks_total"] += 1
         refusal = _tick_refusal_code(record)
         if refusal is not None:
@@ -1367,7 +1375,7 @@ def _fleet_tick_index(home: Path) -> dict[tuple[str, str, str], dict]:
     return ticks
 
 
-def _fleet_last_tick_result(*, ticks_total: int, last_refusal_code: str | None) -> str:
+def _fleet_last_tick_result(*, ticks_total: int, last_refusal_code: str | None, license_held: bool) -> str:
     """Closed last-tick result sentence for one armed fleet row."""
 
     parts = [
@@ -1375,7 +1383,9 @@ def _fleet_last_tick_result(*, ticks_total: int, last_refusal_code: str | None) 
     ]
     if last_refusal_code is not None:
         parts.append(f"last refusal {last_refusal_code}")
-    else:
+    if license_held:
+        parts.append("the last licence check held new live buys")
+    elif last_refusal_code is None:
         parts.append("no refusal")
     return ", ".join(parts)
 
@@ -1418,6 +1428,7 @@ def _fleet_row_for_record(record: kb_config.ArmedPack, tick_index: dict, *, home
             last_refusal_code = max(tick["_refusals"], key=lambda item: item[0])[1]
         last_tick_result = _fleet_last_tick_result(
             ticks_total=int(tick["ticks_total"]),
+            license_held=record.mode == "live" and bool(alerts_app.current_arm_ticks([tick["license_hold"]], record)),
             last_refusal_code=last_refusal_code,
         )
     return {

@@ -4,6 +4,15 @@ This page is for engine contributors. It describes the live path, its gates
 and its invariants. To trade live yourself, read
 [Live trading](live-trading.md) instead.
 
+## Reading a hold in the fleet
+
+“The last licence check held new live buys” describes the latest recorded
+tick for that market and pack. Check the licence and the installed pack
+before relying on new entries. A hold can also mean the workstation could
+not save proof that the pack is paid. The message does not imply a buy
+was attempted or that the hold still applies. Exits and protective stops
+remain available. An order refusal can appear alongside the hold.
+
 ## Which builds allow live
 
 * **Builds before `1.0.0-rc.1`**, including every `0.10.x` public beta, are
