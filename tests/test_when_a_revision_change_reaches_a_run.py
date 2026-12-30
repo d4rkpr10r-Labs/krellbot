@@ -126,7 +126,18 @@ def _arm(home: Path, revision_id: str, *, mode: str) -> bool:
     if mode == "paper":
         result = PaperService(home=home).arm(path, venue=VENUE, mode="paper", paper_balance=Decimal(1000))
         return result.ok
-    return run.arm_pack(path, venue=VENUE, mode="live", key_check=_trade_only, home=home, skip_confirm=True) == 0
+    return (
+        run.arm_pack(
+            path,
+            venue=VENUE,
+            mode="live",
+            key_check=_trade_only,
+            home=home,
+            skip_confirm=True,
+            read_loss_basis=lambda _venue, _pair: Decimal(1000),
+        )
+        == 0
+    )
 
 
 def _disarm(home: Path, *, mode: str) -> None:

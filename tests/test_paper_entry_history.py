@@ -489,7 +489,13 @@ def test_paper_order_history_never_holds_a_live_entry(home, live_capable_release
     running = t._save(home, t._pack())
     assert (
         t.run.arm_pack(
-            t._path(home, running), venue=t.VENUE, mode="live", key_check=t._trade_only, home=home, skip_confirm=True
+            t._path(home, running),
+            venue=t.VENUE,
+            mode="live",
+            key_check=t._trade_only,
+            home=home,
+            skip_confirm=True,
+            read_loss_basis=lambda _venue, _pair: Decimal(1000),
         )
         == 0
     )
