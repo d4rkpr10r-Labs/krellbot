@@ -155,6 +155,12 @@ build the live venue. A later operator kill does not lift the fence, and
 neither does clearing the entries pause. Only releasing the kill switch
 does.
 
+A restored run with an unreadable timestamp can still belong to a live
+venue. Restore holds that venue for comparison even if the run only
+becomes readable after repair. If the venue is unknown, the hold covers
+each supported live venue. A record explicitly marked paper does not
+create a live hold.
+
 After that release, a kill switch whose reason starts with `home restored`
 brings the fence back. Any other kill switch stops new entries only, as in
 a home never restored, unless an arm whose entries the restore still
