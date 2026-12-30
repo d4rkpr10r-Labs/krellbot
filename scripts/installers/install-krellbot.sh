@@ -92,7 +92,11 @@ esac
 # returns 1 when $1 is not a version in that form.
 kb_version_split() {
     local v re rel tag num n i
-    v=$(printf '%s' "$1" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+    # Normalized versions need no subprocesses, including under Git Bash.
+    v=$1
+    if [[ $v == *[[:space:][:upper:]]* ]]; then
+        v=$(printf '%s' "$1" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+    fi
     v=${v#v}
     re='^([0-9]+(\.[0-9]+)*)([-_.]?(alpha|a|beta|b|preview|pre|rc|c)[-_.]?([0-9]*))?$'
     [[ $v =~ $re ]] || return 1
