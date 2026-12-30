@@ -309,11 +309,13 @@ def fetch_catalogue(
 
 def _ui_status(verified: dict, *, now: int) -> str:
     status = verified.get("status")
+    # refresh writes a whole-number deadline but returns the original signed
+    # fields. Apply the entry gate to the same value the tick will read.
     try:
-        grace_until = int(verified.get("grace_until", 0))
-    except (TypeError, ValueError):
+        grace_until = int(verified["grace_until"])
+    except (KeyError, TypeError, ValueError, OverflowError):
         return "dead"
-    if int(now) > grace_until:
+    if not kb_license.entries_allowed({"status": status, "grace_until": grace_until}, now=now):
         return "dead"
     if status == "active":
         return "paid"
