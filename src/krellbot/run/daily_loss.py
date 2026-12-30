@@ -1,7 +1,8 @@
 """Daily-loss entry gate: per-arm equity and each UTC day's opening value.
 
 An arm may carry ``daily_loss_limit_pct`` (``config.ArmedPack``): a percent of
-its starting cash. Off by default. Every tick that acts on a bar measures the
+its starting cash on paper or the free quote balance captured at live arm.
+Legacy reserved live arms retain their original basis. Off by default. Every tick that acts on a bar measures the
 arm's equity just before its entry decision, with or without a limit, and
 persists it with the UTC day's opening value in
 ``<home>/run/daily-loss-<venue>.json`` (written under the venue's tick lock).
@@ -75,7 +76,7 @@ import hashlib
 import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from decimal import Context, Decimal, InvalidOperation, localcontext
+from decimal import Context, Decimal, Inexact, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Any
 
@@ -416,8 +417,10 @@ def project(home: Path, armed: Any, *, now: float) -> dict:
     identity = OwnershipIdentity(pack_id=armed.pack_id, venue=armed.venue, pair=armed.pair, mode=armed.mode)
     states = read_states(home, armed.venue)
     state = (states or {}).get(arm_key(identity)) or {}
-    limit, cash = armed.daily_loss_limit_pct, armed.starting_cash
-    if limit is not None and states is None:
+    limit, cash = armed.daily_loss_limit_pct, armed.daily_loss_basis
+    if armed.mode == "live" and armed.live_loss_basis is not None and cash is None:
+        code, reason = CODE_LOSS_LIMIT_UNAVAILABLE, "starting_cash_unknown"
+    elif limit is not None and states is None:
         code, reason = CODE_LOSS_LIMIT_UNAVAILABLE, "state_unreadable"
     else:
         code, reason = assess(limit, cash, state, now=now)
@@ -876,6 +879,71 @@ def _decimal(raw: object) -> Decimal | None:
 
 def _usable_pct(pct: Decimal | None) -> bool:
     return isinstance(pct, Decimal) and pct.is_finite() and Decimal(0) < pct <= Decimal(100)
+
+
+def live_basis(transport: Any, venue: str, pair: str) -> Decimal | None:
+    """Read available quote only, after permission and exact-market checks."""
+    from http.client import HTTPException
+
+    from krellbot.application.live_preflight import PreflightTransportError, VenueBackedPreflightTransport
+    from krellbot.config import live_quote_basis
+    from krellbot.run import _base_quote
+    from krellbot.venues.kraken import balance_assets
+
+    if getattr(transport, "account", None) != venue or venue not in ("kraken", "coinbase"):
+        return None
+    split = _base_quote(pair)
+    quote = split[1]
+    if not quote:
+        return None
+    try:
+        if not isinstance(transport, VenueBackedPreflightTransport):
+            funds = transport.balances()
+            if venue == "kraken":
+                _, quote = balance_assets(pair, split, funds)
+            free = _decimal(funds.get(quote))
+        elif venue == "kraken":
+            # Balance includes funds held for orders. BalanceEx identifies
+            # those holds. Do not include borrowing capacity in the basis.
+            reply = transport._venue._send_once("BalanceEx", {})
+            if reply.get("error") != []:
+                return None
+            rows = reply["result"]
+            _, quote = balance_assets(pair, split, rows)
+            row = rows[quote]
+            total, held = _decimal(row["balance"]), _decimal(row["hold_trade"])
+            if total is None or held is None or held < 0 or _decimal(row.get("credit_used", "0")) != 0:
+                return None
+            with localcontext(_CONTEXT) as ctx:
+                ctx.traps[Inexact] = True
+                free = total - held
+        else:
+            reply = transport._venue._get("/api/v3/brokerage/accounts")
+            if reply.get("has_next", False) is not False or reply.get("cursor") or reply.get("error"):
+                return None
+            # Reject duplicate matches instead of selecting an arbitrary wallet.
+            [row] = [r for r in reply["accounts"] if r["currency"] == quote]
+            available = row["available_balance"]
+            if (
+                available.get("currency", quote) != quote
+                or row.get("active", True) is not True
+                or row.get("ready", True) is not True
+            ):
+                return None
+            free = _decimal(available["value"])
+        return live_quote_basis(free)
+    except (
+        PreflightTransportError,
+        HTTPException,
+        OSError,
+        RuntimeError,
+        ArithmeticError,
+        KeyError,
+        ValueError,
+        TypeError,
+        AttributeError,
+    ):
+        return None
 
 
 def _usable_cash(cash: Decimal | None) -> bool:
