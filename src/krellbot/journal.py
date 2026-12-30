@@ -111,6 +111,13 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
             return detail.strip()
         return kind or "—"
 
+    if kind == "catalogue" and detail.get("code") == "catalogue_update_rejected":
+        if detail.get("kept_copy") is True:
+            return "Catalogue update rejected. Showing the last verified list."
+        if detail.get("kept_copy") is False:
+            return "Catalogue update rejected. No verified list is available."
+        return "Catalogue update rejected."
+
     if kind == "agent_action":
         # "<actor> <tool>: <outcome> (<code>)"; the code is omitted when it
         # only repeats the outcome (a plain ``ok``).
@@ -269,14 +276,19 @@ def _models(path: Path) -> dict:
     return models
 
 
-def append(record: dict) -> Path:
+def append(record: dict, *, home: Path | None = None) -> Path:
     """Append one record to this-month's journal file. Returns the file path."""
     for key in _REQUIRED_KEYS:
         if key not in record:
             raise ValueError(f"journal record missing '{key}'")
 
     utc_ts = datetime.datetime.fromtimestamp(int(record["ts"]), tz=datetime.timezone.utc)
-    journal_dir = paths.ensure_layout() / "journal"
+    if home is None:
+        journal_dir = paths.ensure_layout() / "journal"
+    else:
+        # An embedded workstation can use a different home from the process.
+        journal_dir = home / "journal"
+        journal_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     file_path = journal_dir / f"{utc_ts:%Y-%m}.jsonl"
 
     safe = sanitize.redact(record)
