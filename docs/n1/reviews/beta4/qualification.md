@@ -1,17 +1,29 @@
-# Paper beta.4 qualification record · 29 December 2026
+# Paper beta.4 qualification record · 30 December 2026
 
-**Hold publication.** The latest verified two-host comparison as of 22:34 UTC is [main 9685d1597a27fe2d921b69d1a25b68cd89d205b9](https://github.com/d4rkpr10r-Labs/krellbot/commit/9685d1597a27fe2d921b69d1a25b68cd89d205b9), tree `aa2c4c13ee36c2c97a0ada0229c0051f16b9ce17`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
+**Hold publication.** The latest verified two-host comparison as of 09:54 UTC is [main dd491e09ae4c1bbdf47ef804903e09e4de93ee97](https://github.com/d4rkpr10r-Labs/krellbot/commit/dd491e09ae4c1bbdf47ef804903e09e4de93ee97), tree `387115a64b84f4497d789a518259dbc70eec1978`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
 
 ## Select the bytes
 
-[Unsigned merge group 52622410224](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52622410224) matches the squash SHA. Save these original **outer** artifacts before 5 January 2027 at 21:58 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
+[Unsigned merge group 52716791113](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52716791113) matches the squash SHA. Save these original **outer** artifacts before 6 January 2027 at 09:02 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
 
 | Target | Artifact | Outer bytes | Outer SHA-256 |
 | --- | --- | ---: | --- |
-| Windows | [18187722865](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52622410224/artifacts/18187722865) | 34372936 | `8eafdc2f6669f5afa60173ba17556eee7a20fa9964989b0d5c0ab8116582e71e` |
-| Mac | [18187736394](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52622410224/artifacts/18187736394) | 37742439 | `9e762105b14508b293cdf32d4a5a28304ce6bb4da5282c587f5541c37c07c3a4` |
+| Windows | [18226985847](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52716791113/artifacts/18226985847) | 34388123 | `7ab85d20eb54cb2499aa6316a36bcde901409d6e2c89124ab963546e2525b845` |
+| Mac | [18226013850](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52716791113/artifacts/18226013850) | 37757774 | `6a0465ab20de98301e1564121f10363390b41fdfb6c3a4be57e00172e060a02e` |
 
 Both hosted native jobs passed the paper-only hard refusal. Both omitted the previous archive. The Windows installed preview passed 26 checks, closed its listener and showed live disabled. It also recorded HTTP 502 for the catalogue. Verify the warning and continued local use. Store availability and public wording remain unverified. The Mac needs its own browser run. The two smoke logs and Windows preview artifact passed download SHA-256 and CRC checks. The two application archives exceed this workspace's transfer limit. Verify their inner bytes on the hosts.
+
+## Checks added after #1284
+
+The three queue runs passed all nine required checks each. The resulting tree matched the combined local trial of 713 tests. Use only offline fixtures.
+
+- [#1290](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52714897192) keeps the venue on hold when a restored live record has a damaged timestamp. Repair the timestamp and require comparison before resuming. A paper record must leave no live hold.
+- [#1289](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52716130034) records a rejected catalogue update in Operations. Check with and without a verified fallback. Require no rejected payload in the journal, unchanged catalogue files and no rejection record for a timeout alone.
+- [#1291](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52716790911) removes saved account agreements before installing the runs. Interrupt restore on a disposable copy before the freeze. Require no agreement from the source home. Test this in the isolated engine fixtures only.
+
+An older installer restoring a newly created backup still copies the source agreement. An offline simulation on this tree cancelled stops and sold five simulated units after the restore freeze was released. This remains a live safety issue. Do not use recovered agreements as qualification. The paper build still refuses live activation.
+
+Keep the [#1284 artifacts](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/52622410224) with their [original comparison record](https://github.com/d4rkpr10r-Labs/krellbot/blob/fe29f3ef0bf792e381faa91b6fb3ffbbe3422509/docs/n1/reviews/beta4/qualification.md) only.
 
 ## Replay a damaged purchase on a disposable paper home
 
@@ -47,7 +59,7 @@ Keep scheduling off. Start each trial from a stopped copy with a known paper pos
 
 ## Minimum change under evaluation
 
-Applying just the interrupted Start experiment to the selected source produces local tree `f3fa96af6043761a8e8449dfc6bddf5a0f7c795c`, frontend `fcde45b470d1176c40babd3ed6b4d5d277007324`. Only the market comparison and its expiry regression changed from the earlier frontend experiment. This replay passed type checking, 247 onboarding tests and the frontend build. The earlier #1278 replay used tree `f1998a2185de5c779861e31d92c2097454797dba`. The original patch `fa5469eba8afa85f6a819b5686c060cf489c5bcd`, tree `95d2797a6278f706f7e78712cfb0ef37dadb4e1c`, changes the wizard, local persistence and two new test files. The workstation checks the selected paper revision and rechecks an empty status against the fleet. It saves the pending selection before dispatch. This tree has no hosted build. The final candidate requires a protected squash, fresh checks and both archives from the same resulting source. Do not combine old archives with new UI assets.
+Applying just the interrupted Start experiment to #1291 produces local tree `98d60d8d2715f5b5aa57a408da689e8c5e42ef55`, frontend `4e18bec0d2420f8e683aae13c425a8c1bf264632`. This is a clean patch replay only. The previous #1284 comparison produced local tree `f3fa96af6043761a8e8449dfc6bddf5a0f7c795c`, frontend `fcde45b470d1176c40babd3ed6b4d5d277007324`. Only the market comparison and its expiry regression changed from the earlier frontend experiment. That earlier replay passed type checking, 247 onboarding tests and the frontend build. The earlier #1278 replay used tree `f1998a2185de5c779861e31d92c2097454797dba`. The original patch `fa5469eba8afa85f6a819b5686c060cf489c5bcd`, tree `95d2797a6278f706f7e78712cfb0ef37dadb4e1c`, changes the wizard, local persistence and two new test files. The workstation checks the selected paper revision and rechecks an empty status against the fleet. It saves the pending selection before dispatch. This tree has no hosted build. The final candidate requires a protected squash, fresh checks and both archives from the same resulting source. Do not combine old archives with new UI assets.
 
 On the earlier comparison, the existing reload test required a second arm command and its refusal. That unmodified base passed all three recovery cases. The experiment timed out waiting for that command. Four new guarded Chromium cases on Kraken and Coinbase found exactly one request and one matching deployment via Check status or Start after reload. The existing test is intact. Retain the server refusal assertions in a separate deliberate duplicate scenario when changing the reload expectation. Keep the legacy client fixture decision in [Waiting on Joe](../../STATUS.md).
 
@@ -84,4 +96,4 @@ The native archive verifier uses a copy and replacement on Mac. Its receipt does
 
 - Main still renders both Windows task declarations with UTF-8, the form previously rejected on Windows 11. Draft #857 at `73a1cf3972895840b0ced02932dd381e6ab1ea56` emits ASCII without a declared encoding. Offline comparison preserved hourly and 15-minute intervals. Its artifact 16597193247 returns 404. Joe needs a fresh matching package for the Windows fresh-home and archive-upgrade VM checks. Leave the draft held. Do not promise hourly checks or import the entire wizard scheduling change. A confirmed registration failure in the selected build needs a scoped fix and new bytes.
 - Joe controls the distribution choice under [signing policy](../../../signing.md). Record unsigned warnings honestly. If signing is requested, verify Authenticode and timestamps on Windows and Developer ID, notarization, staple and Gatekeeper on Mac. Recheck final hashes and installation on the distributed bytes. Approval to sign and approval to publish are separate. Keep paper-only enforcement and all release gates.
-- Keep #1252 K13, K14 downgrade evidence, site installer qualification and paid 1.0 work separate unless they change paper safety or behavior. A paper-only refusal cannot prove the K14 version fence. Re-select its pre-K14 archive against the actual parent. M48 implementation remains paused.
+- Keep #1252 K13, K14 downgrade evidence, site installer qualification and paid 1.0 work separate unless they change paper safety or behavior. A paper-only refusal cannot prove the K14 version fence. The internal K14 downgrade used the #1252 parent. Published archive evidence remains separate. M48 implementation remains paused.
