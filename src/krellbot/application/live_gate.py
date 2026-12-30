@@ -68,10 +68,11 @@ import os
 import re
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 from krellbot import release_policy
 from krellbot.application.distribution_venues import QUALIFIED_LIVE_VENUES
@@ -313,11 +314,32 @@ def _unique_fields(items: list[tuple[str, object]]) -> dict | None:
     return data
 
 
+_T = TypeVar("_T")
+
+
+def _grant_io(operation: Callable[[], _T]) -> _T:
+    """Windows can deny an open during replace, or a replace during an open.
+
+    The CRT can report just EACCES without a winerror. Bound the wait to
+    75 ms of backoff. Writers keep the marker lock and the same payload.
+    Never substitute a cached grant for an unreadable file.
+    """
+    for delay in (0.005, 0.010, 0.020, 0.040):
+        try:
+            return operation()
+        except PermissionError as exc:
+            code = getattr(exc, "winerror", None)
+            if code not in (5, 32, 33) and not (code is None and os.name == "nt"):
+                raise
+            time.sleep(delay)
+    return operation()
+
+
 def _saved_grants(home: Path) -> tuple[dict[tuple[str, str], int], bool]:
     """Read one complete generation. Retain expiry evidence for Guardrails."""
     path = auth_path(home)
     try:
-        raw = path.read_bytes()
+        raw = _grant_io(path.read_bytes)
     except FileNotFoundError:
         return {}, False
     try:
@@ -517,9 +539,9 @@ def _change_grant(home: Path, key: tuple[str, str], expiry: int | None) -> LiveG
                 for venue, reasons in marker.venues.items():
                     live_marker.raise_marker(home, venue, reasons)
             if saved:
-                atomic_write(path, raw, mode=0o600)
+                _grant_io(lambda: atomic_write(path, raw, mode=0o600))
             else:
-                path.unlink()
+                _grant_io(path.unlink)
     except live_marker.LiveMarkerRefused:
         return _refusal(CODE_LIVE_READ_ONLY, "The saved live state requires a compatible build.")
     except live_marker.LiveMarkerError:
