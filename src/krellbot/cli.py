@@ -1521,6 +1521,21 @@ def _build_offline_reader(offline: Path):
     return reader
 
 
+def _live_tick_start(home, armed_list):
+    """Pick a granted arm for adapter startup. run.tick still gates each arm."""
+    from krellbot.application import live_gate
+
+    for armed in armed_list:
+        result = live_gate.check_live_tick(
+            home, venue=armed.venue, pair=armed.pair, entries_paused=armed.entries_paused
+        )
+        # Only a missing market grant can be local to this arm. A restore
+        # fence or any other refusal must stop startup before key access.
+        if result.code != live_gate.CODE_LIVE_NOT_AUTHORIZED:
+            break
+    return armed, result
+
+
 def venue_for_tick(home, armed_list, *, transport, fetch):
     """Build the venue object and reader for one venue's armed packs.
 
@@ -1568,9 +1583,7 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
 
     # The kill switch alone does not refuse here: run.tick suppresses entries
     # and keeps exits and stops. The restore fence still refuses.
-    gate_result = kb_live_gate.check_live_tick(
-        home, venue=armed.venue, pair=armed.pair, entries_paused=armed.entries_paused
-    )
+    armed, gate_result = _live_tick_start(home, armed_list)
     if not gate_result.ok:
         if gate_result.code == kb_live_gate.CODE_PAPER_ONLY_RELEASE:
             return PAPER_ONLY_TICK_REFUSED
@@ -1598,22 +1611,18 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
     return (venue_obj, reader)
 
 
-def _build_live_venue_for_offline(armed, *, transport):
+def _build_live_venue_for_offline(home, armed_list, *, transport):
     """Same venue contract as `venue_for_tick` for live, but no fetch reader.
 
     Used when `--offline-candles` is set on a live arm. Does not call fetch;
     the caller wires the offline reader into `run.tick`.
     """
-    from krellbot import paths as kb_paths
     from krellbot.application import live_gate as kb_live_gate
     from krellbot.venues.base import WithdrawCapableError
     from krellbot.venues.coinbase import CoinbaseVenue
     from krellbot.venues.kraken import KrakenVenue
 
-    home = kb_paths.home()
-    gate_result = kb_live_gate.check_live_tick(
-        home, venue=armed.venue, pair=armed.pair, entries_paused=armed.entries_paused
-    )
+    armed, gate_result = _live_tick_start(home, armed_list)
     if not gate_result.ok:
         if gate_result.code == kb_live_gate.CODE_PAPER_ONLY_RELEASE:
             return PAPER_ONLY_TICK_REFUSED
@@ -1914,7 +1923,7 @@ def _tick_one_venue(
                 )
                 return _tick_and_summarize(home, venue, venue_obj, reader, armed.mode, tick_lock=tick_lock)
             reader = price_reader
-            venue_obj = _build_live_venue_for_offline(armed, transport=transport)
+            venue_obj = _build_live_venue_for_offline(home, armed_list, transport=transport)
             if isinstance(venue_obj, str):
                 print(venue_obj, flush=True)
                 return 1

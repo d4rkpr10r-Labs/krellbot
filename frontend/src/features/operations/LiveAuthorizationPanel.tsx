@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./LiveAuthorizationPanel.signal.css";
 import type {
-  LiveAuthorizationState,
+  LiveAuthorizationGrant,
   LiveAuthorizationView,
   OperationsClient,
 } from "./client";
@@ -84,14 +84,6 @@ function formatExpiry(expiresAt: number | null): string {
   } catch {
     return "—";
   }
-}
-
-function describeAuthorization(auth: LiveAuthorizationState): string {
-  if (!auth.active || auth.grants.length === 0) {
-    return EMPTY_TEXT;
-  }
-  const grant = auth.grants[0];
-  return `Authorized: ${grant.venue} ${grant.pair} until ${formatExpiry(auth.expires_at)}`;
 }
 
 /**
@@ -261,7 +253,7 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
     }
   }, [answeredNow, client, confirmation, hours, load, pair, paperOnly, requiredConfirm, venue]);
 
-  const handleRevoke = useCallback(async (): Promise<void> => {
+  const handleRevoke = useCallback(async (grant: LiveAuthorizationGrant): Promise<void> => {
     if (
       inFlight.current ||
       !answeredNow() ||
@@ -275,7 +267,7 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
     setPending(true);
     setFeedback(null);
     try {
-      const result = await client.revokeLiveAuthorization();
+      const result = await client.revokeLiveAuthorization(grant.venue, grant.pair);
       if (op !== operation.current) {
         return;
       }
@@ -362,9 +354,33 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
             />
           )}
 
-          <p className="kbot-ops__live-auth-status" data-testid="ops-live-auth-status">
-            {describeAuthorization(view.authorization)}
-          </p>
+          {view.authorization.unreadable && (
+            <p role="alert">A saved grant could not be read or has expired. Grant that market again.</p>
+          )}
+          <div className="kbot-ops__live-auth-status" data-testid="ops-live-auth-status">
+            {!view.authorization.active || view.authorization.grants.length === 0
+              ? EMPTY_TEXT
+              : view.authorization.grants.map((grant) => {
+                  const legacyExpiry = view.authorization.grants.length === 1 ? view.authorization.expires_at : null;
+                  const market = `${grant.venue} ${grant.pair}`;
+                  return (
+                    <div key={JSON.stringify([grant.venue, grant.pair])}>
+                      Authorized: {market} until {formatExpiry(grant.expires_at ?? legacyExpiry)}{" "}
+                      <button
+                        type="button"
+                        className="kbot-ops__live-auth-revoke"
+                        data-testid="ops-live-auth-revoke"
+                        aria-label={`${REVOKE_LABEL} for ${market}`}
+                        disabled={controlsDisabled}
+                        aria-busy={pending || undefined}
+                        onClick={() => void handleRevoke(grant)}
+                      >
+                        {REVOKE_LABEL}
+                      </button>
+                    </div>
+                  );
+                })}
+          </div>
 
           <div className="kbot-ops__live-auth-form" data-testid="ops-live-auth-form">
             <div className="kbot-ops__live-auth-row">
@@ -459,18 +475,11 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
               >
                 {GRANT_LABEL}
               </button>
-              <button
-                type="button"
-                className="kbot-ops__live-auth-revoke"
-                data-testid="ops-live-auth-revoke"
-                disabled={controlsDisabled || !view.authorization.active}
-                aria-busy={pending || undefined}
-                onClick={() => {
-                  void handleRevoke();
-                }}
-              >
-                {REVOKE_LABEL}
-              </button>
+              {(!view.authorization.active || view.authorization.grants.length === 0) && (
+                <button type="button" className="kbot-ops__live-auth-revoke" data-testid="ops-live-auth-revoke" disabled>
+                  {REVOKE_LABEL}
+                </button>
+              )}
             </div>
           </div>
 

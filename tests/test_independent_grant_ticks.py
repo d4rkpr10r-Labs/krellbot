@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from krellbot import config, journal, run
+from krellbot import cli, config, journal, run
 from krellbot.api import app as workstation
 from krellbot.application import live_gate
 from tests import test_live_authorization_api as api
@@ -122,3 +122,25 @@ def test_ungranted_market_does_not_make_a_mixed_venue_safe(home, monkeypatch):
     venue.mode = "paper"
     assert run.tick(home=home, venue=live.venue, venue_obj=venue, reader=lambda *_: pytest.fail("market read")) == 1
     assert venue.calls == []
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_scheduled_grant_does_not_depend_on_arm_order(home, monkeypatch, fresh_keyring, live_capable_release, offline):
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    monkeypatch.setattr(live_gate, "_resolve_now", lambda now: NOW if now is None else now)
+    live = fills._KrakenLive(home)
+    _overlap(live)
+    _grant(home, live.venue, live.pair, NOW + 3600)
+    scheduler._store_kraken_key(fresh_keyring)
+    monkeypatch.setattr("krellbot.venues.kraken.time.sleep", lambda _seconds: None)
+    transport = scheduler._kraken_account()
+    rc = cli.cmd_tick(
+        scheduler._cmd_tick_args(home, offline=offline, closes=scheduler.EXIT),
+        fetch=lambda *_: scheduler._bars(scheduler.EXIT),
+        transport=transport,
+    )
+    assert rc == 1
+    adds = [c.form for c in transport.calls if c.url.endswith("/AddOrder")]
+    assert [(f["type"], f["ordertype"], f["volume"], f["pair"]) for f in adds] == [
+        ("sell", "market", "5.00000", "SUIUSD")
+    ]

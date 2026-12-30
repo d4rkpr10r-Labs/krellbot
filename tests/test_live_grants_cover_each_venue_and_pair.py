@@ -173,7 +173,7 @@ def test_route_writers_preserve_the_third_grant_while_ticks_read(home, processes
         barrier.wait(timeout=45)
         for _ in range(100):
             assert gate.check_live_tick(home, **market(A), entries_paused=False, now=NOW).ok
-            rows = json.loads(gate.auth_path(home).read_bytes())["grants"]
+            rows = json.loads(gate._grant_io(gate.auth_path(home).read_bytes))["grants"]
             assert len(rows) == len({(row["venue"], row["pair"]) for row in rows})
             assert {**market(A), "expires_at": NOW + 100} in rows
         if processes:
