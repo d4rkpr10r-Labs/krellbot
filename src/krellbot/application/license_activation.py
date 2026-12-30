@@ -158,7 +158,7 @@ def paid_install_envelope_path(home: Path) -> Path:
 
 
 def paid_install_packs(document: object) -> list[dict]:
-    """Recognize only the pack-only payload. Never retain arbitrary response fields."""
+    """Accept only licensed packs with an optional explicit paid tier, without extra fields."""
     if not isinstance(document, dict) or set(document) != {"packs"}:
         return []
     entries = document["packs"]
@@ -166,9 +166,9 @@ def paid_install_packs(document: object) -> list[dict]:
         return []
     packs = []
     for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {"pack"}:
+        if not isinstance(entry, dict) or set(entry) - {"pack", "tier"} or entry.get("tier", "paid") != "paid":
             return []
-        pack = entry["pack"]
+        pack = entry.get("pack")
         if not isinstance(pack, dict):
             return []
         packs.append(pack)
