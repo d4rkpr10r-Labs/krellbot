@@ -224,3 +224,25 @@ def test_first_revoke_keeps_the_other_legacy_market_at_original_expiry(home):
     assert json.loads(path.read_bytes())["schema_version"] == "2"
     assert gate.read_authorization(home, now=NOW) == [B]
     assert not gate.read_authorization(home, now=NOW + 10)
+
+
+def test_duplicate_field_does_not_erase_an_unrelated_grant(home):
+    path = gate.auth_path(home)
+    path.write_bytes(
+        b'{"schema_version":"2","granted_by":"operator","grants":['
+        b'{"venue":"kraken","pair":"XXBTZUSD","expires_at":1800000010},'
+        b'{"venue":"coinbase","pair":"BTC-USD","expires_at":1800000100,"expires_at":1800000200}]}'
+    )
+    assert gate.read_authorization(home, now=NOW) == [A]
+    grant(home, B, NOW + 20)
+    assert gate.read_authorization(home, now=NOW) == [A, B]
+
+
+def test_restore_cannot_race_a_grant_writer_and_resurrect_archived_permission(home, monkeypatch):
+    write_grant(home, **market(A), expires_at=NOW + 10)
+    monkeypatch.setattr(live_marker, "LOCK_TIMEOUT_S", 0.05)
+    with live_marker.locked(home), ThreadPoolExecutor(1) as pool:
+        with pytest.raises(OSError):
+            pool.submit(gate._drop_saved_grant, home).result(timeout=5)
+    gate._drop_saved_grant(home)
+    assert not gate.read_authorization(home, now=NOW)

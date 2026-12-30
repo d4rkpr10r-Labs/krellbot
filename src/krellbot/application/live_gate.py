@@ -306,10 +306,10 @@ def _resolve_env(env: Mapping[str, str] | None, key: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _unique_fields(items: list[tuple[str, object]]) -> dict:
+def _unique_fields(items: list[tuple[str, object]]) -> dict | None:
     data = dict(items)
     if len(data) != len(items):
-        raise ValueError("ambiguous authorization")
+        return None  # Reject this object alone, not valid sibling markets.
     return data
 
 
@@ -941,10 +941,15 @@ def _restore_fence_details(raw: bytes | None) -> tuple[int | None, bool]:
 
 def _drop_saved_grant(home: Path) -> None:
     """Remove the live grant: the one in a restored home came from the saved home. ``OSError`` propagates."""
+    from krellbot.storage import live_marker
+
     try:
-        auth_path(home).unlink()
+        with live_marker.locked(home):
+            auth_path(home).unlink()
     except FileNotFoundError:
         pass
+    except live_marker.LiveMarkerError as exc:
+        raise OSError("Could not lock live authorization for restore") from exc
 
 
 def _config_arms(home: Path, *, must_exist: bool = False) -> list | None:
