@@ -48,6 +48,11 @@ stop for the net amount rounded down to the nearest lot. Any smaller
 remainder stays in the wallet as dust. Both sell in the quote coin. Restarts
 read the protected amount recorded with the fill. Daily loss uses the full
 cash paid and received for that lot, valuing no dust as managed exposure.
+
+While the stop rests, replaying the same paper entry returns the gross
+quantity bought when a single recorded buy matches the order ID, pair and
+protected lot. The stop and reconciliation still use the protected lot.
+A replay neither places a second order nor changes the wallet.
 HollaEx fills are excluded from the integer-bps telemetry because the
 hosted rate may be fractional. Public rules and fee units are preserved
 with the wallet entry.
