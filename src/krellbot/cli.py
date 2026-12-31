@@ -899,7 +899,7 @@ def _render_paper_arm_cli(result, pack_arg: str) -> int:
         if _is_community_path(Path(pack_arg).resolve()):
             print(COMMUNITY_BANNER, flush=True)
         return 0
-    if result.code == kb_paper.CODE_ALREADY_ARMED:
+    if result.code in (kb_paper.CODE_ALREADY_ARMED, kb_paper.CODE_OVER_RESERVED):
         print(result.message, flush=True)
         return 1
     if result.code in (

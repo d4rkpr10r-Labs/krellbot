@@ -27,6 +27,10 @@ krellbot community install <id>               # pull a pack from the community i
 krellbot telemetry enable                     # opt in to anonymous usage telemetry
 ```
 
+A paper arm exits with code 0 on success. It exits with code 1 if the
+market is already armed or the combined reservation would exceed paper
+account cash. Invalid input such as a malformed balance returns code 2.
+
 Running `krellbot` with an unrecognized command prints the full usage line.
 
 The telemetry shape and community library are documented in
