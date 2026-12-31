@@ -115,6 +115,20 @@ def would_over_reserve(
     # omitted by the decoder cannot be counted as free paper cash.
     try:
         config = kb_config.load_config(home)
+    except (OSError, ArithmeticError, ValueError, TypeError, RecursionError):
+        return True
+    return over_reserved_in(config, new_starting_cash=new_starting_cash, new_cap=new_cap)
+
+
+def over_reserved_in(
+    config: kb_config.Config,
+    *,
+    new_starting_cash: Decimal,
+    new_cap: Decimal,
+    replacing: kb_config.ArmedPack | None = None,
+) -> bool:
+    """Check one snapshot, omitting only the exact run being replaced by Apply."""
+    try:
         if config.loaded is None or not isinstance(config.loaded.raw.get("armed", []), list):
             return True
         if any(not isinstance(row, dict) or row.get("mode") != "live" for row in config.unread):
@@ -125,7 +139,7 @@ def would_over_reserve(
         pool = cash
         reserved = Decimal(0)
         for arm in config.armed:
-            if arm.mode != "paper":
+            if arm is replacing or arm.mode != "paper":
                 continue
             if not arm.cap.is_finite() or arm.cap < 0:
                 return True

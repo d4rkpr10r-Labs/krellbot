@@ -4341,21 +4341,6 @@ def _a_later_bar_is_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: s
     return False
 
 
-def _over_reserved_replacing(home: Path, armed: kb_config.ArmedPack, *, cap: Decimal) -> bool:
-    """``reservations.would_over_reserve`` for an arm that replaces ``armed`` at its paper balance with ``cap``.
-
-    The arm-time check's own terms and pool, with the replaced arm's own term
-    (``_capital_commitment``, written as ``reserved_cash`` writes it) taken out,
-    so the run's reservation is counted once: what a stop and a start of the
-    run would check at the start.
-    """
-    cash = Decimal(str(armed.starting_cash))
-    new_reservation = cash * Decimal(str(cap)) / Decimal(100)
-    pool = reservations.paper_account_cash(home, new_starting_cash=cash)
-    replaced = _capital_commitment(armed) or Decimal(0)
-    return reservations.reserved_cash(home) - replaced + new_reservation > pool
-
-
 def _now_seconds_default() -> float:
     return time.time()
 
@@ -5016,7 +5001,9 @@ class PaperService:
         cash = armed.starting_cash
         if cash is None or not cash.is_finite() or cash <= 0:
             return refuse(CODE_INVALID_BALANCE, "this run records no positive paper balance")
-        if terms.cap > 0 and _over_reserved_replacing(self._home, armed, cap=terms.cap):
+        if terms.cap > 0 and reservations.over_reserved_in(
+            config, new_starting_cash=cash, new_cap=terms.cap, replacing=armed
+        ):
             return refuse(CODE_OVER_RESERVED, "combined paper reservation would exceed account cash")
         short = kb_run.paper_cash_refusal(cash, terms.cap)
         if short is not None:
