@@ -238,6 +238,25 @@ class PaperWalletUnreadable(OSError):
     """The existing paper wallet is unavailable. It must not be reseeded."""
 
 
+def _check_saved_stops(orders: object) -> None:
+    """Reject unusable stop terms before a cursor migration or a simulated sale."""
+    if not isinstance(orders, list):
+        raise PaperWalletUnreadable
+    for order in orders:
+        if not isinstance(order, dict):
+            raise PaperWalletUnreadable
+        pair = order.get("pair")
+        if not isinstance(pair, str) or not pair.strip() or order.get("side") not in ("sell", "buy"):
+            raise PaperWalletUnreadable
+        for key in ("qty", "stop_price"):
+            try:
+                value = Decimal(str(order.get(key)))
+            except (ArithmeticError, ValueError, RecursionError) as exc:
+                raise PaperWalletUnreadable from exc
+            if not value.is_finite() or value <= 0:
+                raise PaperWalletUnreadable
+
+
 class PaperVenue:
     """A local-only venue that records fills in a JSON state file."""
 
@@ -974,6 +993,9 @@ class PaperVenue:
         """Quantity and client order id of the resting stop on ``pair``."""
         for o in self._state["open_orders"]:
             if o.get("pair") == pair and o.get("stop_price") is not None:
+                # Foreign buys remain visible for mismatch reporting, never as sales.
+                if o.get("side") != "sell":
+                    raise PaperWalletUnreadable
                 coid = o.get("coid")
                 return Decimal(str(o.get("qty", "0"))), (str(coid) if coid else None)
         return Decimal(0), None
@@ -1026,7 +1048,7 @@ class PaperVenue:
             raise PaperWalletUnreadable
         raw["balances"] = balances
         raw.setdefault("venue", self.venue)
-        raw.setdefault("open_orders", [])
+        _check_saved_stops(raw.setdefault("open_orders", []))
         raw.setdefault("recent_fills", [])
         raw.setdefault("seeded", True)
         return raw

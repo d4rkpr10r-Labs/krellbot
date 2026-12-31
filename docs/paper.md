@@ -24,9 +24,11 @@ own pool.
 
 ## Recover an unreadable paper wallet
 
-If a venue's wallet contains broken JSON or an unreadable balance, its check
-reports an incomplete result. Its simulated stops cannot be evaluated until
-the wallet is readable. Other venues continue their checks. Keep the damaged
+If a venue's wallet contains broken JSON, an unreadable balance or damaged
+resting stop terms, its check reports an incomplete result. A saved stop
+needs a market and finite positive values for price and quantity. Only a
+sell order can trigger a simulated sale. Repair the wallet before relying
+on its stops. Other venues continue their checks. Keep the damaged
 file and restore a known good copy for that venue before checking again.
 Deleting the file can start a new account without the old positions or stops.
 
