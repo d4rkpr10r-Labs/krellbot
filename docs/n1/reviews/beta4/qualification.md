@@ -1,8 +1,25 @@
 # Paper beta.4 qualification record · 31 December 2026
 
-**Hold publication.** The latest verified two-host comparison as of 17:52 UTC is [main c17282750ee2c523db80da53e247768dee2c93cc](https://github.com/d4rkpr10r-Labs/krellbot/commit/c17282750ee2c523db80da53e247768dee2c93cc), tree `a15fecbaefce688ef03afdffe6592deefec7bea3`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
+**Hold publication.** The latest verified two-host comparison as of 21:58 UTC is [main 9397db1553f336f13a0c0bfa4705e08080f257f6](https://github.com/d4rkpr10r-Labs/krellbot/commit/9397db1553f336f13a0c0bfa4705e08080f257f6), tree `feddc97bd607ad8eb68e93f858b0cf845685f98c`. Keep the [December 16 pin and beta.3 checksums](README.md) as history. No source or artifact has been promoted. #1159 landed. Windows x86-64 and native Apple silicon are the desktop targets. Linux CI and server runtime continue.
 
 ## Select the bytes
+
+[Unsigned merge group 53035439359](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53035439359) matches the squash SHA. Save these original **outer** artifacts before 7 January 2027 at 20:45 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
+
+| Target | Artifact | Outer bytes | Outer SHA-256 |
+| --- | --- | ---: | --- |
+| Windows | [18358299700](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53035439359/artifacts/18358299700) | 34392980 | `fc67070d701ce01012677a8bb41f6aa4d630537454bc647940c1cf2491daacd0` |
+| Mac | [18358758249](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53035439359/artifacts/18358758249) | 37762134 | `9883563362660e759fd67580f4fd53f9b7c82b0c6b1c3832579d8d7d6f414dcc` |
+
+Both hosted native jobs passed the paper-only hard refusal. Both omitted the previous archive. The Windows installed preview passed 26 checks, closed its listener and showed live disabled. It also recorded HTTP 502 for the catalogue. Verify the warning and continued local use. Store availability and public wording remain unverified. The Mac needs its own browser run. The two smoke logs and Windows preview artifact passed download SHA-256 and CRC checks. The two application archives exceed this workspace's transfer limit. Verify their inner bytes on the hosts.
+
+## Checks through #1323
+
+The [protected queue run](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53035439371) passed all nine required checks on attempt one, including Windows and macOS on Python 3.10 and 3.13. The [Windows smoke](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53035439359/artifacts/18358821437), [Apple silicon smoke](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53035439359/artifacts/18358218051) and [installed Windows preview](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53035439359/artifacts/18359565549) match this source. Publication was skipped.
+
+The focused suite passed 94 tests. Repeat on each host in a disposable offline home. Hold five units with a resting stop on a five-decimal lot market. Save the wallet. Try quantities of six, 5.000001 and 0.000001 separately on a crossing bar. Each check must report incomplete and leave the damaged bytes unchanged. Restore the original five-unit stop and check twice. Confirm one sale and a zero base balance. Keep a second market protected throughout.
+
+## Previous archives through #1320
 
 [Unsigned merge group 53005712908](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53005712908) matches the squash SHA. Save these original **outer** artifacts before 7 January 2027 at 17:11 UTC. Hash before extracting. Each inner archive needs its own manifest and installed executable check.
 
@@ -199,6 +216,8 @@ Keep scheduling off. Start each trial from a stopped copy with a known paper pos
 - #1269 and #1273. Preview a synthetic archive with a repeated manifest path. Separately, use two correctly hashed records named `packs/note.txt` and `packs/./note.txt`. Both previews must refuse with `archive_corrupt` before a fence or destination change. Confirm that a clean archive still restores on a separate empty target.
 
 ## Minimum change under evaluation
+
+On #1323 the interrupted Start patch applies cleanly to local tree `821d700f35af1d2dfa9ff69d06540c50a922b335`, frontend `8f0f7b403f5f31b616512b0e647644a2dfec7ae6`. Neither hosted archive contains this experiment.
 
 On #1320 the interrupted Start patch applies cleanly to local tree `47dd874ddf63356ba591364eec8d0554f4b2fc18`, frontend `8f0f7b403f5f31b616512b0e647644a2dfec7ae6`. The hosted archives exclude this experiment.
 
