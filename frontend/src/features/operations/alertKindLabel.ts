@@ -20,6 +20,7 @@ const KNOWN_LABELS: Record<string, string> = {
   circuit_open: "Circuit open",
   metadata_refusal: "Metadata refusal",
   tick_failure: "Tick failure",
+  license_cache_broken: "Unreadable licence cache",
   scheduler_stale: "Scheduler stale",
   unresolved_order_aging: "Unresolved order aging",
   restore_fence: "Restore fence",

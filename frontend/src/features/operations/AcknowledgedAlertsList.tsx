@@ -1,3 +1,4 @@
+import { formatAlertTime } from "./formatAlertTime";
 import { useEffect, useMemo, useState, type JSX } from "react";
 import type { AlertRow } from "./client";
 import { createAcknowledgedAlertsHttpClient } from "./acknowledgedAlertsClient";
@@ -36,16 +37,6 @@ function severityTestId(id: string): string {
 
 function detailTestId(id: string): string {
   return `ops-ack-detail-${id}`;
-}
-
-const UNAVAILABLE_TIMESTAMP_TEXT = "—";
-const MAX_VALID_DATE_MS = 8.64e15;
-
-function formatTs(ts: number): string {
-  if (!Number.isFinite(ts)) return UNAVAILABLE_TIMESTAMP_TEXT;
-  const ms = ts * 1000;
-  if (!Number.isFinite(ms) || Math.abs(ms) > MAX_VALID_DATE_MS) return UNAVAILABLE_TIMESTAMP_TEXT;
-  return new Date(ms).toISOString().replace("T", " ").slice(0, 19);
 }
 
 // Same sentinel value AlertsFilter.severityOptions() hardcodes as its first option.
@@ -222,8 +213,8 @@ export function AcknowledgedAlertsList({ client }: AcknowledgedAlertsListProps):
                 <td>{alert.venue ?? "-"}</td>
                 <td>{alert.pair ?? "-"}</td>
                 <td>×{alert.count}</td>
-                <td>{formatTs(alert.first_ts)}</td>
-                <td>{formatTs(alert.last_ts)}</td>
+                <td>{formatAlertTime(alert, "first_ts")}</td>
+                <td>{formatAlertTime(alert, "last_ts")}</td>
                 <td>
                   <span
                     className={`kbot-ops__alert-severity kbot-ops__alert--${alert.severity}`}
