@@ -433,7 +433,9 @@ from the paper wallet's fills and writes a new ledger. The daily loss limit
 then measures the day from the equity at that tick, so a loss earlier that
 day no longer counts toward it. A journal file that cannot be read holds
 new entries until it can be read again, for example once its permissions
-are restored. Exits and protective stops never wait for any of this.
+are restored. A journal line nested beyond the JSON reader’s limit also
+holds new entries for a protected run. Exits, protective stop repairs
+and checks on other exchanges continue.
 
 A recurring 1.1 plan skips each installment that falls due while
 protections hold new entries, and never buys it later. Its stop and exits
