@@ -650,12 +650,24 @@ def _order(alerts: list[Alert]) -> list[Alert]:
     )
 
 
+def _file_occurrence(kind: str, code: str, written_at: int | None, now: int) -> tuple[str, int]:
+    """Preserve ordinary ids and keep undated writes separate from dated acknowledgements.
+
+    A future timestamp distinguishes writes even while the clock cannot display
+    it. Polling must not advance the occurrence. Without any timestamp, repeated
+    observations of the same code cannot be distinguished from one another.
+    """
+    if written_at is not None and 0 < written_at <= int(now):
+        return _alert_id(kind, code, None, None), written_at
+    return _alert_id(kind, code, f"undated:{written_at}", None), 0
+
+
 def _collect_tick_failure(home: Path, *, now: int) -> list[Alert]:
     """Surface a durable scheduler ``last_error`` as ``tick_failure``.
 
     The alert is dated from the ``last_error`` write, not from the read, so
     each write is one occurrence however often Operations polls. A write
-    dated after the read (the clock moved back) is clamped to the read.
+    dated after the read (the clock moved back) is undated until the clock catches up.
     """
 
     from krellbot.service import supervise as kb_supervise
@@ -665,10 +677,10 @@ def _collect_tick_failure(home: Path, *, now: int) -> list[Alert]:
         return []
     code = message if len(message) <= 64 else message[:61] + "..."
     written_at = kb_supervise.last_error_ts(home)
-    occurred_at = 0 if written_at is None else min(written_at, int(now))
+    alert_id, occurred_at = _file_occurrence(KIND_TICK_FAILURE, code, written_at, now)
     return [
         Alert(
-            id=_alert_id(KIND_TICK_FAILURE, code, None, None),
+            id=alert_id,
             kind=KIND_TICK_FAILURE,
             severity=SEVERITY_CRITICAL,
             code=code,
@@ -699,11 +711,10 @@ def _collect_license_cache_broken(home: Path, *, now: int) -> list[Alert]:
     fault = kb_entitlements.license_cache_fault(home)
     if fault is None:
         return []
-    changed_at = fault.changed_at
-    occurred_at = changed_at if changed_at is not None and 0 <= changed_at <= int(now) else 0
+    alert_id, occurred_at = _file_occurrence(KIND_LICENSE_CACHE_BROKEN, fault.file, fault.changed_at, now)
     return [
         Alert(
-            id=_alert_id(KIND_LICENSE_CACHE_BROKEN, fault.file, None, None),
+            id=alert_id,
             kind=KIND_LICENSE_CACHE_BROKEN,
             severity=SEVERITY_WARNING,
             code=fault.file,
