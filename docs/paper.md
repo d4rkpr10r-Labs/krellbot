@@ -27,9 +27,11 @@ own pool.
 If a venue's wallet contains broken JSON, an unreadable balance or damaged
 resting stop terms, its check reports an incomplete result. A saved stop
 needs a market and finite positive values for price and quantity. Only a
-sell order can trigger a simulated sale. Repair the wallet before relying
-on its stops. Other venues continue their checks. Keep the damaged
-file and restore a known good copy for that venue before checking again.
+sell order can trigger a simulated sale. If rounding takes the quantity or
+price to zero, the check stops before recording a fill.
+Repair the wallet before relying on its stops. Other venues continue
+their checks. Keep the damaged file and restore a known good copy for
+that venue before checking again.
 Deleting the file can start a new account without the old positions or stops.
 
 The synthetic rehearsal uses a separate wallet. If it cannot be read, status

@@ -772,6 +772,8 @@ class PaperVenue:
         else:
             q = _quantize(qty, rules.lot_decimals)
             p = _quantize(price, rules.price_decimals)
+            if q <= 0 or p <= 0:
+                raise PaperWalletUnreadable
             # Sell qty from base, add proceeds to quote.
             proceeds = q * p
             fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
