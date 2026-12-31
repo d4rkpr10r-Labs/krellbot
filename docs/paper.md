@@ -22,6 +22,18 @@ bar or choose **Step on the newest book**, also while it closes. The
 [Paper risk dashboard](#paper-exposure-by-capital-pool) lists each one as its
 own pool.
 
+## Recover an unreadable paper wallet
+
+If a venue's wallet contains broken JSON or an unreadable balance, its check
+reports an incomplete result. Its simulated stops cannot be evaluated until
+the wallet is readable. Other venues continue their checks. Keep the damaged
+file and restore a known good copy for that venue before checking again.
+Deleting the file can start a new account without the old positions or stops.
+
+The synthetic rehearsal uses a separate wallet. If it cannot be read, status
+and commands return HTTP 503. A running rehearsal checks again on the next
+timer interval after repair. No app restart is needed.
+
 ## Check a paper market
 
 The Run picker uses the same coverage list as the local paper service.

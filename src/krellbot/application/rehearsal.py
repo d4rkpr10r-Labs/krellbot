@@ -274,6 +274,9 @@ class RehearsalService:
 
         state = _read_state(self._rehearsal_home)
 
+        # Every command needs a wallet readback. Check before changing the
+        # lifecycle so a damaged file cannot leave an unreported transition.
+        self._build_venue()
         if state.status == STATUS_STOPPED:
             return self._refusal(CODE_ALREADY_STOPPED, "rehearsal already stopped")
 

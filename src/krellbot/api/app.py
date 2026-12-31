@@ -131,6 +131,7 @@ from krellbot.research.holdout_locks import (
 )
 from krellbot.research.window_pins import CODE_INVALID_PIN_ID, INVALID_PIN_ID_MESSAGE, is_valid_pin_id
 from krellbot.trust import trust_snapshot
+from krellbot.venues.paper import PaperWalletUnreadable
 
 SCHEMA_VERSION = "1"
 SESSION_COOKIE = "krellbot_session"
@@ -293,6 +294,14 @@ def _rehearsal_service(s: _AppState):
 
         s.rehearsal_service = RehearsalService(home=s.home)
     return s.rehearsal_service
+
+
+def _rehearsal_unavailable() -> JSONResponse:
+    return JSONResponse(
+        {"detail": "The rehearsal wallet cannot be read. Repair the saved wallet before continuing."},
+        status_code=503,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _rehearsal_wire(body: dict) -> dict:
@@ -1709,7 +1718,9 @@ def create_app(
                 # Deliberately synchronous on the API event loop. Commands,
                 # reads and driving cannot interleave inside the engine's
                 # scoped environment override; no thread executor is used.
-                _rehearsal_service(state).drive()
+                # Keep the driver alive for the next cadence after wallet repair.
+                with contextlib.suppress(PaperWalletUnreadable):
+                    _rehearsal_service(state).drive()
 
         task = asyncio.create_task(drive_rehearsal())
         print(
@@ -1948,7 +1959,10 @@ def create_app(
                 return JSONResponse({"detail": f"unknown command {command}"}, status_code=403)
             if inner:
                 return JSONResponse({"detail": "invalid body"}, status_code=400)
-            result = _rehearsal_service(s).handle(command, inner)
+            try:
+                result = _rehearsal_service(s).handle(command, inner)
+            except PaperWalletUnreadable:
+                return _rehearsal_unavailable()
             # Keep the durable service envelope and supply the actual UI
             # client's `status` readback. No synthetic success or fills.
             return JSONResponse({**result, "status": _rehearsal_wire(result["rehearsal"])}, status_code=200)
@@ -6522,7 +6536,10 @@ def create_app(
         if denied is not None:
             return denied
 
-        body = _rehearsal_wire(_rehearsal_service(s).status_dict())
+        try:
+            body = _rehearsal_wire(_rehearsal_service(s).status_dict())
+        except PaperWalletUnreadable:
+            return _rehearsal_unavailable()
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/packs")
