@@ -671,8 +671,9 @@ def remove_armed(home: Path, *, venue: str, pair: str, mode: str | None = None) 
     """Remove the armed record on ``venue`` ``pair`` from config.json: the step every disarm of a run shares.
 
     It reads the first record on the market, as ``kb_config.find_armed`` does.
-    With ``mode``, a market holding any record of another mode is left as it
-    is (``other_mode``): the stored record decides, never the caller. When
+    All records there must match the requested mode, or the first record's
+    mode when none was requested. A mismatch refuses the whole removal
+    (``other_mode``) before retiring a paper run or changing live state. When
     that first record is live, a build that cannot manage the home's live
     state removes nothing (``live_refused``, with ``live_marker.guard``'s
     words). Otherwise every record on the market is removed in one save, and
@@ -687,10 +688,10 @@ def remove_armed(home: Path, *, venue: str, pair: str, mode: str | None = None) 
     found = kb_config.find_armed(config, venue, pair)
     if found is None:
         return Removal(REMOVE_NOT_ARMED)
-    if mode is not None:
-        other = next((a for a in config.armed if a.venue == venue and a.pair == pair and a.mode != mode), None)
-        if other is not None:
-            return Removal(REMOVE_OTHER_MODE, other)
+    expected_mode = found.mode if mode is None else mode
+    for arm in config.armed:
+        if arm.venue == venue and arm.pair == pair and arm.mode != expected_mode:
+            return Removal(REMOVE_OTHER_MODE, arm)
     if found.mode == "live":
         guard = live_marker.guard(home)
         if guard.blocked:
@@ -726,6 +727,9 @@ def disarm_pack(
     """
     home = Path(home) if home is not None else kb_paths.home()
     removal = remove_armed(home, venue=venue, pair=pair)
+    if removal.code == REMOVE_OTHER_MODE:
+        print(f"not disarmed: conflicting run modes for {venue} {pair}", flush=True)
+        return 1
     if removal.code == REMOVE_LIVE_REFUSED:
         print(f"live refused: {removal.detail}", flush=True)
         return 1
