@@ -171,7 +171,7 @@ def set_live_pause(
                     )
                 if token is None and armed.closed_by_operator_at is None:
                     return result("already_resumed", "This run has no Pause or Close hold.", "unchanged")
-                conflict = venue_mode_refusal(home, venue, "live")
+                conflict = venue_mode_refusal(home, venue, "live", new_arm=False)
                 if conflict is not None:
                     return result("venue_mode_conflict", conflict)
                 with live_gate.entry_lock(home) as entry_locked:

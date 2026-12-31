@@ -627,6 +627,12 @@ def _pin_pack(home: Path, record: ArmedPack, data: bytes | None = None) -> Path 
     return target
 
 
+def unreadable_paper_exits(raw: dict) -> bool:
+    """Every new arm rewrites the shared exit list, even on a different exchange."""
+    entries = raw.get(_EXIT_KEY, [])
+    return not isinstance(entries, list) or bool(_decode_config({"armed": entries}).unread)
+
+
 def _transfer_paper_exits(home: Path, payload: dict, retiring: ArmedPack | None, numbered: list[ArmedPack]) -> None:
     """Called under the config writer lock. Keep even a flat stop if a tick could be committing."""
     from krellbot.run.lock import TickLock
@@ -753,8 +759,11 @@ def _number_new_arms(home: Path, config: Config, current: dict) -> list[ArmedPac
     # Existing mixed homes must still be able to save stops and disarm.
     try:
         snapshot = _decode_config(current)
+        exits_unreadable = unreadable_paper_exits(current)
     except (ArithmeticError, TypeError, ValueError, RecursionError) as exc:
         raise ConfigConflict("", "", "cannot verify venue modes") from exc
+    if exits_unreadable:
+        raise ConfigConflict("", "", "cannot read saved paper exits")
     if snapshot.unread_numbers:
         raise ConfigConflict("", "", "cannot verify venue modes: config.json contains an unread run")
     active = _tick_records(home, snapshot) if any(a.mode == "live" for a in numbered) else snapshot.armed

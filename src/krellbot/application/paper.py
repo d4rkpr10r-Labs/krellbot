@@ -4353,7 +4353,7 @@ def paper_entry_generation(home: Path) -> int | None:
     return None if state.engaged or live_gate.kill_state(home).engaged else state.generation
 
 
-def venue_mode_refusal(home: Path, venue: str, mode: str) -> str | None:
+def venue_mode_refusal(home: Path, venue: str, mode: str, *, new_arm: bool = True) -> str | None:
     """Use the same set of runs as the tick, including managed paper exits."""
     other = "live" if mode == "paper" else "paper"
     unread = (
@@ -4365,6 +4365,10 @@ def venue_mode_refusal(home: Path, venue: str, mode: str) -> str | None:
             return unread
         if kb_config.unread_mode_conflict(config, venue, mode):
             return f"Krellbot cannot read a saved run that may conflict on {venue}. Check the saved runs or use another exchange."
+        if new_arm and kb_config.unreadable_paper_exits(config.loaded.raw):
+            return (
+                "Krellbot cannot read the saved paper exits. Check paper_exits_v1 in config.json before starting a run."
+            )
         records = kb_config._tick_records(home, config)
     except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
         return unread
