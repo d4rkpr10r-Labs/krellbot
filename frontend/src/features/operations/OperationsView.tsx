@@ -1,3 +1,4 @@
+import { formatAlertTime } from "./formatAlertTime";
 import {
   useCallback,
   useEffect,
@@ -227,21 +228,6 @@ function clearRowEntry<T>(
     delete next[key];
     return next;
   });
-}
-
-// Widest ECMAScript Date range, in milliseconds (±100,000,000 days from the
-// epoch). A finite last_ts beyond it would make new Date(...).toISOString()
-// throw RangeError mid-render and abort the whole Operations view, so the
-// affected meta line falls back to the shared unavailable presentation.
-const MAX_DATE_MS = 8.64e15;
-const ALERT_LAST_TS_UNAVAILABLE_TEXT = "—";
-
-function formatAlertLastTs(lastTs: number): string {
-  const ms = lastTs * 1000;
-  if (!Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) {
-    return ALERT_LAST_TS_UNAVAILABLE_TEXT;
-  }
-  return new Date(ms).toISOString().replace("T", " ").slice(0, 19);
 }
 
 function killStateText(engaged: boolean, reason: string | null): string {
@@ -1156,7 +1142,7 @@ export function OperationsView({
                                   </span>
                                   <span className="kbot-ops__alert-count">×{alert.count}</span>
                                   <span className="kbot-ops__alert-ts">
-                                    last {formatAlertLastTs(alert.last_ts)}
+                                    last {formatAlertTime(alert, "last_ts")}
                                   </span>
                                   {alert.acknowledged ? (
                                     <span className="kbot-ops__alert-ack">acknowledged</span>

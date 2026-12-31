@@ -50,6 +50,14 @@ export function summarizeAlertCode(
       isUnknown: true,
     };
   }
+  if (kind === "license_cache_broken") {
+    return {
+      label: `Krellbot cannot read ${code}. New entries for paid packs are on hold. Exits and stop repairs can continue.`,
+      code,
+      isKnown: true,
+      isUnknown: false,
+    };
+  }
   if (kind === "pack_file_skipped" || kind === "run_record_unreadable") {
     // These messages contain identifiers a person needs to find exactly.
     return { label: code, code, isKnown: true, isUnknown: false };
