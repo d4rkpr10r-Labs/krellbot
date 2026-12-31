@@ -1310,7 +1310,8 @@ def _parse_coinbase_orders(rows: list[dict]) -> tuple[list[OpenOrder], tuple[Unr
     the order's size as a positive finite ``base_size``
     (``_open_from_coinbase``), whatever its side or type: a buy the person
     sized in the quote currency, a sell and a row without a configuration
-    alike; and a queued row (of any of those statuses but OPEN) that
+    alike; a stop-limit row without a positive finite trigger; and a
+    queued row (of any of those statuses but OPEN) that
     ``_readable_queued_order`` does not read in full. What a row executed
     (``filled_size``) is never read as its size. Left out unseen, any of
     them could hide the arm's own stop or base that a sell holds, so the
@@ -1327,6 +1328,13 @@ def _parse_coinbase_orders(rows: list[dict]) -> tuple[list[OpenOrder], tuple[Unr
         if order is None or (status != "OPEN" and not _readable_queued_order(raw, order)):
             unread.append(_unread_identity(raw))
             continue
+        # OPEN skips queued-order validation. Its trigger must still be a
+        # price before the tick can compare stops across the whole pair.
+        if status == "OPEN" and "stop_limit_stop_limit_gtc" in raw["order_configuration"]:
+            price = order.stop_price
+            if price is None or not price.is_finite() or price <= 0:
+                unread.append(_unread_identity(raw))
+                continue
         out.append(order)
     return out, tuple(unread)
 
