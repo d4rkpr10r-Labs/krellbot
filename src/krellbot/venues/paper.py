@@ -1010,22 +1010,25 @@ class PaperVenue:
         data = _read_regular_file(path, None)
         if data is None:
             raise PaperWalletUnreadable
+        # A damaged file is not evidence of a flat account. Refuse before
+        # cursor migration or funding can write over a recoverable wallet.
         try:
             raw = json.loads(data.decode("utf-8"))
-        except UnicodeDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise PaperWalletUnreadable from exc
-        except json.JSONDecodeError:
-            raw = {}
-        if not isinstance(raw, dict):
-            raw = {}
+        if not isinstance(raw, dict) or not isinstance(raw.get("balances", {}), dict):
+            raise PaperWalletUnreadable
+        try:
+            balances = {asset: Decimal(str(value)) for asset, value in raw.get("balances", {}).items()}
+        except (ArithmeticError, ValueError, RecursionError) as exc:
+            raise PaperWalletUnreadable from exc
+        if any(not amount.is_finite() for amount in balances.values()):
+            raise PaperWalletUnreadable
+        raw["balances"] = balances
         raw.setdefault("venue", self.venue)
-        raw.setdefault("balances", {})
         raw.setdefault("open_orders", [])
         raw.setdefault("recent_fills", [])
         raw.setdefault("seeded", True)
-        # JSON persistence writes Decimals as strings. Rehydrate at the
-        # load boundary so entry, exit and stop arithmetic share one type.
-        raw["balances"] = {asset: Decimal(str(value)) for asset, value in raw["balances"].items()}
         return raw
 
     def _persist(self) -> None:
