@@ -4384,7 +4384,11 @@ def venue_mode_refusal(home: Path, venue: str, mode: str) -> str | None:
     except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
         return unread
     for arm in records:
-        if arm.venue == venue and arm.mode == other:
+        if arm.venue != venue:
+            continue
+        if arm.mode not in ("paper", "live"):
+            return f"Krellbot cannot identify the mode of a saved run on {venue}. Check config.json or use another exchange."
+        if arm.mode == other:
             name = arm.pack_id or "without a pack ID"
             if arm.mode == "paper" and arm.entries_paused and kb_config.find_armed(config, venue, arm.pair) is None:
                 return f"Wait for the managed paper exits for {name} on {venue} {arm.pair} to finish before starting a live run."
