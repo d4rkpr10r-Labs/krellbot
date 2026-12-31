@@ -27,6 +27,9 @@ const COMMAND_NAMES: ReadonlyMap<string, string> = new Map([
 const REFUSED_BECAUSE: ReadonlyMap<string, string> = new Map([
   ["not_armed", "nothing was running there"],
   ["stored_mode_not_paper", "that run is not on paper"],
+  ["stored_mode_not_live", "this record does not identify a live run"],
+  ["armed_again", "the run changed before it could be stopped"],
+  ["live_state_needs_newer_build", "this build cannot manage the saved live state"],
   ["invalid_request", "another command was changing the run"],
   ["config_busy", "another command was changing the run"],
   ["no_resting_stop", "this run holds nothing"],
@@ -174,6 +177,14 @@ function refusedBecause(command: string, code: string, d: Record<string, unknown
   return why;
 }
 
+/** The server's row mode can default to paper even for damaged receipts. */
+export function commandMode(row: JournalRecordRow): string {
+  const detail = row.detail;
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return "mode unknown";
+  const mode = (detail as Record<string, unknown>).mode;
+  return mode === "paper" || mode === "live" ? mode : "mode unknown";
+}
+
 /** The journal line for a `paper_command` receipt; null for any other record. */
 export function paperCommandLine(row: JournalRecordRow): string | null {
   if (row.kind !== "paper_command" || row.detail === null || typeof row.detail !== "object" || Array.isArray(row.detail)) {
@@ -184,7 +195,7 @@ export function paperCommandLine(row: JournalRecordRow): string | null {
   const pair = text(d.pair);
   const where = market(text(d.venue) || row.venue, pair);
   const quote = plainPair(pair).split("/")[1] ?? "";
-  const mode = text(d.mode) === "live" ? "live" : "paper";
+  const mode = commandMode(row);
   const outcome = text(d.outcome);
   const who = by(text(d.actor));
   if (outcome === "applied") {
