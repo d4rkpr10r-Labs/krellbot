@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./JournalBrowsePanel.signal.css";
 import type { JournalBrowseQuery, JournalRecordRow, OperationsClient } from "./client";
 import { HELD_BY_KILL_SWITCH, HELD_BY_PAUSE, inLine, refusalHistory } from "../paper/refusalWords";
-import { paperCommandLine, paperCommandTitle } from "./paperCommandLine";
+import { commandMode, paperCommandLine, paperCommandTitle } from "./paperCommandLine";
 
 const PANEL_TITLE = "Journal";
 const LOCAL_PREVIEW_BADGE = "Local preview";
@@ -197,6 +197,7 @@ function formatDetail(row: JournalRecordRow): string {
 }
 
 function modeLabel(row: JournalRecordRow): string {
+  if (row.kind === "paper_command") return commandMode(row);
   if (row.mode === "live" || row.mode === "paper") {
     return row.mode;
   }
