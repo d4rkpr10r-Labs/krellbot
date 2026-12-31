@@ -373,6 +373,32 @@ class PaperVenue:
             raise ValueError("paper: registry v2 uses single-entry plans, without scheduled installments")
         existing = self.order_by_coid(coid)
         if existing is not None:
+            # A registry v2 buy shares its ID with the sell stop. The fill
+            # reports the gross buy, while the stop protects only the managed
+            # lot after any base fee and rounding. Never size from the retry.
+            fills = self._state.get("recent_fills")
+            if (
+                self.venue in PUBLIC_MARKETS
+                and existing.pair == pair
+                and existing.side == "sell"
+                and isinstance(fills, list)
+            ):
+                matches = [
+                    row
+                    for row in fills
+                    if isinstance(row, dict) and row.get("coid") == coid and row.get("pair") == pair
+                ]
+                if len(matches) == 1 and matches[0].get("side") == "buy" and _recorded_lot(matches[0]) == existing.qty:
+                    gross = Decimal(str(matches[0]["qty"]))
+                    return OrderRef(
+                        id=coid,
+                        coid=coid,
+                        pair=pair,
+                        side="buy",
+                        qty=gross,
+                        filled_qty=gross,
+                        stop_price=existing.stop_price,
+                    )
             return OrderRef(
                 id=existing.id,
                 coid=existing.coid,
