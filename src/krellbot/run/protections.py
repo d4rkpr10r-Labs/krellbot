@@ -49,7 +49,7 @@ def paper_status(home, identity, pack, *, flows, starting_cash, bar_ms, owned, s
         return unknown(UNREADABLE)
     try:
         records = _priced_records(home, identity, flows)
-    except (OSError, ValueError):  # A journal file that cannot be read, or decoded, now.
+    except (OSError, ValueError, RecursionError):  # Includes JSON nested beyond the decoder limit.
         return unknown(UNREADABLE)
     try:
         closed, unverified = _closes(
