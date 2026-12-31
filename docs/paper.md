@@ -22,6 +22,11 @@ bar or choose **Step on the newest book**, also while it closes. The
 [Paper risk dashboard](#paper-exposure-by-capital-pool) lists each one as its
 own pool.
 
+A paper exit requires a finite positive quantity within the available
+base balance. The quantity must still be positive after rounding. A
+refusal leaves the position and its resting stop in place. Check the
+holdings before trying again.
+
 ## Recover an unreadable paper wallet
 
 If a venue's wallet contains broken JSON, an unreadable balance or damaged

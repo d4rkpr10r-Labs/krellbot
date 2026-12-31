@@ -585,6 +585,10 @@ class PaperVenue:
             sell_price = self.modeled_exit_price(pair)
             if sell_price is None:
                 raise ValueError("paper: no candle available to price exit")
+        # A sub-lot sale would debit the wallet but record a zero fill.
+        valid_quantity = (
+            qty.is_finite() and qty > 0 and (rules.lot_decimals < 0 or qty >= Decimal(1).scaleb(-rules.lot_decimals))
+        )
         remainder = None
         if order is not None and order.ladder is not None:
             # Only the sale the ladder decided, and never a sale of no units.
@@ -593,7 +597,7 @@ class PaperVenue:
             # comes before anything in the wallet changes, and is typed: the
             # tick journals its code and settles the sale as never executed.
             if (
-                not qty > 0
+                not valid_quantity
                 or (coid, pair, qty) != (order.coid, order.pair, order.ladder.sell)
                 or sell_price < order.ladder.minimum
             ):
@@ -603,6 +607,7 @@ class PaperVenue:
             if (
                 not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old])
                 or qty > order.owned
+                or order.owned > self.owned_qty(pair)
             ):
                 order.refuse_sale("protection_mismatch")
                 raise VenueRejectedError("paper", "protection_mismatch")
@@ -617,6 +622,12 @@ class PaperVenue:
             order.ladder.complete()
             order.reason = TAKE_PROFIT
             self._state.setdefault("installments", {})[order.arm_id] = order.finish(None)
+        elif not isinstance(rules, PublicRules):
+            # A rejected exit must leave both the position and its stop intact.
+            if not valid_quantity:
+                raise VenueRejectedError("paper", "order_minimum_not_met")
+            if qty > self.owned_qty(pair):
+                raise VenueRejectedError("paper", "insufficient_funds")
         proceeds = qty * sell_price
         if not isinstance(rules, PublicRules):
             fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
