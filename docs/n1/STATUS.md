@@ -1,8 +1,10 @@
 # n+1 status
 
-31 December 2026, 05:50 UTC · [main 76b010a01](https://github.com/d4rkpr10r-Labs/krellbot/commit/76b010a010d9e7839a36cec4f0f19b10613e65dd) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
+31 December 2026, 07:43 UTC · [main db433ed8f](https://github.com/d4rkpr10r-Labs/krellbot/commit/db433ed8fb5cb18dff2bbaf3926fe4ab4a4bf88f) · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
 
 ## Paper beta.4
+
+**31 December · 07:43 UTC.** [Paper comparison through #1309](reviews/beta4/qualification.md) includes the deeply nested journal guard. Both hosted builds refused live activation. The Windows preview passed 26 checks and recorded a catalogue 502. Neither job exercised upgrade. Hold publication.
 
 **31 December · 05:50 UTC.** [Paper comparison through #1307](reviews/beta4/qualification.md) covers mixed-mode disarm, Stop receipts, paper reservations and licence file handling. Both builds refused live activation. Windows passed 26 installed checks and logged a catalogue 502. Neither job tested upgrade. Hold publication.
 
@@ -71,7 +73,7 @@
 ### Current actions
 
 - **Paper Start recovery.** On [#1163](https://github.com/d4rkpr10r-Labs/krellbot/pull/1163#issuecomment-7791080412) at `9f67872981ca1c5a1c294f53a9275ccf30b481cc`, confirm two scopes separately. For the revision check, verify the selected paper market and revision against the fleet and authorize scenario-specific `fakePaper.listFleet` responses in `FirstRunWizard.recovery.test.tsx`. Cover the matching row and confirmed absence. Preserve every assertion. For reload recovery, separately authorize saving a pending Start before dispatch in `FirstRunWizard.tsx` and `firstRunWizardPersistence.ts` so the next visit can check status first. [Hex confirmed the revision mismatch](https://github.com/d4rkpr10r-Labs/krellbot/pull/1163#issuecomment-7843020595). For the reload case in `frontend/e2e/first-run-recovery.spec.ts`, authorize expecting one request and one matching deployment after reload while preserving the two-request refusal assertions in a deliberate duplicate scenario.
-- **Desktop acceptance.** Preserve the two [#1307 archives](reviews/beta4/qualification.md) before 7 January at 04:59 UTC. Run fresh and archive-upgrade checks on Windows x86-64 and arm64 macOS. Verify real scheduler execution separately. The Windows #857 artifact is unavailable. Supply an exact-head replacement for the held VM checks. Decide on signing and publication separately after reviewing the final receipts.
+- **Desktop acceptance.** Preserve the two [#1309 archives](reviews/beta4/qualification.md) before 7 January at 06:36 UTC. Run fresh and archive-upgrade checks on Windows x86-64 and arm64 macOS. Verify real scheduler execution separately. The Windows #857 artifact is unavailable. Supply an exact-head replacement for the held VM checks. Decide on signing and publication separately after reviewing the final receipts.
 
 - **#895 monitoring journey.** Authorize only the two omitted book identity fields and the three exact comparison assertions in `frontend/e2e/prediction-monitoring.spec.ts` from the [existing scope request](https://github.com/d4rkpr10r-Labs/krellbot/pull/895#issuecomment-7815522428). The unchanged mock still fails with “Contract identity mismatch.” Keep the independent-quote blurb and identity gate intact.
 - **#864 and K19 completion.** Approve the narrow startup alert scope. Keep the 1 MiB pack and 128 MiB job limits. Retain unreadable files and show their case-sensitive location with safe escaping, recovery steps and a last-startup label until restart verifies the repair. Keep #864 draft and K19 unchecked until A6 lands. [#864](https://github.com/d4rkpr10r-Labs/krellbot/pull/864)
