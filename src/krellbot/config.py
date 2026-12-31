@@ -627,20 +627,50 @@ def _pin_pack(home: Path, record: ArmedPack, data: bytes | None = None) -> Path 
     return target
 
 
+def _exit_market(entry: object) -> tuple[str, str] | None:
+    if not isinstance(entry, dict):
+        return None
+    venue, pair = entry.get("venue"), entry.get("pair")
+    if not isinstance(venue, str) or not venue.strip() or not isinstance(pair, str) or not pair.strip():
+        return None
+    return venue, pair
+
+
+def _exit_managers(entries: object) -> dict[tuple[str, str], ArmedPack] | None:
+    """Index only unambiguous paper records. Never silently pick the last duplicate."""
+    if not isinstance(entries, list) or any(_exit_market(entry) is None for entry in entries):
+        return None
+    managers = _decode_config({"armed": entries})
+    existing = {_record_key(a): a for a in managers.armed if a.mode == "paper"}
+    return existing if len(existing) == len(entries) else None
+
+
 def unreadable_paper_exits(raw: dict) -> bool:
     """Every new arm rewrites the shared exit list, even on a different exchange."""
-    entries = raw.get(_EXIT_KEY, [])
-    return not isinstance(entries, list) or bool(_decode_config({"armed": entries}).unread)
+    return _exit_managers(raw.get(_EXIT_KEY, [])) is None
 
 
 def _transfer_paper_exits(home: Path, payload: dict, retiring: ArmedPack | None, numbered: list[ArmedPack]) -> None:
     """Called under the config writer lock. Keep even a flat stop if a tick could be committing."""
     from krellbot.run.lock import TickLock
 
-    managers = _decode_config({"armed": payload.get(_EXIT_KEY, [])})
-    if managers.unread:
-        raise OSError("unreadable paper exit records")
-    existing = {_record_key(a): a for a in managers.armed if a.mode == "paper"}
+    entries = payload.get(_EXIT_KEY, [])
+    untouched = []
+    if retiring is not None and not numbered and isinstance(entries, list):
+        # Stop need only replace its own manager. Keep other markets verbatim,
+        # even when this build cannot decode their rules or quantities.
+        target = _record_key(retiring)
+        affected = []
+        for entry in entries:
+            market = _exit_market(entry)
+            if market is None or market == target:
+                affected.append(entry)
+            else:
+                untouched.append(entry)
+        entries = affected
+    existing = _exit_managers(entries)
+    if existing is None:
+        raise ConfigConflict("", "", "Cannot safely update paper exits. Check paper_exits_v1 in config.json.")
     for new in numbered:
         key = _record_key(new)
         old = existing.get(key)
@@ -657,6 +687,9 @@ def _transfer_paper_exits(home: Path, payload: dict, retiring: ArmedPack | None,
             _pin_pack(home, new)
     if retiring is not None and retiring.mode == "paper":
         key = _record_key(retiring)
+        previous = existing.get(key)
+        if previous is not None and previous.pack_id != retiring.pack_id:
+            raise ConfigConflict(*key, "has another strategy's paper exits. Check paper_exits_v1 in config.json.")
         with TickLock(home, retiring.venue) as idle:
             if not idle or _still_held(home, retiring):
                 manager = copy.copy(retiring)
@@ -689,8 +722,8 @@ def _transfer_paper_exits(home: Path, payload: dict, retiring: ArmedPack | None,
                 existing[key] = manager
             else:
                 existing.pop(key, None)
-    if existing:
-        payload[_EXIT_KEY] = [_serialize_armed(a) for a in existing.values()]
+    if untouched or existing:
+        payload[_EXIT_KEY] = untouched + [_serialize_armed(a) for a in existing.values()]
     else:
         payload.pop(_EXIT_KEY, None)
 
