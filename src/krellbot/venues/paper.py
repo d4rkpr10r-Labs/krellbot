@@ -770,6 +770,9 @@ class PaperVenue:
             p, fee = rules.sale(q, price, self.owned_qty(pair), resting=True)
             proceeds = q * p
         else:
+            # Rounding down could hide a stop larger than the held position.
+            if not qty.is_finite() or qty <= 0 or qty > self.owned_qty(pair):
+                raise PaperWalletUnreadable
             q = _quantize(qty, rules.lot_decimals)
             p = _quantize(price, rules.price_decimals)
             if q <= 0 or p <= 0:

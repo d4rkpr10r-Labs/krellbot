@@ -27,8 +27,9 @@ own pool.
 If a venue's wallet contains broken JSON, an unreadable balance or damaged
 resting stop terms, its check reports an incomplete result. A saved stop
 needs a market and finite positive values for price and quantity. Only a
-sell order can trigger a simulated sale. If rounding takes the quantity or
-price to zero, the check stops before recording a fill.
+sell order can trigger a simulated sale. The check refuses a stop larger
+than the base balance before rounding. It also stops before recording a
+fill if rounding takes the quantity or price to zero.
 Repair the wallet before relying on its stops. Other venues continue
 their checks. Keep the damaged file and restore a known good copy for
 that venue before checking again.

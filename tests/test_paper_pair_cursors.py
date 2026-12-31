@@ -134,6 +134,8 @@ def test_new_placement_does_not_rewind_another_pair(tmp_path, placement):
 def test_duplicate_placement_is_a_noop_and_cannot_skip_a_new_trigger(tmp_path, placement):
     reader = Reader({PAIRS[0]: [bar(10)]})
     venue = venue_at(tmp_path, reader)
+    if placement == "repair":
+        venue._state["balances"]["ADA"] = Decimal(5)
     place = venue.place_entry_with_stop if placement == "entry" else venue.place_stop
     place("same", Decimal(5), Decimal(8), pair=PAIRS[0])
     before = saved(tmp_path)
@@ -149,6 +151,7 @@ def test_duplicate_placement_is_a_noop_and_cannot_skip_a_new_trigger(tmp_path, p
 def test_missing_reader_repair_seeds_only_own_pair_and_first_bar_remains_eligible(tmp_path, missing):
     reader = Reader({PAIRS[0]: [bar(100)], PAIRS[1]: missing})
     venue = venue_at(tmp_path, reader)
+    venue._state["balances"].update(ADA=Decimal(5), SUI=Decimal(5))
     venue.place_stop("first", Decimal(5), Decimal(8), pair=PAIRS[0])
     venue.place_stop("missing", Decimal(5), Decimal(8), pair=PAIRS[1])
     assert saved(tmp_path)["last_applied_ts_by_pair"] == {PAIRS[0]: 100, PAIRS[1]: -1}
