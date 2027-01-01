@@ -25,7 +25,9 @@ own pool.
 A paper exit requires a finite positive quantity within the available
 base balance. The quantity must still be positive after rounding. A
 refusal leaves the position and its resting stop in place. Check the
-holdings before trying again.
+holdings before trying again. If the simulated exit price rounds to zero
+after slippage, the wallet keeps the position and its stop. Check for a
+usable price before trying again.
 
 ## Recover an unreadable paper wallet
 
