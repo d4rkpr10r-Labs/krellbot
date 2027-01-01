@@ -29,7 +29,7 @@ import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_DOWN, Decimal, Inexact, localcontext
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -38,6 +38,7 @@ from krellbot.data.candles import TF_MS, drop_forming, pricing_close
 from krellbot.data.expanded_spot import Rules as PublicRules
 from krellbot.data.instruments import InstrumentMetadataError
 from krellbot.execution.recurring import TAKE_PROFIT, Installment
+from krellbot.pack.model import Candle
 from krellbot.pack.venue_registry import PUBLIC_MARKETS
 from krellbot.venues.base import (
     Balance,
@@ -252,6 +253,25 @@ def _paper_stop_terms(qty: Decimal, stop: Decimal, rules: PairRules | None) -> t
     if qty <= 0 or stop <= 0:
         raise ValueError("paper: non-positive stop terms")
     return qty, stop
+
+
+def _check_stop_coverage(stops: list[dict], available: Decimal) -> None:
+    """A sale must leave all other runs' stops fully backed, without rounding."""
+    ids = set()
+    try:
+        with localcontext() as context:
+            context.traps[Inexact] = True
+            for order in stops:
+                key = order.get("coid")
+                if order.get("side") != "sell" or not isinstance(key, str) or not key.strip() or key in ids:
+                    raise PaperWalletUnreadable
+                ids.add(key)
+                quantity = Decimal(str(order["qty"]))
+                if quantity > available:
+                    raise PaperWalletUnreadable
+                available -= quantity
+    except ArithmeticError as exc:
+        raise PaperWalletUnreadable from exc
 
 
 def _check_saved_stops(orders: object) -> None:
@@ -827,9 +847,14 @@ class PaperVenue:
         """
         rules = self.rules(pair)
         base, quote = _base_quote(pair)
+        stops = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
+        if len(stops) > 1:
+            _check_stop_coverage(stops, self.owned_qty(pair))
+            if order_coid != stops[0]["coid"]:
+                raise PaperWalletUnreadable
+        linked_qty, linked_coid = self._resting_stop_order(pair)
         if isinstance(rules, PublicRules):
             q = qty
-            linked_qty, linked_coid = self._resting_stop_order(pair)
             if q != linked_qty or (order_coid is not None and order_coid != linked_coid):
                 raise ValueError("unmatched stop execution")
             p, fee = rules.sale(q, price, self.owned_qty(pair), resting=True)
@@ -837,6 +862,8 @@ class PaperVenue:
         else:
             # Rounding down could hide a stop larger than the held position.
             if not qty.is_finite() or qty <= 0 or qty > self.owned_qty(pair):
+                raise PaperWalletUnreadable
+            if qty != linked_qty or (order_coid is not None and order_coid != linked_coid):
                 raise PaperWalletUnreadable
             q = _quantize(qty, rules.lot_decimals)
             p = _quantize(price, rules.price_decimals)
@@ -869,10 +896,8 @@ class PaperVenue:
                 **({"rules_sha256": rules.source_sha256} if isinstance(rules, PublicRules) else {}),
             }
         )
-        # Drop the resting stop for this pair.
-        self._state["open_orders"] = [
-            o for o in self._state["open_orders"] if not (o["pair"] == pair and o.get("stop_price") is not None)
-        ]
+        # Only the first resting stop was priced. Keep every other order.
+        self._state["open_orders"].remove(stops[0])
         self._persist()
 
     def balances(self) -> dict[str, Decimal]:
@@ -1010,31 +1035,31 @@ class PaperVenue:
                     continue
                 last_applied = int(candle.ts_ms)
                 changed = True
-                stop = self.resting_stop(pair)
-                if stop is None or Decimal(str(candle.low)) > stop:
-                    self._advance_pair_cursor(pair, last_applied)
-                    continue
-                qty, order_coid = self._resting_stop_order(pair)
-                fill = min(stop, Decimal(str(candle.open))) * (Decimal(1) - self._slip)
-                fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
-                self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
+                self._fill_touched_stops(pair, candle)
                 self._advance_pair_cursor(pair, last_applied)
             if self.resting_stop(pair) is None:
                 continue
             for candle in provisional:
                 if int(candle.ts_ms) <= last_applied:
                     continue
-                stop = self.resting_stop(pair)
-                if stop is not None and Decimal(str(candle.low)) <= stop:
-                    qty, order_coid = self._resting_stop_order(pair)
-                    fill = min(stop, Decimal(str(candle.open))) * (Decimal(1) - self._slip)
-                    fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
-                    self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
+                if self._fill_touched_stops(pair, candle):
                     # That saved the whole wallet, earlier cursor moves included.
                     changed = False
-                    break
+                    if self.resting_stop(pair) is None:
+                        break
         if changed:
             self._persist()
+
+    def _fill_touched_stops(self, pair: str, candle: Candle) -> bool:
+        """Keep first-stop priority, checking the next stop on the same bar after a fill."""
+        filled = False
+        while (stop := self.resting_stop(pair)) is not None and Decimal(str(candle.low)) <= stop:
+            qty, order_coid = self._resting_stop_order(pair)
+            fill = min(stop, Decimal(str(candle.open))) * (Decimal(1) - self._slip)
+            fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
+            self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
+            filled = True
+        return filled
 
     def _unique_stop_fill_id(self, bar_id: str) -> str:
         """``bar_id`` (``stop-<pair>-<bar_ts>``), or ``bar_id-<n>`` with the lowest n >= 2 no fill holds.
