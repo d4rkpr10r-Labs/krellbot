@@ -43,6 +43,12 @@ a metadata outage keeps the supplied positive, finite terms.
 
 ## Recover an unreadable paper wallet
 
+When several runs have stops on one market, the wallet checks the first
+stop first. A fill removes only that order. The wallet then checks the next
+stop against the same bar. Each sale keeps its own fill ID and trigger.
+Before selling, the wallet requires distinct order IDs and enough units
+for all those stops.
+
 If a venue's wallet contains broken JSON, an unreadable balance or damaged
 resting stop terms, its check reports an incomplete result. A saved stop
 needs a market and finite positive values for price and quantity. Only a
