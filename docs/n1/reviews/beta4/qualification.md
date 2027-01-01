@@ -17,6 +17,8 @@ Both hosted native jobs passed the paper-only hard refusal. Both omitted the pre
 
 The [protected queue run](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53061606030) passed all nine required checks on attempt one, including Windows and macOS on Python 3.10 and 3.13. The [Windows smoke](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53061606187/artifacts/18368669723), [Apple silicon smoke](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53061606187/artifacts/18368493977) and [installed Windows preview](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53061606187/artifacts/18369922380) match this source. Publication was skipped.
 
+The separate [post-merge Windows Python 3.10 job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/53066019969/job/164322114155) failed after the hosted runner lost contact. Its log ends at 54%. The other eight required jobs passed. Keep that run recorded as incomplete for Windows 3.10. The protected queue and frozen smoke results above are separate.
+
 The focused suite passed 104 tests. For native replay on each host, use disposable offline paper wallets. Hold five units with a stop and keep a second market protected. Try a six-unit exit and a positive exit below the smallest lot. Confirm each refusal leaves balances, fills and both stops unchanged. Sell exactly five and confirm one sale, a zero base balance and the second stop still in place.
 
 ## Previous archives through #1323

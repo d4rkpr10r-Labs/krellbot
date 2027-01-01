@@ -4,7 +4,7 @@
 
 ## Paper beta.4
 
-**1 January · 02:04 UTC.** [Paper comparison through #1325](reviews/beta4/qualification.md) covers refused paper exits. Both builds refused live activation and omitted upgrade. Windows passed 26 checks with a catalogue 502. Native replay remains open. Hold publication.
+**1 January · 02:04 UTC.** [Paper comparison through #1325](reviews/beta4/qualification.md) covers refused paper exits. The queue passed all nine checks. The separate Windows Python 3.10 run lost its runner. Both builds refused live activation and omitted upgrade. Windows passed 26 checks with a catalogue 502. Native replay remains open. Hold publication.
 
 **31 December · 21:58 UTC.** [Paper comparison through #1323](reviews/beta4/qualification.md) covers zero-value and oversized stops after Joe authorized the two cursor fixtures. Both builds refused live activation and omitted upgrade. Windows passed 26 checks with a catalogue 502. Native replay remains open. Hold publication.
 
