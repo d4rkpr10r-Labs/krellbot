@@ -566,9 +566,14 @@ class PaperVenue:
 
     def modeled_exit_price(self, pair: str) -> Decimal | None:
         last_close = self._last_close_for(pair)
-        if last_close is None:
+        if last_close is None or not last_close.is_finite() or last_close <= 0:
             return None
-        return _quantize(last_close * (Decimal(1) - self._slip), self.rules(pair).price_decimals)
+        decimals = self.rules(pair).price_decimals
+        try:
+            price = _quantize(last_close * (Decimal(1) - self._slip), decimals)
+        except ArithmeticError:
+            return None
+        return price if price.is_finite() and price > 0 else None
 
     def place_exit(self, coid: str, qty: Decimal, *, pair: str, order: Installment | None = None) -> OrderRef:
         if order is not None and self.venue in PUBLIC_MARKETS:
