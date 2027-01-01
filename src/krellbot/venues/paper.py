@@ -339,6 +339,18 @@ class PaperVenue:
         self._apply_triggered_stops()
         return _to_truth(self._state, self.venue)
 
+    def _has_paper_fill(self, coid: str) -> bool:
+        """A fired stop carries its original ID in order_coid."""
+        fills = self._state.get("recent_fills")
+        if not isinstance(fills, list):
+            raise PaperWalletUnreadable
+        for fill in fills:
+            if not isinstance(fill, dict):
+                raise PaperWalletUnreadable
+            if coid in (fill.get("coid"), fill.get("id"), fill.get("order_coid")):
+                return True
+        return False
+
     @contextmanager
     def entry_prices(self, coid: str, pair: str) -> Iterator[None]:
         """Read every candle an entry on ``pair`` needs, then price it from those reads alone.
@@ -349,10 +361,9 @@ class PaperVenue:
         time and for which bars have closed, so a bar that closes while the
         caller waits for the lock still counts as forming. A failed read
         raises here, before anything is written. An entry this wallet already
-        holds reads nothing, as ``place_entry_with_stop`` returns it unpriced.
+        holds reads nothing, as placement resolves or refuses it unpriced.
         """
-        held = [*self._state.get("open_orders", []), *self._state.get("recent_fills", [])]
-        if any(row.get("coid") == coid for row in held):
+        if any(row.get("coid") == coid for row in self._state["open_orders"]) or self._has_paper_fill(coid):
             yield
             return
         read_ms = self._now_ms()
@@ -375,12 +386,11 @@ class PaperVenue:
         Asked inside ``entry_prices``, before any intent is committed, it
         prices from the same reads, clock and rules as the placement, and
         writes nothing. False for an entry this wallet already holds, which
-        the placement returns unpriced, and for every v1 market, whose checks
+        the placement resolves or refuses unpriced, and for every v1 market, whose checks
         stay in the placement as they were. Rules that cannot be read raise
         as they do for the placement.
         """
-        held = [*self._state.get("open_orders", []), *self._state.get("recent_fills", [])]
-        if any(row.get("coid") == coid for row in held):
+        if any(row.get("coid") == coid for row in self._state["open_orders"]) or self._has_paper_fill(coid):
             return False
         rules = self.rules(pair)
         if not isinstance(rules, PublicRules):
@@ -408,16 +418,13 @@ class PaperVenue:
             raise ValueError("paper: registry v2 uses single-entry plans, without scheduled installments")
         existing = self.order_by_coid(coid)
         if existing is not None:
+            if existing.pair != pair:
+                raise ValueError("paper: order ID belongs to another market")
             # A registry v2 buy shares its ID with the sell stop. The fill
             # reports the gross buy, while the stop protects only the managed
             # lot after any base fee and rounding. Never size from the retry.
             fills = self._state.get("recent_fills")
-            if (
-                self.venue in PUBLIC_MARKETS
-                and existing.pair == pair
-                and existing.side == "sell"
-                and isinstance(fills, list)
-            ):
+            if self.venue in PUBLIC_MARKETS and existing.side == "sell" and isinstance(fills, list):
                 matches = [
                     row
                     for row in fills
@@ -443,18 +450,26 @@ class PaperVenue:
                 filled_qty=existing.qty,
                 stop_price=existing.stop_price,
             )
-        for fill in self._state.get("recent_fills", []):
-            if fill.get("coid") == coid:
-                rules = self.rules(pair)
-                return OrderRef(
-                    id=coid,
-                    coid=coid,
-                    pair=pair,
-                    side="buy",
-                    qty=_quantize(qty, rules.lot_decimals),
-                    filled_qty=_quantize(qty, rules.lot_decimals),
-                    stop_price=_quantize(stop, rules.price_decimals),
-                )
+        # A fill without a resting order cannot confirm protection. The retry
+        # quantity and stop are a request, never evidence of what executed.
+        if self._has_paper_fill(coid):
+            # A repeat after the attached stop fired is an idempotent no-op.
+            # Only order_outcome reports the historical buy. Crediting its
+            # quantity here would reopen the position in the tick ledger.
+            fills = self._state["recent_fills"]
+            if any(
+                isinstance(f, dict) and f.get("coid") == coid and f.get("pair") == pair and f.get("side") == "buy"
+                for f in fills
+            ) and any(
+                isinstance(f, dict)
+                and f.get("order_coid") == coid
+                and f.get("pair") == pair
+                and f.get("kind") == "stop"
+                and f.get("side") == "sell"
+                for f in fills
+            ):
+                return OrderRef(id=coid, coid=coid, pair=pair, side="buy", qty=qty, filled_qty=Decimal(0))
+            raise ValueError("paper: order already recorded without a resting stop")
         self._apply_triggered_stops()
         rules = self.rules(pair)
         if qty < rules.ordermin:
