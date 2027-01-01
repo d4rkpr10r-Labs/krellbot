@@ -39,7 +39,7 @@ jobs:
     timeout-minutes: ${{ matrix.minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0 (Node 24)
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.3.0 (Node 24)
         with:
           python-version: ${{ matrix.python }}
       - name: Test
@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0 (Node 24)
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.3.0 (Node 24)
       - run: uvx ruff check src tests
       - run: uvx ruff format --check src tests
 
@@ -80,13 +80,13 @@ jobs:
           echo "UV_CACHE_DIR=${{ runner.temp }}/uv-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
       - name: Install uv and sync project deps
-        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0 (Node 24)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.3.0 (Node 24)
         with:
           python-version: "3.13"
       - name: Sync project venv (frozen)
         run: uv sync --frozen
       - name: Setup Node 24 and cache npm
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0 (Node 24)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.1.0 (Node 24)
         with:
           node-version: "24"
           cache: npm
@@ -148,12 +148,12 @@ jobs:
         run: |
           mkdir -p "${{ runner.temp }}/journeys-home" "${{ runner.temp }}/journeys-uv-cache"
           printf '%s\n' "KRELLBOT_HOME=${{ runner.temp }}/journeys-home" "UV_CACHE_DIR=${{ runner.temp }}/journeys-uv-cache" >> "$GITHUB_ENV"
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0 (Node 24)
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.3.0 (Node 24)
         with:
           python-version: "3.13"
       - name: Sync frozen Python dependencies before guarded runtime
         run: uv sync --frozen
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0 (Node 24)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.1.0 (Node 24)
         with:
           node-version: "24"
           cache: npm
@@ -204,11 +204,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           path: candidate
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: "3.13"
           enable-cache: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
       - name: Prepare the same workload on both checkouts
