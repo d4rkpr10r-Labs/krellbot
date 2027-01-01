@@ -84,7 +84,8 @@ export function marketPath(provider: Provider, market?: string, book = false, cu
 }
 
 /** The provider answered with a rate limit (429). */
-export class ProviderBusy extends Error {}
+export class TemporaryReadError extends Error {}
+export class ProviderBusy extends TemporaryReadError {}
 /** The workstation refused a result over its size limit (413). */
 export class TooLarge extends Error {}
 
@@ -98,6 +99,7 @@ export async function readJson<T>(path: string, signal: AbortSignal): Promise<T>
     if (response.status === 413) throw new TooLarge("This result is too large. Choose a smaller request.");
     if (response.status === 404) throw new Error("This market or data source is unavailable.");
     if (response.status === 401 || response.status === 403) throw new SessionEnded("Reconnect to the workstation and try again.");
+    if (response.status >= 500) throw new TemporaryReadError("The data source is unavailable. Try again shortly.");
     throw new Error("The data source is unavailable. Try again shortly.");
   }
   return response.json() as Promise<T>;

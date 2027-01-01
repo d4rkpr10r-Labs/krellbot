@@ -12,6 +12,8 @@ import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { ReplayHistory } from "./ReplayHistory";
 import type { PredictionPack } from "./PredictionPack";
 import { PredictionReplay } from "./PredictionReplay";
+import { MarketAlerts, useMarketWatch, useMarketPageAlerts, useMarketBookAlerts } from "./MarketAlerts";
+import { PredictionPractice } from "./PredictionPractice";
 import { PriceHistory } from "./PriceHistory";
 import { CompareMarkets } from "./CompareMarkets";
 import { KalshiHistory } from "./KalshiHistory";
@@ -107,7 +109,8 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery, label
   };
   const [revision, setRevision] = useState(0);
   // While the server serves the last list a busy provider left, the list is read again on a timer.
-  const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1], applied, filters.history?.[pages.length - 1]), revision, true);
+  const poll = useMarketWatch("list");
+  const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1], applied, filters.history?.[pages.length - 1]), revision, true, poll);
   const needle = search.trim().toLowerCase();
   const raw = !page.loading && "value" in page ? page.value.markets : [];
   const loaded = raw.map(row => {
@@ -134,6 +137,7 @@ function Browse({ provider, navigate, filters, onFilter, watch, discovery, label
   const local = thresholds.some(key => filters[key]) || Boolean(filters.opened || filters.closing || filters.sort);
   const matches = discover(serverMatches, { ...filters, search: "", group: "" },
     "value" in page ? page.value.observed_at_ms : 0);
+  useMarketPageAlerts(provider, page, matches);
   return <section className="market-panel" aria-label="Market browser">
     <div className="market-heading"><h2 ref={heading} data-market-destination tabIndex={-1}>Browse contracts</h2>
       <button type="button" disabled={page.loading} onClick={() => setRevision(n => n + 1)}>Refresh list</button>
@@ -276,8 +280,10 @@ function paperUnavailable(detail: MarketDetail): string | null {
 function Contract({ provider, market, navigate, onStarted }: { provider: Provider; market: string; navigate: Navigate; onStarted: () => void }) {
   const [revision, setRevision] = useState(0);
   const [replayPack, setReplayPack] = useState<PredictionPack>();
-  const detail = useSnapshot<MarketDetail>(marketPath(provider, market), revision);
-  const book = useSnapshot<Book>(marketPath(provider, market, true), revision);
+  const watch = useMarketWatch("book");
+  const detail = useSnapshot<MarketDetail>(marketPath(provider, market), revision, false, watch);
+  const book = useSnapshot<Book>(marketPath(provider, market, true), revision, false, watch);
+  useMarketBookAlerts(provider, market, book);
   const unavailable = "value" in detail ? paperUnavailable(detail.value) : null;
   const refresh = () => setRevision(n => n + 1);
   return <>
@@ -390,6 +396,21 @@ export function MarketsView() {
           {Object.entries(PROVIDERS).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
       </label>} />
+    <MarketAlerts tools={<>
+      <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
+      <ReplayHistory />
+    {/* An open Polymarket contract fills in the copy experiment's market. Nothing is read until the panel opens. */}
+    <WalletResearch market={location.provider === "polymarket" && !location.invalid ? location.market ?? "" : ""} />
+    <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
+    <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
+    <ForecastPanel />
+    <HistoricalForecastPanel />
+    <StudyPanel />
+    {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
+    <PairStudy />
+    <JointPaper />
+      {!location.invalid && !location.market && <PredictionPractice />}
+    </>}>
     <nav className="market-shortcuts" aria-label="Market shortcuts">
       {JUMPS.map(([tool, label]) => <button key={tool} type="button" onClick={() => jump(tool)}>{label}</button>)}
     </nav>
@@ -404,17 +425,6 @@ export function MarketsView() {
           labels={labels} onLabels={next => setLabels(current => new Map([...current, ...next].slice(-100)))}
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
-    <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
-    <ReplayHistory />
-    {/* An open Polymarket contract fills in the copy experiment's market. Nothing is read until the panel opens. */}
-    <WalletResearch market={location.provider === "polymarket" && !location.invalid ? location.market ?? "" : ""} />
-    <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
-    <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
-    <ForecastPanel />
-    <HistoricalForecastPanel />
-    <StudyPanel />
-    {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
-    <PairStudy />
-    <JointPaper />
+    </MarketAlerts>
   </div>;
 }

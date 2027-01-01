@@ -5,7 +5,7 @@ trading account. The durable advantage is that **krellbot.dev never
 receives exchange keys** — a direct contrast to cloud bots whose failure
 mode is key leak.
 
-The free local workstation covers spot crypto strategies and binary prediction markets. Kalshi and Polymarket supply public data. Forecasts, simulated balances and settlement receipts stay on the operator’s machine. [Prediction markets](prediction-markets.md)
+The free local workstation covers spot crypto strategies and [binary prediction markets](prediction-markets.md). Compare public Kalshi and Polymarket quotes, replay a forecast on recorded books and track both kinds of paper positions in one portfolio. Forecasts, simulated balances and settlement receipts stay on the operator’s machine.
 
 **Activity fees beat flat subscriptions** for this category: operators
 pay when they trade or when they buy packs/alerts, not for idle seat

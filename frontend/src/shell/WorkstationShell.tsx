@@ -31,6 +31,7 @@ import { CapitalCommitmentsPanel } from "../features/paper/CapitalCommitmentsPan
 import { ArmedRecordsList } from "../features/paper/ArmedRecordsList";
 import { FleetArmedList } from "../features/paper/FleetArmedList";
 import { createFleetHttpClient } from "../features/paper/client";
+import { PaperPortfolio } from "../features/portfolio/PaperPortfolio";
 import { PortfolioHistoryPanel } from "../features/portfolio/PortfolioHistoryPanel";
 import { RiskControls } from "../features/portfolio/RiskControls";
 import { CapitalPools } from "../features/portfolio/CapitalPools";
@@ -366,6 +367,7 @@ export function WorkstationShell({
    * re-read runs).
    */
   const [runRefreshKey, setRunRefreshKey] = useState(0);
+  const [predictionRefreshKey, setPredictionRefreshKey] = useState(0);
   const handleRunRowCommand = useCallback((): void => {
     setRunRefreshKey((key) => key + 1);
   }, []);
@@ -1585,7 +1587,20 @@ export function WorkstationShell({
               actions={<RunModeSwitch mode={runMode} onChange={handleRunModeChange} />}
             />
             {bootstrapDone && !bootstrapFailed ? (
-              <PredictionRunsPanel onBrowseMarkets={() => setActive("markets")} />
+              <div className="paper-overview">
+                <PaperPortfolio
+                  refreshKey={runRefreshKey + operationsRefreshKey + predictionRefreshKey}
+                  onOpenSpot={handleFleetOpenDetail}
+                  onOpenContract={(href) => {
+                    window.history.pushState(window.history.state, "", href);
+                    setActive("markets");
+                  }}
+                />
+                <PredictionRunsPanel
+                  onBrowseMarkets={() => setActive("markets")}
+                  onRunsChanged={() => setPredictionRefreshKey(key => key + 1)}
+                />
+              </div>
             ) : null}
             {runMode !== "advanced" ? (
               runMode === "guided" && bootstrapDone ? (
