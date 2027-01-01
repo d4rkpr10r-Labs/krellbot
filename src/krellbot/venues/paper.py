@@ -238,6 +238,22 @@ class PaperWalletUnreadable(OSError):
     """The existing paper wallet is unavailable. It must not be reseeded."""
 
 
+def _paper_stop_terms(qty: Decimal, stop: Decimal, rules: PairRules | None) -> tuple[Decimal, Decimal]:
+    """Validate the exact terms that will be persisted, including repairs without metadata."""
+    if rules is not None:
+        try:
+            qty = _quantize(qty, rules.lot_decimals)
+            stop = _quantize(stop, rules.price_decimals)
+        except ArithmeticError as exc:
+            raise ValueError("paper: unusable stop terms") from exc
+    # Quantization can produce NaN without raising when decimal traps are disabled.
+    if not qty.is_finite() or not stop.is_finite():
+        raise ValueError("paper: non-finite stop terms")
+    if qty <= 0 or stop <= 0:
+        raise ValueError("paper: non-positive stop terms")
+    return qty, stop
+
+
 def _check_saved_stops(orders: object) -> None:
     """Reject unusable stop terms before a cursor migration or a simulated sale."""
     if not isinstance(orders, list):
@@ -486,11 +502,16 @@ class PaperVenue:
             if not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old]):
                 order.reason = "protection_mismatch"
                 raise ValueError("paper: protection mismatch")
-            if old:
+            if old and stop.is_finite():
                 stop = max(stop, Decimal(str(old[0]["stop_price"])))
+            protected += order.owned
+        # Check the marketable lot before spending cash or removing the previous stop.
+        if not isinstance(rules, PublicRules):
+            protected, stop_q = _paper_stop_terms(protected, stop, rules)
+        if order is not None:
+            if old:
                 self._state["open_orders"].remove(old[0])
             order.stop_coid = coid
-            protected += order.owned
             if order.ladder is not None:
                 order.ladder.buy(owned=order.owned, qty=qty, price=buy_price)
             order.allocated += order.budget
@@ -517,10 +538,6 @@ class PaperVenue:
             }
         )
 
-        # Rest only the marketable lot. The wallet keeps residual base dust.
-        if not isinstance(rules, PublicRules):
-            protected = _quantize(protected, rules.lot_decimals)
-            stop_q = _quantize(stop, rules.price_decimals)
         self._state["open_orders"].append(
             {
                 "coid": coid,
@@ -733,18 +750,14 @@ class PaperVenue:
             rules = self.rules(pair)
         except InstrumentMetadataError:
             rules = None
-        if rules is None:
-            q = Decimal(str(qty))
-            s = Decimal(str(stop))
-        elif isinstance(rules, PublicRules):
+        if isinstance(rules, PublicRules):
             q, s = qty, rules.price(stop)
             rules.check(q, s)
             if q > self.owned_qty(pair):
                 raise ValueError("unowned stop quantity")
         else:
-            q = _quantize(qty, rules.lot_decimals)
-            s = _quantize(stop, rules.price_decimals)
-            if q < rules.ordermin:
+            q, s = _paper_stop_terms(Decimal(str(qty)), Decimal(str(stop)), rules)
+            if rules is not None and q < rules.ordermin:
                 raise ValueError("qty below ordermin")
         ts_ms = int((self._clock() if self._clock else _now_seconds()) * 1000)
         self._state["open_orders"].append(
