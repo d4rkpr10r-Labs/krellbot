@@ -27,7 +27,9 @@ base balance. The quantity must still be positive after rounding. A
 refusal leaves the position and its resting stop in place. Check the
 holdings before trying again. If the simulated exit price rounds to zero
 after slippage, the wallet keeps the position and its stop. Check for a
-usable price before trying again.
+usable price before trying again. If the wallet already records a sale
+with the same exit ID on that market, it refuses the repeat even if the
+Outbox lost the record. A later position and its stop stay in place.
 
 A paper buy checks the protective stop before spending cash. If the
 quantity or trigger rounds to zero, the buy is refused. A repair during
