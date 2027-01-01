@@ -315,6 +315,7 @@ class PaperVenue:
         # One entry's candles, and the clock just before they were read, from
         # before its caller took the entry lock (``entry_prices``).
         self._entry_reads: tuple[int, dict[str, list]] | None = None
+        self._exit_stop_ids: set[str] | None = None
         self._home = Path(home)
         self._fee_bps = None if venue in PUBLIC_MARKETS else _fee_bps_for(venue)
         self._slip = Decimal(SLIPPAGE_BPS) / Decimal(10_000)
@@ -647,6 +648,16 @@ class PaperVenue:
                 raise PaperWalletUnreadable
             raise ValueError("paper: exit already recorded")
 
+    @contextmanager
+    def exit_stops(self, own: set[str]) -> Iterator[None]:
+        """Limit the next run exit to its own stops without cancelling ahead of the sale."""
+        previous = self._exit_stop_ids
+        self._exit_stop_ids = own
+        try:
+            yield
+        finally:
+            self._exit_stop_ids = previous
+
     def place_exit(self, coid: str, qty: Decimal, *, pair: str, order: Installment | None = None) -> OrderRef:
         if order is not None and self.venue in PUBLIC_MARKETS:
             raise ValueError("paper: registry v2 uses single-entry plans, without take-profit ladders")
@@ -706,6 +717,21 @@ class PaperVenue:
                 raise VenueRejectedError("paper", "order_minimum_not_met")
             if qty > self.owned_qty(pair):
                 raise VenueRejectedError("paper", "insufficient_funds")
+        keep = [o for o in self._state["open_orders"] if o["pair"] != pair]
+        if self._exit_stop_ids is not None:
+            foreign = [
+                o
+                for o in self._state["open_orders"]
+                if o["pair"] == pair and str(o.get("coid", "")) not in self._exit_stop_ids
+            ]
+            if foreign:
+                try:
+                    with localcontext() as context:
+                        context.traps[Inexact] = True
+                        _check_stop_coverage(foreign, self.owned_qty(pair) - qty)
+                except (ArithmeticError, PaperWalletUnreadable) as exc:
+                    raise VenueRejectedError("paper", "protection_mismatch") from exc
+                keep.extend(foreign)
         proceeds = qty * sell_price
         if not isinstance(rules, PublicRules):
             fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
@@ -730,12 +756,8 @@ class PaperVenue:
                 **({"rules_sha256": rules.source_sha256} if isinstance(rules, PublicRules) else {}),
             }
         )
-        # Remove the resting stop + entry order for this pair+coid.
-        self._state["open_orders"] = [
-            o
-            for o in self._state["open_orders"]
-            if not (o.get("pair") == pair and (o.get("coid") == coid or o.get("stop_price") is not None))
-        ]
+        # Record the sale and its stop removal in one wallet write.
+        self._state["open_orders"] = keep
         if remainder is not None:
             self._state["open_orders"].append(remainder)
         self._persist()

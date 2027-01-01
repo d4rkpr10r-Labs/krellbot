@@ -311,8 +311,10 @@ This is what the engine does today.
   Historical records from earlier builds alone cannot confirm protection.
 - **Close position** (`positions.close`, the pair typed back) runs the
   tick's exit now, under the venue's tick lock, without waiting for a bar.
-  It cancels the pair's stop, sells exactly the quantity the strategy owns
-  (never other holdings of the same coin) and journals what the paper venue
+  Like a strategy exit, it removes only this run's stops in the same
+  wallet write as the sale. If pricing fails, protection stays in place.
+  A sale that would leave another run's stop underfunded is refused.
+  It sells only the strategy's quantity and journals what the paper venue
   executed (reason `close`). It then holds new entries with
   `closed_by_operator_at` until you resume new buys, or stop the run and arm
   it again. Before it answers, it runs the tick's
@@ -325,7 +327,7 @@ This is what the engine does today.
   nothing is owned.
   It closes only the run the panel showed, whose arm number the panel
   sends (a request that names none closes the run armed when it starts).
-  If that run is armed again before its stop is cancelled, the close is
+  If that run is armed again before the close marker is saved, the close is
   refused with `paper_run_changed`. If it is only stopped, the answer is
   `not_armed` when that happened before the close took the venue's tick
   lock, and `paper_run_changed` after. Either way nothing is cancelled or
@@ -340,7 +342,7 @@ This is what the engine does today.
   the panel says the run was stopped and that the close sent nothing and,
   as after its own Stop, looks for another run still going and shows it.
   If the read fails, the panel claims nothing and keeps the refusal. Once
-  the stop is cancelled, the sale completes even if the run is stopped
+  the close commits to the reviewed run, the sale can finish even if the run is stopped
   meanwhile ([ADR 0631](adr/0631-paper-close-reviewed-run.md)).
   It runs under the kill switch. On Hyperliquid and HollaEx it prices the
   sale from the venue's own public candles, the ones the run's tick reads.

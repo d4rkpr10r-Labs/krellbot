@@ -904,6 +904,7 @@ def _dispatch_place(
     entry_generation: int | None = None,
     scheduled: Installment | None = None,
     entry_arm: kb_config.ArmedPack | None = None,
+    paper_exit_ids: set[str] | None = None,
 ) -> tuple[str, OrderRef | None]:
     """Commit-before-send dispatch for every ``place_*`` call.
 
@@ -941,12 +942,14 @@ def _dispatch_place(
                 **({"order": scheduled} if scheduled is not None else {}),
             )
         elif kind == "exit":
-            captured[0] = venue_obj.place_exit(
-                c,
-                Decimal(str(payload["qty"])),
-                pair=str(payload["pair"]),
-                **({"order": scheduled} if scheduled is not None else {}),
-            )
+            scope = venue_obj.exit_stops(paper_exit_ids) if paper_exit_ids is not None else nullcontext()
+            with scope:
+                captured[0] = venue_obj.place_exit(
+                    c,
+                    Decimal(str(payload["qty"])),
+                    pair=str(payload["pair"]),
+                    **({"order": scheduled} if scheduled is not None else {}),
+                )
         elif kind == "stop":
             captured[0] = venue_obj.place_stop(
                 c,
@@ -1765,6 +1768,12 @@ def tick(
                             body=exit_body,
                             venue_obj=venue_obj,
                             track=exit_tracked,
+                            paper_exit_ids=(
+                                _own_order_coids(home, armed, venue, identity, candles, obligations_view)
+                                | _committed_order_coids(home, identity)
+                                if armed.mode == "paper" and isinstance(venue_obj, PaperVenue)
+                                else None
+                            ),
                         )
                         if exit_state == "sent":
                             fill_context[exit_coid] = {
@@ -2447,7 +2456,7 @@ def tick(
                                     exit_sell = None
                                 else:
                                     exit_sell = min(sellable, owned - stop_sold)
-                else:
+                elif not (armed.mode == "paper" and isinstance(venue_obj, PaperVenue)):
                     try:
                         venue_obj.cancel_stops(armed.pair)
                     except (RuntimeError, ValueError):
@@ -2488,6 +2497,12 @@ def tick(
                             body=exit_body,
                             venue_obj=venue_obj,
                             track=exit_tracked,
+                            paper_exit_ids=(
+                                _own_order_coids(home, armed, venue, identity, candles, obligations_view)
+                                | _committed_order_coids(home, identity)
+                                if not scaled and armed.mode == "paper" and isinstance(venue_obj, PaperVenue)
+                                else None
+                            ),
                         )
                         if exit_state == "sent" and not exit_tracked:
                             # The paper venue sells exactly the quantity it is
@@ -3232,8 +3247,9 @@ def close_position(
     the close completes: a run stopped once its stop is cancelled keeps the
     sale, and a run armed again then is not held by it.
 
-    Then, under the config lock: the marker is saved, ``cancel_stops`` runs
-    and a fresh snapshot must show no stop resting on the pair, else the
+    Under the config lock the marker is saved and a fresh snapshot checks
+    for a stop fill. PaperVenue removes this run's stops with its sale.
+    For venues that cancel first, the relevant stops must be gone, else the
     marker is reverted and the close refused (``stop_cancel_failed``). What is
     sold never exceeds the owned quantity less any base the venue lost while
     the stop was cancelled, nor the owned quantity less any stop fill first
@@ -3589,6 +3605,11 @@ def _close_locked(
             # journals the stop fill.
             print("close: the stop sold the position as the close began", flush=True)
             return ClosePositionResult(code=CLOSED_BY_STOP, ok=True, effect="changed", mode=mode)
+        if mode == "paper" and isinstance(venue_obj, PaperVenue) and 0 < sellable < owned - new_stop_qty:
+            # A different stop can fill between snapshots. Do not retire our
+            # protection for a sale that would leave part of this position.
+            _clear_closed_marker(home, armed, int(now))
+            return ClosePositionResult(code=CLOSE_UNRESOLVED, mode=mode)
         owned = min(sellable, owned - new_stop_qty)
         if owned <= 0:
             # Only the balance says nothing is left, and it cannot tell what took the base.
@@ -3623,6 +3644,9 @@ def _close_locked(
             body=body,
             venue_obj=venue_obj,
             track=tracked,
+            paper_exit_ids=own | _committed_order_coids(home, identity)
+            if mode == "paper" and isinstance(venue_obj, PaperVenue)
+            else None,
         )
     except StoreError as exc:
         # The commit, the mark or the sent flag failed: what was sent is not
@@ -3751,6 +3775,9 @@ def _cancel_stops_for_close(
             unread=unread,
         )
     try:
+        if isinstance(venue_obj, PaperVenue):
+            # Recheck for a stop fill but keep protection until the wallet commits the sale.
+            return (*_sellable_after(venue_obj.snapshot(), base=base, owned=owned, external=external), {})
         venue_obj.cancel_stops(pair)
         after = venue_obj.snapshot()
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
@@ -3791,8 +3818,8 @@ def _tells_own_stops(venue_obj: Any) -> bool:
 
     Kraken and Coinbase, the venues qualified for live orders, do: they
     cancel only the arm's stops, leave every other stop, and raise unless the
-    venue then shows the arm's stops gone. The paper venue's book holds only
-    strategy stops, and its ``cancel_stops`` cancels them as before.
+    venue then shows the arm's stops gone. PaperVenue instead removes
+    this run's stops atomically with its sale.
     """
     return getattr(venue_obj, "cancels_own_stops", False) is True
 
