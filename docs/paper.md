@@ -174,7 +174,10 @@ and stop repair are never held this way.
   mode. That match can span rearming. It does not prove a particular arm
   generation. A buy under the order ID this entry would get is not held
   while the Outbox holds that ID, because the Outbox never sends it
-  again.
+  again. If a tick record was lost, the same version can recover a
+  missing position from one matching buy while the wallet still holds
+  its lot. A later sale on that market blocks this recovery even if
+  unrelated units remain in the wallet.
 
 Builds before v0.9.9 committed orders without their strategy, version and
 bar (an order from v0.9.7 names only its kind, quantity, stop and pair;

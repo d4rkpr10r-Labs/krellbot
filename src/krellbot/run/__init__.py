@@ -132,7 +132,15 @@ from krellbot.storage.outbox import (
     audited_coids,
     dispatched_coids,
 )
-from krellbot.venues.base import OrderOutcome, OrderRef, PairRules, ProtectiveStopRejectedError, VenueRejectedError
+from krellbot.venues.base import (
+    Fill,
+    OrderOutcome,
+    OrderRef,
+    PairRules,
+    ProtectiveStopRejectedError,
+    Truth,
+    VenueRejectedError,
+)
 from krellbot.venues.paper import SLIPPAGE_BPS, InsufficientQuoteCash, PaperVenue
 
 from . import daily_loss as kb_daily_loss
@@ -2206,10 +2214,19 @@ def tick(
                                 elif entry_state == "already_sent":
                                     snap_dedup = venue_obj.snapshot()
                                     _journal_live_fills(home, venue, snap_dedup.recent_fills or [], journal, now, mode)
-                                    dedup_fill = next(
-                                        (f for f in (snap_dedup.recent_fills or []) if f.coid == entry_coid_for_signal),
-                                        None,
-                                    )
+                                    if armed.mode == "paper" and isinstance(venue_obj, PaperVenue):
+                                        dedup_fill = _recoverable_paper_buy(
+                                            snap_dedup, armed.pair, entry_coid_for_signal
+                                        )
+                                    else:
+                                        dedup_fill = next(
+                                            (
+                                                f
+                                                for f in (snap_dedup.recent_fills or [])
+                                                if f.coid == entry_coid_for_signal
+                                            ),
+                                            None,
+                                        )
                                     # A prior process sent this coid. Credit only a fill the
                                     # venue reports; never invent the requested quantity.
                                     if dedup_fill is not None:
@@ -4765,6 +4782,32 @@ def _protected_or_flat(home: Path, intent, *, venue: str, venue_obj: Any, snap: 
 def _fill_evidence(filled: Any) -> bool:
     """True when a venue acknowledgement reports a positive, finite Decimal fill."""
     return isinstance(filled, Decimal) and filled.is_finite() and filled > 0
+
+
+def _recoverable_paper_buy(snap: Truth, pair: str, coid: str) -> Fill | None:
+    """An Outbox receipt proves a send, not continued ownership of the lot."""
+    buy = None
+    # Paper fills are appended in execution order, even if the clock repeats.
+    # A later sale breaks attribution. Other holdings cannot restore it.
+    for fill in snap.recent_fills:
+        # A linked stop still identifies the buy if its market field is damaged.
+        if fill.order_coid == coid:
+            return None
+        if fill.coid == coid:
+            if buy is not None or fill.pair != pair or fill.side != "buy" or not _fill_evidence(fill.qty):
+                return None
+            buy = fill
+        elif buy is not None and fill.pair == pair and fill.side != "buy":
+            return None
+    if buy is None:
+        return None
+    lot = getattr(buy, "managed_qty", buy.qty)
+    if not _fill_evidence(lot) or lot > buy.qty:
+        # Preserve the registry v2 reconciliation hold for an unreadable lot.
+        return buy
+    base, _ = _base_quote(pair)
+    available = _snapshot_balances(snap).get(base)
+    return buy if _fill_evidence(available) and available >= lot else None
 
 
 def _executed_exit_qty(mode: str, ref: Any, *, requested: Decimal) -> Decimal | None:
