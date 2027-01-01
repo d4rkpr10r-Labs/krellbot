@@ -29,6 +29,10 @@ holdings before trying again. If the simulated exit price rounds to zero
 after slippage, the wallet keeps the position and its stop. Check for a
 usable price before trying again.
 
+A paper buy checks the protective stop before spending cash. If the
+quantity or trigger rounds to zero, the buy is refused. A repair during
+a metadata outage keeps the supplied positive, finite terms.
+
 ## Recover an unreadable paper wallet
 
 If a venue's wallet contains broken JSON, an unreadable balance or damaged
