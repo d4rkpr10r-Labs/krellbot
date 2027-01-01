@@ -592,9 +592,30 @@ class PaperVenue:
             return None
         return price if price.is_finite() and price > 0 else None
 
+    def _check_exit_history(self, coid: str, pair: str) -> None:
+        """A wallet can outlive its Outbox. Never report an old sale as a new exit."""
+        fills = self._state.get("recent_fills")
+        if not isinstance(fills, list):
+            raise PaperWalletUnreadable
+        for fill in reversed(fills):
+            if not isinstance(fill, dict):
+                raise PaperWalletUnreadable
+            recorded = fill.get("coid")
+            if isinstance(recorded, str) and recorded.strip() and recorded != coid and fill.get("id") != coid:
+                continue
+            market = fill.get("pair")
+            if not isinstance(market, str) or not market or market != market.strip():
+                raise PaperWalletUnreadable
+            if market != pair or fill.get("side") == "buy":
+                continue
+            if fill.get("side") != "sell" or recorded != coid:
+                raise PaperWalletUnreadable
+            raise ValueError("paper: exit already recorded")
+
     def place_exit(self, coid: str, qty: Decimal, *, pair: str, order: Installment | None = None) -> OrderRef:
         if order is not None and self.venue in PUBLIC_MARKETS:
             raise ValueError("paper: registry v2 uses single-entry plans, without take-profit ladders")
+        self._check_exit_history(coid, pair)
         rules = self.rules(pair)
         if isinstance(rules, PublicRules):
             # Registry v2 prices the sale from the unrounded close by the venue's own
