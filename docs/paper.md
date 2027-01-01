@@ -33,7 +33,9 @@ Outbox lost the record. A later position and its stop stay in place.
 
 A paper buy cannot reuse an ID from a closed order or a resting order
 on another market. A past fill alone cannot confirm a new position or
-stop. Check the wallet and order history before trying a new order.
+stop. Repeating a buy after its attached stop fires reports zero new
+units and no resting stop. Check the wallet and order history before
+trying a new order.
 
 A paper buy checks the protective stop before spending cash. If the
 quantity or trigger rounds to zero, the buy is refused. A repair during

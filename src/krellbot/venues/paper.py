@@ -453,6 +453,22 @@ class PaperVenue:
         # A fill without a resting order cannot confirm protection. The retry
         # quantity and stop are a request, never evidence of what executed.
         if self._has_paper_fill(coid):
+            # A repeat after the attached stop fired is an idempotent no-op.
+            # Only order_outcome reports the historical buy. Crediting its
+            # quantity here would reopen the position in the tick ledger.
+            fills = self._state["recent_fills"]
+            if any(
+                isinstance(f, dict) and f.get("coid") == coid and f.get("pair") == pair and f.get("side") == "buy"
+                for f in fills
+            ) and any(
+                isinstance(f, dict)
+                and f.get("order_coid") == coid
+                and f.get("pair") == pair
+                and f.get("kind") == "stop"
+                and f.get("side") == "sell"
+                for f in fills
+            ):
+                return OrderRef(id=coid, coid=coid, pair=pair, side="buy", qty=qty, filled_qty=Decimal(0))
             raise ValueError("paper: order already recorded without a resting stop")
         self._apply_triggered_stops()
         rules = self.rules(pair)

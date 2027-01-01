@@ -94,3 +94,21 @@ def test_fired_repair_id_cannot_authorize_another_buy(tmp_path):
             wallet.place_entry_with_stop("repair", Decimal(10), Decimal(8), pair=pair)
     assert wallet.owned_qty(pair) == 0
     assert path.read_bytes() == before
+
+
+def test_replay_after_attached_stop_fires_credits_nothing(tmp_path):
+    pair = PAIRS[0]
+    reader = Reader({pair: [bar(100)]})
+    wallet = venue_at(tmp_path, reader)
+    wallet.place_entry_with_stop("buy", Decimal(5), Decimal(8), pair=pair)
+    reader.bars[pair] = [bar(200, low="7"), bar(100)]
+    assert wallet.snapshot().open_orders == []
+    path = tmp_path / "run/paper-kraken.json"
+    before = path.read_bytes()
+    wallet = venue_at(tmp_path, reader)
+    replay = wallet.place_entry_with_stop("buy", Decimal(50), Decimal(9), pair=pair)
+    assert replay.filled_qty == 0
+    assert replay.stop_price is None
+    assert wallet.owned_qty(pair) == 0
+    assert wallet.order_outcome("buy", pair=pair).filled_qty == 5
+    assert path.read_bytes() == before
